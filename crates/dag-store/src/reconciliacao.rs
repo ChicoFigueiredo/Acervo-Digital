@@ -607,6 +607,26 @@ impl Bloqueios {
         }
     }
 
+    /// Quantos caminhos da execução a varredura **não conseguiu** visitar (erro de leitura,
+    /// diretório que falhou). Os ignorados de propósito (severidade `info`: exclusões,
+    /// Pastas Voláteis, pseudo-filesystems, fronteira de volume) ainda bloqueiam remoções
+    /// ([`da_execucao`](Self::da_execucao)), mas não impedem o Ponto de Confiança.
+    ///
+    /// # Errors
+    /// Falha do SQLite.
+    pub fn contar_impeditivos(conn: &Connection, run_id: i64) -> Resultado<u64> {
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM (
+                SELECT path_raw FROM scan_errors
+                 WHERE run_id = ?1 AND path_raw IS NOT NULL AND severity <> 'info'
+                UNION
+                SELECT path_raw FROM scan_queue WHERE run_id = ?1 AND lease_state = 'falhou')",
+            [run_id],
+            |l| l.get(0),
+        )?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// Bloqueios de uma execução: todo caminho com problema registrado (qualquer severidade,
     /// inclusive itens ignorados de propósito) e todo diretório da fila que falhou.
     ///

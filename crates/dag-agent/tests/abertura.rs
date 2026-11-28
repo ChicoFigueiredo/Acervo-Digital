@@ -594,3 +594,107 @@ fn retomada_de_hash_na_abertura_emite_progresso_de_hash_por_disco() {
     assert!(texto.contains("(pid 77)"), "{texto}");
     assert!(texto.contains("thread(s) por disco"), "{texto}");
 }
+
+// ------------------------------------------------------------------ Pastas Voláteis
+
+fn politica_3() -> PoliticaAbertura {
+    PoliticaAbertura {
+        monitor_ativo: true,
+        max_passadas: 3,
+        ..PoliticaAbertura::default()
+    }
+}
+
+/// Muda um arquivo da pasta volátil (conteúdo, tamanho e mtime) e cria outro.
+fn agitar(t: &T, n: u8) {
+    let f = t.raiz.join("volatil/cache.bin");
+    escrever(&f, &vec![n; 1_000 + usize::from(n)]);
+    escrever(&t.raiz.join(format!("volatil/novo{n}.tmp")), &[n; 10]);
+}
+
+fn exclusao_padrao(t: &T, padrao: &str) {
+    let cat = Catalogo::abrir(&t.catalogo).unwrap();
+    let id = dag_store::erros::adicionar_exclusao(
+        cat.armazem().conexao(),
+        padrao,
+        dag_store::erros::MOTIVO_PASTA_VOLATIL,
+    )
+    .unwrap();
+    assert!(id > 0);
+}
+
+const CACHE_BIN: &str = "SELECT COUNT(*) FROM files WHERE name_display = 'cache.bin'";
+
+#[test]
+fn pasta_volatil_excluida_por_padrao_faz_a_abertura_convergir() {
+    let t = arvore();
+    escrever(&t.raiz.join("volatil/cache.bin"), &[9; 1_000]);
+    {
+        let mut a = agente(&t);
+        a.executar(scan_full(&t));
+    }
+    assert_eq!(contagem(&t, CACHE_BIN), 1);
+    // Sem a exclusão, a pasta que muda a cada passada impede a abertura de convergir.
+    agitar(&t, 1);
+    let rel = agente(&t).recuperar_ao_abrir(&politica_3()).unwrap();
+    assert!(rel.passadas[0].mudancas > 0);
+
+    // Com a exclusão padrão a pasta sai do escopo e a Raiz estabiliza.
+    exclusao_padrao(&t, &format!("{}/volatil", t.raiz.display()));
+    agitar(&t, 2);
+    let rel = agente(&t).recuperar_ao_abrir(&politica_3()).unwrap();
+    assert!(rel.passadas.len() <= 2, "{rel:?}");
+    assert_eq!(rel.passadas.last().unwrap().mudancas, 0, "{rel:?}");
+    assert_eq!(rel.raizes_confiaveis.len(), 1, "{rel:?}");
+    // O já catalogado fica como estava (exclusão nunca vira remoção): estável, não é mudança.
+    assert_eq!(contagem(&t, CACHE_BIN), 1);
+
+    // Nas aberturas seguintes, mexer na pasta volátil não é mudança: uma passada só.
+    agitar(&t, 3);
+    let rel = agente(&t).recuperar_ao_abrir(&politica_3()).unwrap();
+    assert_eq!(rel.passadas.len(), 1, "{rel:?}");
+    assert_eq!(rel.passadas[0].mudancas, 0);
+}
+
+#[test]
+fn remover_a_exclusao_padrao_reinclui_a_pasta() {
+    let t = arvore();
+    escrever(&t.raiz.join("volatil/cache.bin"), &[9; 1_000]);
+    drop(agente(&t));
+    exclusao_padrao(&t, &format!("{}/volatil", t.raiz.display()));
+    {
+        let mut a = agente(&t);
+        a.executar(scan_full(&t));
+    }
+    assert_eq!(contagem(&t, CACHE_BIN), 0);
+    sql(&t, "DELETE FROM scan_exclusions");
+    let mut a = agente(&t);
+    let rel = a.recuperar_ao_abrir(&politica_3()).unwrap();
+    assert!(rel.passadas[0].mudancas > 0);
+    assert_eq!(contagem(&t, CACHE_BIN), 1);
+}
+
+#[test]
+fn exclusoes_padrao_sao_semeadas_uma_vez_e_removiveis() {
+    let t = arvore();
+    drop(agente(&t));
+    let lista = |t: &T| {
+        let cat = Catalogo::abrir(&t.catalogo).unwrap();
+        dag_store::erros::listar_exclusoes(cat.armazem().conexao()).unwrap()
+    };
+    let l = lista(&t);
+    assert_eq!(l.len(), dag_store::erros::EXCLUSOES_PADRAO.len());
+    assert!(
+        l.iter()
+            .all(|e| e.motivo == dag_store::erros::MOTIVO_PASTA_VOLATIL)
+    );
+    let id = l.iter().find(|e| e.padrao == "~/.cache").unwrap().id;
+    {
+        let cat = Catalogo::abrir(&t.catalogo).unwrap();
+        assert!(dag_store::erros::remover_exclusao(cat.armazem().conexao(), id).unwrap());
+    }
+    drop(agente(&t));
+    let l = lista(&t);
+    assert_eq!(l.len(), dag_store::erros::EXCLUSOES_PADRAO.len() - 1);
+    assert!(!l.iter().any(|e| e.padrao == "~/.cache"), "não ressemeia");
+}

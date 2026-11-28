@@ -151,6 +151,7 @@ impl Agente {
         preparar(&caminho)?;
         dag_scanner::proteger_catalogo(&caminho);
         let catalogo = Catalogo::abrir(&caminho)?;
+        erros_db::semear_exclusoes_padrao(catalogo.armazem().conexao())?;
         Ok(Self::montar(catalogo, caminho, Some(guarda)))
     }
 
@@ -723,11 +724,23 @@ impl Agente {
 
     // ------------------------------------------------------------------ varredura
 
-    /// Configuração de varredura com as exclusões do usuário (`dag excluir`).
-    fn config_scan(&self) -> Result<ConfigScan, ErroAgente> {
+    /// Configuração de varredura com as exclusões do usuário (`dag excluir`), inclusive as
+    /// padrão de Pastas Voláteis. Uma Raiz pedida de propósito dentro de uma pasta volátil (p.
+    /// ex. `dag scan /tmp/x`) desliga só a exclusão padrão que a cobre.
+    fn config_scan(&self, raizes: &[PathBuf]) -> Result<ConfigScan, ErroAgente> {
         let home = erros_db::pasta_home();
         let exclusoes = erros_db::listar_exclusoes(self.catalogo.armazem().conexao())?
             .into_iter()
+            .filter(|e| {
+                e.motivo != erros_db::MOTIVO_PASTA_VOLATIL
+                    || !raizes.iter().any(|r| {
+                        dag_core::erros::casa_caminho(
+                            &e.padrao,
+                            &r.to_string_lossy(),
+                            home.as_deref(),
+                        )
+                    })
+            })
             .map(|e| Exclusao::glob(&e.padrao, e.motivo, home.as_deref()))
             .collect();
         Ok(ConfigScan {
@@ -738,8 +751,9 @@ impl Agente {
 
     fn novo_scan(&self, raizes: Vec<PathBuf>, elevar: bool) -> Result<FullScan, ErroAgente> {
         let elevado = crate::servico::leitor_elevado_se(&raizes, elevar);
+        let config = self.config_scan(&raizes)?;
         let mut scan = FullScan::novo(raizes, self.volumes_do_sistema()?)
-            .com_config(self.config_scan()?)
+            .com_config(config)
             .com_controle(self.controle.clone())
             .com_classificador(Arc::new(ClassificadorPorExtensao));
         if let Some(l) = elevado {
@@ -787,8 +801,9 @@ impl Agente {
         };
         let raizes = self.raizes_com_lixeira(raizes)?;
         let elevado = crate::servico::leitor_elevado_se(&raizes, elevar);
+        let config = self.config_scan(&raizes)?;
         let mut scan = FastScan::novo(raizes, self.volumes_do_sistema()?)
-            .com_config(self.config_scan()?)
+            .com_config(config)
             .com_controle(self.controle.clone())
             .com_classificador(Arc::new(ClassificadorPorExtensao));
         if let Some(l) = elevado {
@@ -870,7 +885,7 @@ impl Agente {
         } else {
             raizes.iter().map(PathBuf::from).collect()
         };
-        let scan = self.config_scan()?;
+        let scan = self.config_scan(&raizes)?;
         let mut cfg = ConfigMonitor {
             exclusoes: scan.exclusoes.clone(),
             scan,
@@ -1048,7 +1063,16 @@ impl Agente {
         opcoes: OpcoesHash,
     ) -> Result<Resposta, ErroAgente> {
         self.config_hash(opcoes)?;
-        let scan = self.novo_scan(Vec::new(), false)?;
+        // Só as Raízes da execução servem para decidir que exclusão padrão não se aplica.
+        let raizes: Vec<PathBuf> =
+            inventario::obter_execucao(self.catalogo.armazem().conexao(), id.0)?
+                .and_then(|e| serde_json::from_str::<Vec<String>>(&e.raizes).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+        let config = self.config_scan(&raizes)?;
+        let scan = self.novo_scan(Vec::new(), false)?.com_config(config);
         let r = scan.retomar(&mut self.catalogo, id.0)?;
         self.concluir_scan(r, false, false, opcoes)
     }

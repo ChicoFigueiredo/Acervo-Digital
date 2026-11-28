@@ -51,7 +51,8 @@ fn ambiente(arquivos: usize) -> Ambiente {
 
 fn cmd(a: &Ambiente, programa: &Path) -> Command {
     let mut c = Command::new(programa);
-    c.env_remove("DAG_CATALOGO")
+    c.env("DAG_SEM_SYSTEMD", "1")
+        .env_remove("DAG_CATALOGO")
         .env_remove("DAG_SOCKET")
         .arg("--catalogo")
         .arg(&a.catalogo)

@@ -1,7 +1,8 @@
 //! Sobe o agente em segundo plano quando nenhum atende (ADR 0004).
 //!
 //! GUI, CLI e MCP são clientes do agente. Se não há agente, o cliente o lança: pela unidade
-//! systemd de usuário, se instalada (`systemctl --user start dag-agente`); senão numa unidade
+//! systemd de usuário, se instalada (`systemctl --user start dag-agente`; parada de propósito
+//! (`inactive`) ela não é reiniciada nem substituída por processo próprio); senão numa unidade
 //! transitória (`systemd-run --user`), fora do escopo/cgroup do cliente (o KDE põe os aplicativos
 //! num escopo `app-*.scope` que cai junto com a janela); senão com `setsid` (sessão própria, sem
 //! terminal de controle); em último caso, como processo em grupo próprio (`dag agente`). Dois clientes que lançam ao mesmo tempo não criam dois agentes: a
@@ -130,6 +131,48 @@ fn unidade_instalada() -> bool {
     .is_some_and(|d| d.join(dag_platform_linux::servico::NOME_UNIDADE).is_file())
 }
 
+/// Conteúdo da unidade instalada, se houver.
+fn conteudo_da_unidade() -> Option<String> {
+    let d = dag_platform_linux::servico::diretorio_unidades(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )?;
+    std::fs::read_to_string(d.join(dag_platform_linux::servico::NOME_UNIDADE)).ok()
+}
+
+/// Catálogo que a unidade serve: o `--catalogo` do `ExecStart` ou, sem ele, o padrão do ambiente.
+#[must_use]
+pub fn catalogo_da_unidade(unidade: &str, padrao: Option<PathBuf>) -> Option<PathBuf> {
+    let linha = unidade
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("ExecStart="))?;
+    let mut it = linha.split_whitespace();
+    while let Some(t) = it.next() {
+        if t == "--catalogo" {
+            return it.next().map(|v| PathBuf::from(v.trim_matches('"')));
+        }
+        if let Some(v) = t.strip_prefix("--catalogo=") {
+            return Some(PathBuf::from(v.trim_matches('"')));
+        }
+    }
+    padrao
+}
+
+/// A unidade instalada serve este Catálogo? Só então o cliente pode mexer nela.
+fn unidade_serve(catalogo: &Path) -> bool {
+    let Some(u) = conteudo_da_unidade() else {
+        return false;
+    };
+    let padrao = crate::caminho::resolver_caminho_catalogo(
+        None,
+        std::env::var_os(crate::caminho::VAR_CATALOGO),
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("HOME"),
+    )
+    .ok();
+    catalogo_da_unidade(&u, padrao).is_some_and(|c| c == catalogo)
+}
+
 fn arquivo_de_lancamento(catalogo: &Path) -> PathBuf {
     let mut s = caminho_do_lock(catalogo).into_os_string();
     s.push(".lancar");
@@ -255,6 +298,71 @@ fn comando_mudo(prog: &str) -> Command {
     c
 }
 
+/// `ActiveState` da unidade `dag-agente.service` de usuário (`None` se o systemctl não responde).
+fn estado_da_unidade() -> Option<String> {
+    let s = comando_mudo("systemctl")
+        .args([
+            "--user",
+            "show",
+            dag_platform_linux::servico::NOME_UNIDADE,
+            "-p",
+            "ActiveState",
+            "--value",
+        ])
+        .stdout(Stdio::piped())
+        .output()
+        .ok()?;
+    let t = String::from_utf8_lossy(&s.stdout).trim().to_string();
+    (!t.is_empty()).then_some(t)
+}
+
+/// O que o cliente pode fazer para ter um agente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decisao {
+    /// Pedir ao systemd que inicie a unidade `dag-agente.service` (nunca outro caminho).
+    IniciarUnidade,
+    /// A unidade está instalada e parada: não lançar nada, avisar.
+    ServicoParado,
+    /// A unidade existe mas serve outro Catálogo: não a toca nem usa `systemd-run`; só processo
+    /// próprio (`setsid`).
+    LancarSemSystemd,
+    /// Sem unidade (ou systemd desligado): unidade transitória, `setsid` ou processo próprio.
+    LancarProcesso,
+}
+
+/// Regra de lançamento (ADR 0004): com a unidade instalada, o cliente só pode pedir ao systemd
+/// que a inicie, e nunca se a unidade estiver `inactive` (parada de propósito, p.ex. para trocar
+/// binários); jamais cai em `systemd-run`/`setsid`, para não haver dois agentes no Catálogo.
+#[must_use]
+pub fn decidir_lancamento(
+    usar_systemd: bool,
+    unidade_instalada: bool,
+    unidade_serve_este_catalogo: bool,
+    estado: Option<&str>,
+) -> Decisao {
+    if !usar_systemd {
+        return Decisao::LancarProcesso;
+    }
+    if unidade_instalada && !unidade_serve_este_catalogo {
+        return Decisao::LancarSemSystemd;
+    }
+    if !unidade_instalada {
+        return Decisao::LancarProcesso;
+    }
+    match estado {
+        Some("inactive") => Decisao::ServicoParado,
+        _ => Decisao::IniciarUnidade,
+    }
+}
+
+/// Mensagem quando a unidade instalada está parada.
+#[must_use]
+pub fn mensagem_servico_parado() -> String {
+    "o serviço dag-agente está parado; inicie com `systemctl --user start dag-agente` ou \
+     `dag servico iniciar` (o cliente não sobe um agente próprio com a unidade instalada)"
+        .to_string()
+}
+
 /// Há um gerenciador de usuário do systemd ao alcance (socket privado em `$XDG_RUNTIME_DIR`)?
 fn gerenciador_de_usuario() -> bool {
     std::env::var_os("XDG_RUNTIME_DIR")
@@ -364,6 +472,8 @@ pub fn garantir_agente(o: &OpcoesLancamento) -> Result<Cliente, ErroAgente> {
     let fim = Instant::now() + o.espera;
     let trava = trava_de_lancamento(&o.catalogo);
     let mut lancou = false;
+    // Com a unidade instalada o cliente nunca lança processo próprio (nem depois da espera).
+    let mut unidade_unica = false;
     let mut systemd_ate: Option<Instant> = None;
     let mut filho: Option<Child> = None;
     let mut saida_do_filho: Option<(String, Instant)> = None;
@@ -375,20 +485,44 @@ pub fn garantir_agente(o: &OpcoesLancamento) -> Result<Cliente, ErroAgente> {
         let agora = Instant::now();
         if trava.is_some() && !lancou {
             lancou = true;
-            let systemctl = o.usar_systemd
-                && ((unidade_instalada()
-                    && comando_mudo("systemctl")
+            let instalada = o.usar_systemd && unidade_instalada();
+            let serve = instalada && unidade_serve(&o.catalogo);
+            let estado = if serve { estado_da_unidade() } else { None };
+            match decidir_lancamento(o.usar_systemd, instalada, serve, estado.as_deref()) {
+                Decisao::LancarSemSystemd => {
+                    filho = Some(lancar_destacado(o)?);
+                }
+                Decisao::ServicoParado => {
+                    return Err(ErroAgente::AgenteIndisponivel {
+                        socket: o.socket.clone(),
+                        motivo: mensagem_servico_parado(),
+                    });
+                }
+                Decisao::IniciarUnidade => {
+                    unidade_unica = true;
+                    let ok = comando_mudo("systemctl")
                         .args(["--user", "start", dag_platform_linux::servico::NOME_UNIDADE])
                         .status()
-                        .is_ok_and(|s| s.success()))
-                    || lancar_via_systemd_run(o));
-            if systemctl {
-                systemd_ate = Some(agora + ESPERA_SYSTEMD);
-            } else {
-                filho = Some(lancar_destacado(o)?);
+                        .is_ok_and(|s| s.success());
+                    if !ok {
+                        return Err(ErroAgente::AgenteIndisponivel {
+                            socket: o.socket.clone(),
+                            motivo: "não consegui iniciar a unidade dag-agente (`systemctl --user start dag-agente` falhou); veja `systemctl --user status dag-agente`".into(),
+                        });
+                    }
+                    systemd_ate = Some(agora + ESPERA_SYSTEMD);
+                }
+                Decisao::LancarProcesso => {
+                    if o.usar_systemd && lancar_via_systemd_run(o) {
+                        systemd_ate = Some(agora + ESPERA_SYSTEMD);
+                    } else {
+                        filho = Some(lancar_destacado(o)?);
+                    }
+                }
             }
         }
         if trava.is_some()
+            && !unidade_unica
             && filho.is_none()
             && saida_do_filho.is_none()
             && systemd_ate.is_some_and(|t| agora >= t)
@@ -528,6 +662,58 @@ mod testes {
         let a = texto(&argumentos_setsid(Path::new("/bin/dag"), &ag));
         assert_eq!(a[0], "/bin/dag");
         assert_eq!(a[1..], texto(&ag)[..]);
+    }
+
+    #[test]
+    fn unidade_parada_nao_lanca_nada() {
+        use Decisao::*;
+        assert_eq!(
+            decidir_lancamento(true, true, true, Some("inactive")),
+            ServicoParado
+        );
+        assert!(mensagem_servico_parado().contains("systemctl --user start dag-agente"));
+    }
+
+    #[test]
+    fn unidade_instalada_so_inicia_a_unidade() {
+        use Decisao::*;
+        for e in [Some("failed"), Some("active"), Some("activating"), None] {
+            assert_eq!(decidir_lancamento(true, true, true, e), IniciarUnidade);
+        }
+    }
+
+    #[test]
+    fn unidade_de_outro_catalogo_nunca_e_tocada() {
+        use Decisao::*;
+        for e in [Some("inactive"), Some("active"), None] {
+            assert_eq!(decidir_lancamento(true, true, false, e), LancarSemSystemd);
+        }
+    }
+
+    #[test]
+    fn catalogo_servido_pela_unidade() {
+        let padrao = Some(PathBuf::from("/h/.local/share/dag/catalogo.sqlite"));
+        assert_eq!(
+            catalogo_da_unidade("[Service]\nExecStart=/b/dag agente\n", padrao.clone()),
+            padrao
+        );
+        assert_eq!(
+            catalogo_da_unidade(
+                "[Service]\nExecStart=/b/dag --catalogo /x/c.sqlite agente\n",
+                padrao
+            ),
+            Some(PathBuf::from("/x/c.sqlite"))
+        );
+    }
+
+    #[test]
+    fn sem_unidade_ou_sem_systemd_lanca_processo() {
+        use Decisao::*;
+        assert_eq!(decidir_lancamento(true, false, false, None), LancarProcesso);
+        assert_eq!(
+            decidir_lancamento(false, true, true, Some("inactive")),
+            LancarProcesso
+        );
     }
 
     #[test]

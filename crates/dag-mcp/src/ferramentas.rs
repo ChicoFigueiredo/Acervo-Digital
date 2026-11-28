@@ -418,6 +418,21 @@ pub fn todas() -> Vec<Ferramenta> {
         ),
     ));
     v.push(f(
+        "controle_autopausa",
+        "autopausa_config",
+        "Regra de Autopausa da IA: sem argumentos só mostra os limites; com argumentos grava (no Catálogo, vale na hora). Se a IA local ficar abaixo de `min_tokens_por_seg` por `janela_min` minutos seguidos enquanto o processar envia lotes, a Chave `ia` entra em autopausa (os livros lidos ficam aguardando_ia, sem reler). Com a Chave em autopausa, a cada `verificar_retomada_min` minutos o agente confere se a VRAM livre (nvidia-smi) comporta o modelo (`vram_modelo_mib`) e religa; sem nvidia-smi não religa. Uma pausa do usuário nunca é religada sozinha.",
+        objeto(
+            json!({
+                "ativa": {"type": "boolean", "description": "Liga ou desliga a regra (padrão: ligada)"},
+                "min_tokens_por_seg": {"type": "integer", "minimum": 1, "description": "Abaixo disso a IA é lenta (padrão 20)"},
+                "janela_min": {"type": "integer", "minimum": 1, "description": "Minutos seguidos de lentidão até pausar (padrão 10)"},
+                "verificar_retomada_min": {"type": "integer", "minimum": 1, "description": "Minutos entre as conferências de retomada (padrão 15)"},
+                "vram_modelo_mib": {"type": "integer", "minimum": 1, "description": "VRAM do modelo em MiB que a VRAM livre precisa comportar (padrão 6144)"}
+            }),
+            &[],
+        ),
+    ));
+    v.push(f(
         "erros_da_varredura",
         "erros_da_varredura",
         &format!("Erros de uma varredura (padrão: a última terminada), classificados em esperado (benigno conhecido: arquivo vivo que mudou ou sumiu, symlink de NTFS, limites), aceito (casa uma regra sua), aviso (p. ex. permissão negada) e erro real. Devolve totais, grupos por código (com dica), pastas com mais problemas e amostras. {SEGURO}"),

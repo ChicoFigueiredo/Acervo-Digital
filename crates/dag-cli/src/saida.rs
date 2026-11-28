@@ -1479,6 +1479,18 @@ pub fn chaves(chaves: &[dag_core::StatusChave]) -> String {
     )
 }
 
+/// Os limites da Regra de Autopausa da IA, numa linha.
+pub fn autopausa(c: &dag_core::ConfigAutopausa) -> String {
+    format!(
+        "Autopausa da IA ({}): abaixo de {} tok/s por {} min; testa a retomada a cada {} min (VRAM livre >= {} MiB)",
+        if c.ativa { "ativa" } else { "desligada" },
+        c.min_tokens_por_seg,
+        c.janela_min,
+        c.verificar_retomada_min,
+        c.vram_modelo_mib
+    )
+}
+
 pub fn jobs(jobs: &[dag_core::JobInfo]) -> String {
     jobs_com_catalogo(jobs, None, Some(agora_s()))
 }
@@ -1637,6 +1649,7 @@ pub fn imprimir(r: &Resposta, todos: bool) {
         } => print!("{}", exportado(*tipo, caminho, *formato, *linhas)),
         Resposta::Verificacao { resumo } => print!("{}", verificacao(resumo)),
         Resposta::Chaves { chaves: c } => print!("{}", chaves(c)),
+        Resposta::Autopausa { config } => println!("{}", autopausa(config)),
         Resposta::ConfigHash {
             threads_por_disco,
             max_discos,

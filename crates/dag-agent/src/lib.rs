@@ -14,6 +14,7 @@
 
 mod abertura;
 mod agente;
+pub mod autopausa;
 mod biblioteca;
 mod caminho;
 pub mod chaves;
@@ -37,6 +38,7 @@ pub mod versao;
 
 pub use abertura::{PassadaAbertura, PoliticaAbertura, RelatorioAbertura, VerificarAoAbrir};
 pub use agente::{Agente, executar_comando, incremento_pendente, somente_leitura};
+pub use autopausa::{Autopausa, NvidiaSmi, ReguladorIa, SondaVram, Vram};
 pub use biblioteca::{
     ClassificadorIa, ExtratorIndisponivel, ExtratorLivro, ExtratorPadrao, IaIndisponivel, IaLocal,
     ResumoVigia, SaidaExtracao, SaidaMembro,

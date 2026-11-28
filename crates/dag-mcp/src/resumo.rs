@@ -246,6 +246,14 @@ pub fn resumir(r: &Resposta) -> String {
                 .collect();
             format!("Chaves — {}.", l.join("; "))
         }
+        Resposta::Autopausa { config: c } => format!(
+            "Autopausa da IA ({}): abaixo de {} tok/s por {} min; retomada testada a cada {} min (VRAM livre >= {} MiB).",
+            if c.ativa { "ativa" } else { "desligada" },
+            c.min_tokens_por_seg,
+            c.janela_min,
+            c.verificar_retomada_min,
+            c.vram_modelo_mib
+        ),
         Resposta::Verificacao { .. } => "Verificação de Integridade concluída.".into(),
         Resposta::Biblioteca { dados } => crate::resumo_biblioteca::resumir_biblioteca(dados),
         Resposta::Erro { codigo, .. } if codigo == "aprovacao_humana_exigida" => {

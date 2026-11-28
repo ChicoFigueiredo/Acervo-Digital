@@ -100,6 +100,7 @@ fn lista_todas_as_ferramentas_com_schema_valido() {
         "saude_monitor",
         "controle_obter",
         "controle_definir",
+        "controle_autopausa",
         "servico",
         "backup_catalogo",
         "mover_para_lixeira",

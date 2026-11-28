@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use bancada_casca::egui;
 use bancada_casca::ids;
 use bancada_casca::{
-    Aba, Acao, AppCasca, Casca, ConfigCasca, Elo, FamiliaDeIcones, Grupo, GrupoNavegacao,
-    ItemNavegacao, Local, Notificacao, Rota, SegmentoStatus, Tom,
+    Aba, Acao, AppCasca, Casca, ConfigCasca, Elo, Grupo, GrupoNavegacao, ItemNavegacao, Local,
+    Notificacao, Rota, SegmentoStatus, Tom,
 };
 use dag_agent::{ErroAgente, caminho_catalogo_do_ambiente, caminho_do_lock};
 use dag_core::painel::{ContagemInventario, TotaisCatalogoPainel};
@@ -1537,7 +1537,7 @@ impl AppCasca for AppDag {
 pub fn config() -> ConfigCasca {
     let mut c = ConfigCasca::nova(crate::TITULO, TOKENS, TEMAS);
     c.tema_inicial = "salvia".into();
-    c.icones = FamiliaDeIcones::sem_fonte();
+    c.icones = crate::icones::familia();
     c.id_app = Some(dag_platform_linux::atalho::ID_APP.to_string());
     c.icone_janela = crate::janela::icone_embutido();
     c

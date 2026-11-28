@@ -339,7 +339,8 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
     }
     if incluir && let Some(m) = app.discos.montagem_selecionada() {
         app.varredura.adicionar_raiz(m);
-        app.aviso(
+        app.notificar(
+            "Discos",
             bancada_casca::Tom::Info,
             "Ponto de montagem adicionado às raízes; abra a página Varredura para iniciar.",
         );

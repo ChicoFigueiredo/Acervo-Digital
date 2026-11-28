@@ -659,7 +659,7 @@ fn painel_de_relatorio(ui: &mut egui::Ui, app: &mut AppDag) {
             saida: Some(app.duplicados.caminho_relatorio.trim().to_string()),
         };
         app.enviar(cmd, Proposito::Exportar);
-        app.aviso(Tom::Info, "Exportando o relatório…");
+        app.notificar("Relatório", Tom::Info, "Exportando o relatório…");
     }
 }
 

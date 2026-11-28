@@ -1449,6 +1449,36 @@ pub fn membros(
     s
 }
 
+/// Estado de uma Chave em palavras (com o motivo da Autopausa ou do erro).
+pub fn estado_chave(e: &dag_core::EstadoChave) -> String {
+    match e.motivo() {
+        Some(m) => format!("{} ({m})", e.rotulo()),
+        None => e.rotulo().to_string(),
+    }
+}
+
+/// Tabela das Chaves.
+pub fn chaves(chaves: &[dag_core::StatusChave]) -> String {
+    let linhas: Vec<Vec<String>> = chaves
+        .iter()
+        .map(|c| {
+            vec![
+                c.chave.nome().to_string(),
+                c.chave.rotulo().to_string(),
+                estado_chave(&c.estado),
+            ]
+        })
+        .collect();
+    format!(
+        "Chaves do agente\n{}",
+        tabela(
+            &["CHAVE", "NOME", "ESTADO"],
+            &[false, false, false],
+            &linhas
+        )
+    )
+}
+
 pub fn jobs(jobs: &[dag_core::JobInfo]) -> String {
     jobs_com_catalogo(jobs, None, Some(agora_s()))
 }
@@ -1606,6 +1636,7 @@ pub fn imprimir(r: &Resposta, todos: bool) {
             linhas,
         } => print!("{}", exportado(*tipo, caminho, *formato, *linhas)),
         Resposta::Verificacao { resumo } => print!("{}", verificacao(resumo)),
+        Resposta::Chaves { chaves: c } => print!("{}", chaves(c)),
         Resposta::ConfigHash {
             threads_por_disco,
             max_discos,

@@ -13,8 +13,8 @@ use bancada_casca::{
 use dag_agent::{ErroAgente, caminho_catalogo_do_ambiente, caminho_do_lock};
 use dag_core::painel::{ContagemInventario, TotaisCatalogoPainel};
 use dag_core::{
-    Comando, EntradaPainel, JobInfo, ModoVarredura, Onde, OrigemJob, PainelJob, Resposta, TipoJob,
-    VolumeDescoberto,
+    Comando, EntradaPainel, EstadoChave, JobInfo, ModoVarredura, Onde, OrigemJob, PainelJob,
+    Resposta, StatusChave, TipoJob, VolumeDescoberto,
 };
 use dag_scanner::EstadoControle;
 use dag_store::consulta_gui::{self, TotaisCatalogo};
@@ -326,6 +326,8 @@ pub struct AppDag {
     pub configuracoes: configuracoes::Estado,
     /// Seção Biblioteca (Curadoria Bibliográfica).
     pub biblioteca: paginas::biblioteca::Estado,
+    /// Últimas Chaves vistas (para avisar só quando uma entra em Autopausa ou erro).
+    pub chaves_vistas: Vec<dag_core::StatusChave>,
 }
 
 impl AppDag {
@@ -398,6 +400,7 @@ impl AppDag {
             fila: fila::Estado::default(),
             configuracoes: configuracoes::Estado::default(),
             biblioteca: paginas::biblioteca::Estado::default(),
+            chaves_vistas: Vec::new(),
         }
     }
 
@@ -641,6 +644,7 @@ impl AppDag {
                     self.invalidar();
                 }
                 Evento::Monitor(_) | Evento::Confianca(_) => {}
+                Evento::Chaves(novas) => self.chaves_atualizadas(&novas),
                 Evento::Biblioteca(texto) => {
                     if let Some((tom, t)) = self.biblioteca.mensagem(&texto) {
                         self.aviso(tom, t);
@@ -1107,6 +1111,9 @@ impl AppDag {
             "varredura.cancelar" => {
                 (!self.scan_ativo()).then(|| "Nenhuma varredura em andamento".to_string())
             }
+            id if crate::chaves::chave_da_acao(id).is_some() => {
+                crate::chaves::chave_da_acao(id).and_then(|c| self.motivo_chave_desabilitada(c))
+            }
             "explorador.expandir" | "explorador.propriedades" => self
                 .explorador
                 .selecionada
@@ -1158,6 +1165,11 @@ impl AppDag {
             }
             "varredura.full_scan" => self.iniciar_full_scan(false),
             "varredura.full_scan_sem_hash" => self.iniciar_full_scan(true),
+            id if crate::chaves::chave_da_acao(id).is_some() => {
+                if let Some(c) = crate::chaves::chave_da_acao(id) {
+                    self.alternar_chave(c);
+                }
+            }
             "varredura.pausar" | "varredura.retomar" => self.alternar_pausa(),
             "varredura.cancelar" => self.worker.cancelar(),
             "explorador.expandir" => self.explorador.expandir_selecionada(&self.leitor),
@@ -1280,6 +1292,7 @@ impl AppDag {
                 .dica(dica_worker),
         ];
         v.push(self.segmento_da_fase());
+        v.extend(self.segmentos_das_chaves());
         v.extend(self.bib_segmento_de_status());
         let totais = self.totais.dado.map_or_else(
             || "Catálogo: —".to_string(),
@@ -1379,7 +1392,19 @@ impl AppDag {
                         acao =
                             acao.alternancia(self.analise.modo == analise::ModoAnalise::Computador);
                     }
-                    _ => {}
+                    id => {
+                        if let Some(chave) = crate::chaves::chave_da_acao(id) {
+                            let estado = self.estado_da_chave(chave);
+                            acao = acao.alternancia(estado.is_some_and(EstadoChave::rodando));
+                            if let Some(e) = estado {
+                                let s = StatusChave {
+                                    chave,
+                                    estado: e.clone(),
+                                };
+                                acao = acao.dica(crate::chaves::dica_da_chave(&s));
+                            }
+                        }
+                    }
                 }
                 match self.motivo_desabilitada(a.id) {
                     Some(m) => acao.desabilitada(m),

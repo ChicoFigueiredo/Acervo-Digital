@@ -236,6 +236,16 @@ pub fn resumir(r: &Resposta) -> String {
         } => format!(
             "Hash Completo: {threads_por_disco} thread(s) por disco, até {max_discos} disco(s) em paralelo."
         ),
+        Resposta::Chaves { chaves } => {
+            let l: Vec<String> = chaves
+                .iter()
+                .map(|c| match c.estado.motivo() {
+                    Some(m) => format!("{}: {} ({m})", c.chave.nome(), c.estado.rotulo()),
+                    None => format!("{}: {}", c.chave.nome(), c.estado.rotulo()),
+                })
+                .collect();
+            format!("Chaves — {}.", l.join("; "))
+        }
         Resposta::Verificacao { .. } => "Verificação de Integridade concluída.".into(),
         Resposta::Biblioteca { dados } => crate::resumo_biblioteca::resumir_biblioteca(dados),
         Resposta::Erro { codigo, .. } if codigo == "aprovacao_humana_exigida" => {

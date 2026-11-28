@@ -98,6 +98,8 @@ fn lista_todas_as_ferramentas_com_schema_valido() {
         "verificar_integridade",
         "eventos",
         "saude_monitor",
+        "controle_obter",
+        "controle_definir",
         "servico",
         "backup_catalogo",
         "mover_para_lixeira",

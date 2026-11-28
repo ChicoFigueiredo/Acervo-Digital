@@ -400,6 +400,24 @@ pub fn todas() -> Vec<Ferramenta> {
         objeto(opcoes_hash(), &[]),
     ));
     v.push(f(
+        "controle_obter",
+        "chaves_obter",
+        "Estado das três Chaves do agente (varredura, leitura_de_livros, ia): rodando, pausada_pelo_usuario, autopausa (com o motivo) ou erro. Somente leitura; responde na hora, mesmo com um trabalho longo em curso.",
+        objeto(json!({}), &[]),
+    ));
+    v.push(f(
+        "controle_definir",
+        "chave_definir",
+        "Liga (`ligada: true`) ou pausa (`ligada: false`) uma Chave: `varredura` (scan, hash, contêineres e a abertura), `leitura_de_livros` (extração e OCR da curadoria) ou `ia` (análise pela IA local; os livros lidos com a IA pausada ficam aguardando_ia, sem reler). Só muda o Catálogo e vale a partir do próximo ponto seguro; nenhum trabalho é cancelado. Responde na hora com o estado das três Chaves.",
+        objeto(
+            json!({
+                "chave": {"type": "string", "enum": ["varredura", "leitura_de_livros", "ia"], "description": "A Chave (`leitura` também é aceito)"},
+                "ligada": {"type": "boolean", "description": "true liga; false pausa"}
+            }),
+            &["chave", "ligada"],
+        ),
+    ));
+    v.push(f(
         "erros_da_varredura",
         "erros_da_varredura",
         &format!("Erros de uma varredura (padrão: a última terminada), classificados em esperado (benigno conhecido: arquivo vivo que mudou ou sumiu, symlink de NTFS, limites), aceito (casa uma regra sua), aviso (p. ex. permissão negada) e erro real. Devolve totais, grupos por código (com dica), pastas com mais problemas e amostras. {SEGURO}"),
@@ -581,6 +599,14 @@ pub fn montar(nome: &str, args: &Value) -> Result<Comando, String> {
         }
         "verificar_integridade" => {
             obj.entry("raizes").or_insert_with(|| json!([]));
+        }
+        "controle_definir" => {
+            if obj.get("chave").and_then(Value::as_str) == Some("leitura") {
+                obj.insert("chave".into(), json!("leitura_de_livros"));
+            }
+            if !obj.get("ligada").is_some_and(Value::is_boolean) {
+                return Err("faltou o argumento `ligada` (booleano)".into());
+            }
         }
         "config_hash_definir" if obj.is_empty() => {
             return Err("informe `threads_por_disco` e/ou `max_discos`".into());

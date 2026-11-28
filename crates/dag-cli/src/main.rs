@@ -275,6 +275,35 @@ struct ArgsHash {
     max_discos: Option<u32>,
 }
 
+/// Chave do agente (ADR 0009).
+#[derive(ValueEnum, Debug, Clone, Copy)]
+enum ChaveArg {
+    /// Scan, hash, contêineres e a abertura
+    Varredura,
+    /// Extração e OCR da curadoria de livros
+    Leitura,
+    /// Análise dos livros pela IA local
+    Ia,
+}
+
+impl From<ChaveArg> for dag_core::Chave {
+    fn from(c: ChaveArg) -> Self {
+        match c {
+            ChaveArg::Varredura => Self::Varredura,
+            ChaveArg::Leitura => Self::LeituraDeLivros,
+            ChaveArg::Ia => Self::Ia,
+        }
+    }
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy)]
+enum AcaoChaveArg {
+    /// Volta a rodar
+    Ligar,
+    /// Pausa pelo usuário (nada é cancelado; o trabalho espera)
+    Pausar,
+}
+
 #[derive(Subcommand, Debug)]
 enum Config {
     /// Mostra ou define o paralelismo padrão do Hash Completo (persistido no Catálogo; vale a
@@ -475,6 +504,14 @@ enum Sub {
         raizes: Vec<String>,
         #[command(flatten)]
         hash: ArgsHash,
+    },
+    /// Chaves do agente (varredura, leitura de livros, IA): sem argumentos lista o estado; com
+    /// `<chave> <ligar|pausar>` liga ou pausa. O estado persiste e vale na hora
+    Controle {
+        #[arg(requires = "acao")]
+        chave: Option<ChaveArg>,
+        #[arg(requires = "chave")]
+        acao: Option<AcaoChaveArg>,
     },
     /// Configurações persistidas no Catálogo
     #[command(subcommand)]
@@ -927,6 +964,14 @@ fn montar(sub: Sub) -> Option<Comando> {
             threads_por_disco: hash.threads_por_disco,
             max_discos: hash.max_discos,
         },
+        Sub::Controle {
+            chave: Some(chave),
+            acao: Some(acao),
+        } => Comando::ChaveDefinir {
+            chave: chave.into(),
+            ligada: matches!(acao, AcaoChaveArg::Ligar),
+        },
+        Sub::Controle { .. } => Comando::ChavesObter,
         Sub::Config(Config::Hash(h)) => Comando::ConfigHash {
             threads_por_disco: h.threads_por_disco,
             max_discos: h.max_discos,

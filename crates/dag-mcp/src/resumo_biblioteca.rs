@@ -152,12 +152,13 @@ pub fn resumir_biblioteca(d: &DadosBiblioteca) -> String {
             itens,
             proximo_cursor,
         } => format!(
-            "Fila: {} pendente(s), {} em andamento, {} concluído(s), {} falho(s), {} exceção(ões); {} item(ns) nesta página{}.",
+            "Fila: {} pendente(s), {} em andamento, {} concluído(s), {} falho(s), {} exceção(ões), {} aguardando a IA; {} item(ns) nesta página{}.",
             c.pendentes,
             c.em_andamento,
             c.concluidos,
             c.falhos,
             c.excecoes,
+            c.aguardando_ia,
             itens.len(),
             mais(proximo_cursor)
         ),

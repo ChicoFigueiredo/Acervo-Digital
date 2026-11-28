@@ -132,7 +132,7 @@ pub fn ferramentas() -> Vec<Ferramenta> {
             "Fila de processamento bibliográfico: contagens e itens. Somente leitura.",
             objeto(
                 com(
-                    json!({"estado": {"type": "string", "enum": ["pendente", "em_andamento", "concluido", "falhou", "excecao"]}}),
+                    json!({"estado": {"type": "string", "enum": ["pendente", "em_andamento", "concluido", "falhou", "excecao", "aguardando_ia"]}}),
                     paginacao(),
                 ),
                 &[],

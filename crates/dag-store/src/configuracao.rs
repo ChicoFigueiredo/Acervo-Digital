@@ -1,6 +1,6 @@
 //! Configurações do usuário persistidas no Catálogo (tabela `configuracoes`, chave/valor).
 
-use dag_core::{Chave, EstadoChave, OpcoesHash, StatusChave};
+use dag_core::{Chave, ConfigAutopausa, EstadoChave, OpcoesHash, StatusChave};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Resultado;
@@ -8,6 +8,7 @@ use crate::Resultado;
 const CHAVE_THREADS: &str = "hash.threads_por_disco";
 const CHAVE_DISCOS: &str = "hash.max_discos";
 const CHAVE_CHAVES: &str = "controle.chaves";
+const CHAVE_AUTOPAUSA: &str = "controle.autopausa";
 
 /// Valor de uma chave, se existir.
 ///
@@ -95,6 +96,27 @@ pub fn gravar_chaves(conn: &Connection, chaves: &[StatusChave]) -> Resultado<()>
     gravar(conn, CHAVE_CHAVES, &json)
 }
 
+/// Limites da Regra de Autopausa da IA (JSON em `controle.autopausa`). Ausente, ilegível ou
+/// inválido: os padrões.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn ler_autopausa(conn: &Connection) -> Resultado<ConfigAutopausa> {
+    Ok(ler(conn, CHAVE_AUTOPAUSA)?
+        .and_then(|j| serde_json::from_str::<ConfigAutopausa>(&j).ok())
+        .filter(|c| c.validar().is_ok())
+        .unwrap_or_default())
+}
+
+/// Grava os limites da Regra de Autopausa.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn gravar_autopausa(conn: &Connection, cfg: &ConfigAutopausa) -> Resultado<()> {
+    let json = serde_json::to_string(cfg).unwrap_or_else(|_| "{}".into());
+    gravar(conn, CHAVE_AUTOPAUSA, &json)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -130,5 +152,20 @@ mod tests {
         assert_eq!(l[0].estado, EstadoChave::PausadaPeloUsuario);
         assert!(l[1].estado.rodando());
         assert_eq!(l[2].estado.motivo(), Some("lenta"));
+    }
+
+    #[test]
+    fn autopausa_padrao_e_ida_e_volta() {
+        let c = conn();
+        assert_eq!(ler_autopausa(&c).unwrap(), ConfigAutopausa::default());
+        let nova = ConfigAutopausa {
+            janela_min: 3,
+            ativa: false,
+            ..ConfigAutopausa::default()
+        };
+        gravar_autopausa(&c, &nova).unwrap();
+        assert_eq!(ler_autopausa(&c).unwrap(), nova);
+        gravar(&c, CHAVE_AUTOPAUSA, "lixo").unwrap();
+        assert_eq!(ler_autopausa(&c).unwrap(), ConfigAutopausa::default());
     }
 }

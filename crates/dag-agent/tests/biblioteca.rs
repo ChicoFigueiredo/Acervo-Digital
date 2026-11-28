@@ -2921,3 +2921,191 @@ fn varredura_pausada_faz_o_scan_esperar_sem_cancelar() {
     };
     assert_eq!(desfecho, "concluida");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Regra de Autopausa da IA (ADR 0009)
+// ---------------------------------------------------------------------------------------------
+
+/// IA falsa lenta: cada consulta leva 5 min do relógio injetado e gera 50 tokens em 5 s
+/// (`eval_count`/`eval_duration`), ou seja 10 tok/s.
+struct IaLenta {
+    relogio_ms: Arc<std::sync::atomic::AtomicU64>,
+    consultas: Arc<AtomicUsize>,
+}
+
+impl dag_agent::ClassificadorIa for IaLenta {
+    fn nome(&self) -> String {
+        "lenta:12b".into()
+    }
+
+    fn classificar(
+        &self,
+        _entrada: &EntradaClassificacao,
+    ) -> Result<ResultadoClassificacao, String> {
+        self.consultas.fetch_add(1, Ordering::SeqCst);
+        self.relogio_ms
+            .fetch_add(5 * 60_000, std::sync::atomic::Ordering::SeqCst);
+        Ok(ResultadoClassificacao {
+            registros: vec![RegistroInferencia {
+                papel: PapelModelo::Primario,
+                modelo: "lenta:12b".into(),
+                versao_modelo: "lenta:12b-q4".into(),
+                info_servidor: None,
+                etapa: "texto".into(),
+                versao_prompt: "p1".into(),
+                hash_prompt: "x".into(),
+                seed: 1,
+                temperatura: 0.0,
+                metricas: Metricas {
+                    tokens_saida: Some(50),
+                    ms_geracao: Some(5000.0),
+                    ..Metricas::default()
+                },
+                tempo_ms: 300_000,
+                resposta_bruta: None,
+                erro: None,
+                decisao: None,
+                material_truncado: false,
+                suspeitas_injecao: Vec::new(),
+                inicio_unix_ms: 0,
+            }],
+            ..ResultadoClassificacao::default()
+        })
+    }
+}
+
+/// Sonda de VRAM que devolve o que o teste mandar.
+struct SondaFalsa(std::sync::Mutex<dag_agent::Vram>);
+
+impl dag_agent::SondaVram for SondaFalsa {
+    fn sondar(&self) -> dag_agent::Vram {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[test]
+fn ia_lenta_entra_em_autopausa_deixa_aguardando_ia_e_ao_retomar_nao_reextrai() {
+    use dag_core::{Chave, EstadoChave};
+    let e = Ambiente::novo();
+    let relogio = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let consultas = Arc::new(AtomicUsize::new(0));
+    let sonda = Arc::new(SondaFalsa(std::sync::Mutex::new(
+        dag_agent::Vram::Desconhecida("nvidia-smi indisponível".into()),
+    )));
+    let r2 = Arc::clone(&relogio);
+    let mut a = e
+        .agente(Autor::Gui)
+        .com_classificador_ia(Arc::new(IaLenta {
+            relogio_ms: Arc::clone(&relogio),
+            consultas: Arc::clone(&consultas),
+        }))
+        .com_relogio_autopausa(Arc::new(move || {
+            r2.load(std::sync::atomic::Ordering::SeqCst)
+        }))
+        .com_sonda_vram(sonda.clone());
+    // Um livro por chamada: a pausa vale a partir do próximo bloco da IA.
+    a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {"lote": 1}}),
+    });
+    tres_livros_na_fila(&e, &mut a);
+    let chaves = a.chaves();
+    let regra = a.autopausa();
+
+    // Dois livros a 10 tok/s por 10 min: a regra pausa a IA; o terceiro espera.
+    let r = processar_com_ia(&mut a);
+    assert_eq!(consultas.load(Ordering::SeqCst), 2, "{r:?}");
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!(r.aguardando_ia, 1, "{r:?}");
+    let EstadoChave::Autopausa { motivo } = chaves.estado(Chave::Ia) else {
+        panic!(
+            "a Chave IA deveria estar em Autopausa: {:?}",
+            chaves.estado(Chave::Ia)
+        );
+    };
+    assert_eq!(motivo, "IA lenta: 10 tok/s por 10 min (mínimo 20)");
+    let c = contagem_fila(&mut a);
+    assert_eq!((c.aguardando_ia, c.concluidos), (1, 2), "{c:?}");
+
+    // Antes dos 15 min, nada é conferido; com a VRAM desconhecida, não religa e diz por quê.
+    assert_eq!(regra.passo_do_vigia(), None);
+    relogio.fetch_add(14 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(regra.passo_do_vigia(), None);
+    relogio.fetch_add(60_000, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        regra.passo_do_vigia(),
+        Some(dag_agent::autopausa::Retomada::Desconhecida(_))
+    ));
+    let m = chaves.estado(Chave::Ia).motivo().unwrap().to_owned();
+    assert!(m.contains("retomada automática indisponível"), "{m}");
+    let r = processar_com_ia(&mut a);
+    assert_eq!(r.processados, 0, "{r:?}");
+    assert_eq!(consultas.load(Ordering::SeqCst), 2);
+
+    // Com VRAM livre de sobra no próximo ciclo, religa sozinha.
+    *sonda.0.lock().unwrap() = dag_agent::Vram::Livre {
+        livre_mib: 10_000,
+        total_mib: 12_288,
+    };
+    relogio.fetch_add(15 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        regra.passo_do_vigia(),
+        Some(dag_agent::autopausa::Retomada::Retomou { livre_mib: 10_000 })
+    ));
+    assert!(chaves.estado(Chave::Ia).rodando());
+
+    // O livro que esperava passa pela IA sem extrair de novo.
+    let r = processar_com_ia(&mut a);
+    assert_eq!(
+        e.chamadas.load(Ordering::SeqCst),
+        3,
+        "não pode reextrair: {r:?}"
+    );
+    assert_eq!(consultas.load(Ordering::SeqCst), 3, "{r:?}");
+    let c = contagem_fila(&mut a);
+    assert_eq!((c.aguardando_ia, c.concluidos), (0, 3), "{c:?}");
+}
+
+#[test]
+fn autopausa_nunca_religa_pausa_do_usuario_e_a_config_persiste() {
+    use dag_core::{Chave, EstadoChave};
+    let e = Ambiente::novo();
+    let sonda = Arc::new(SondaFalsa(std::sync::Mutex::new(dag_agent::Vram::Livre {
+        livre_mib: 50_000,
+        total_mib: 50_000,
+    })));
+    let mut a = e.agente(Autor::Gui).com_sonda_vram(sonda);
+    a.chaves().definir(Chave::Ia, false).unwrap();
+    assert_eq!(
+        a.autopausa().verificar_retomada(),
+        dag_agent::autopausa::Retomada::NaoAplicavel
+    );
+    assert_eq!(
+        a.chaves().estado(Chave::Ia),
+        EstadoChave::PausadaPeloUsuario
+    );
+    // Config: grava, valida e sobrevive à reabertura do Catálogo.
+    let r = a.executar(Comando::AutopausaConfig {
+        ativa: Some(false),
+        min_tokens_por_seg: Some(30),
+        janela_min: Some(5),
+        verificar_retomada_min: None,
+        vram_modelo_mib: None,
+    });
+    let Resposta::Autopausa { config } = r else {
+        panic!("{r:?}");
+    };
+    assert_eq!((config.ativa, config.janela_min), (false, 5));
+    assert!(matches!(
+        a.executar(Comando::AutopausaConfig {
+            ativa: None,
+            min_tokens_por_seg: None,
+            janela_min: Some(0),
+            verificar_retomada_min: None,
+            vram_modelo_mib: None,
+        }),
+        Resposta::Erro { .. }
+    ));
+    drop(a);
+    let a = e.agente(Autor::Gui);
+    assert_eq!(a.autopausa().config(), config);
+}

@@ -34,6 +34,7 @@ use dag_store::inventario::{self, EstadoScan, FaseScan};
 use dag_store::reconciliacao;
 use rusqlite::{Connection, OpenFlags, params};
 
+use crate::autopausa::Autopausa;
 use crate::caminho::preparar;
 use crate::chaves::Chaves;
 use crate::classificador::ClassificadorPorExtensao;
@@ -82,6 +83,13 @@ pub fn somente_leitura(c: &Comando) -> bool {
                 | Comando::SaudeMonitor
                 | Comando::ListarJobs
                 | Comando::ChavesObter
+                | Comando::AutopausaConfig {
+                    ativa: None,
+                    min_tokens_por_seg: None,
+                    janela_min: None,
+                    verificar_retomada_min: None,
+                    vram_modelo_mib: None
+                }
                 | Comando::ListarLixeira { .. }
                 | Comando::MoverParaLixeira { simular: true, .. }
                 | Comando::StatusConteineres
@@ -121,6 +129,8 @@ pub struct Agente {
     pub(crate) controle: ControleScan,
     /// Chaves Varredura, Leitura de Livros e IA (ADR 0009), lidas do Catálogo ao abrir.
     pub(crate) chaves: Arc<Chaves>,
+    /// Regra de Autopausa da Chave IA: limites, medição de tokens/s e retomada por VRAM.
+    pub(crate) autopausa: Arc<Autopausa>,
     pub(crate) progresso: Option<CallbackProgresso>,
     volumes_fixos: Option<Vec<VolumeDescoberto>>,
     pub(crate) autor: Autor,
@@ -189,12 +199,18 @@ impl Agente {
     fn montar(catalogo: Catalogo, caminho: PathBuf, guarda: Option<GuardaEscritor>) -> Self {
         let cofre = Arc::new(CofreLazy::novo(dir_do_cofre(&caminho), None));
         let chaves = Chaves::carregar(catalogo.armazem().conexao(), caminho.clone());
+        let autopausa = Autopausa::carregar(
+            catalogo.armazem().conexao(),
+            caminho.clone(),
+            Arc::clone(&chaves),
+        );
         Self {
             catalogo,
             caminho,
             guarda,
             controle: ControleScan::novo(),
             chaves,
+            autopausa,
             progresso: Some(progresso_stderr()),
             volumes_fixos: None,
             autor: Autor::Cli,
@@ -311,6 +327,26 @@ impl Agente {
         Arc::clone(&self.chaves)
     }
 
+    /// A Regra de Autopausa da IA, compartilhada.
+    #[must_use]
+    pub fn autopausa(&self) -> Arc<Autopausa> {
+        Arc::clone(&self.autopausa)
+    }
+
+    /// Troca a sonda de VRAM da retomada da Autopausa (testes).
+    #[must_use]
+    pub fn com_sonda_vram(self, s: Arc<dyn crate::autopausa::SondaVram>) -> Self {
+        self.autopausa.usar_sonda(s);
+        self
+    }
+
+    /// Troca o relógio (ms) da Regra de Autopausa (testes).
+    #[must_use]
+    pub fn com_relogio_autopausa(self, r: crate::autopausa::Relogio) -> Self {
+        self.autopausa.usar_relogio(r);
+        self
+    }
+
     /// O controle que os trabalhos de varredura usam: o mesmo estado de pausa e cancelamento,
     /// mais a Chave Varredura (pausada = o trabalho espera nos pontos de pausa de sempre).
     pub(crate) fn controle_varredura(&self) -> ControleScan {
@@ -371,6 +407,22 @@ impl Agente {
             }),
             Comando::ChaveDefinir { chave, ligada } => Ok(Resposta::Chaves {
                 chaves: self.chaves.definir(chave, ligada)?,
+            }),
+            Comando::AutopausaConfig {
+                ativa,
+                min_tokens_por_seg,
+                janela_min,
+                verificar_retomada_min,
+                vram_modelo_mib,
+            } => Ok(Resposta::Autopausa {
+                config: self.autopausa.alterar(|c| {
+                    c.ativa = ativa.unwrap_or(c.ativa);
+                    c.min_tokens_por_seg = min_tokens_por_seg.unwrap_or(c.min_tokens_por_seg);
+                    c.janela_min = janela_min.unwrap_or(c.janela_min);
+                    c.verificar_retomada_min =
+                        verificar_retomada_min.unwrap_or(c.verificar_retomada_min);
+                    c.vram_modelo_mib = vram_modelo_mib.unwrap_or(c.vram_modelo_mib);
+                })?,
             }),
             Comando::ListarVolumes => self.listar_volumes(),
             Comando::IniciarScan {

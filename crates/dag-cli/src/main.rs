@@ -304,6 +304,29 @@ enum AcaoChaveArg {
     Pausar,
 }
 
+/// Regras do `dag controle`.
+#[derive(Subcommand, Debug)]
+enum ControleRegra {
+    /// Regra de Autopausa da IA: sem opções mostra os limites; com opções grava (vale na hora)
+    Autopausa {
+        /// Abaixo disso (tokens/s) a IA conta como lenta (padrão 20)
+        #[arg(long, value_name = "N")]
+        min_tokens: Option<u32>,
+        /// Minutos seguidos de lentidão até pausar (padrão 10)
+        #[arg(long, value_name = "MIN")]
+        janela_min: Option<u32>,
+        /// De quantos em quantos minutos testar a retomada pela VRAM livre (padrão 15)
+        #[arg(long, value_name = "MIN")]
+        verificar_min: Option<u32>,
+        /// VRAM que o modelo ocupa, em MiB, que a VRAM livre precisa comportar (padrão 6144)
+        #[arg(long, value_name = "MIB")]
+        vram_modelo_mib: Option<u64>,
+        /// Liga ou desliga a regra
+        #[arg(long, value_name = "true|false")]
+        ativa: Option<bool>,
+    },
+}
+
 #[derive(Subcommand, Debug)]
 enum Config {
     /// Mostra ou define o paralelismo padrão do Hash Completo (persistido no Catálogo; vale a
@@ -512,6 +535,8 @@ enum Sub {
         chave: Option<ChaveArg>,
         #[arg(requires = "chave")]
         acao: Option<AcaoChaveArg>,
+        #[command(subcommand)]
+        regra: Option<ControleRegra>,
     },
     /// Configurações persistidas no Catálogo
     #[command(subcommand)]
@@ -965,8 +990,26 @@ fn montar(sub: Sub) -> Option<Comando> {
             max_discos: hash.max_discos,
         },
         Sub::Controle {
+            regra:
+                Some(ControleRegra::Autopausa {
+                    min_tokens,
+                    janela_min,
+                    verificar_min,
+                    vram_modelo_mib,
+                    ativa,
+                }),
+            ..
+        } => Comando::AutopausaConfig {
+            ativa,
+            min_tokens_por_seg: min_tokens,
+            janela_min,
+            verificar_retomada_min: verificar_min,
+            vram_modelo_mib,
+        },
+        Sub::Controle {
             chave: Some(chave),
             acao: Some(acao),
+            ..
         } => Comando::ChaveDefinir {
             chave: chave.into(),
             ligada: matches!(acao, AcaoChaveArg::Ligar),

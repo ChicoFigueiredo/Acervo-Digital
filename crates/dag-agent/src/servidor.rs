@@ -30,6 +30,7 @@ use rustix::net::sockopt::socket_peercred;
 
 use crate::abertura::PoliticaAbertura;
 use crate::agente::{Agente, somente_leitura};
+use crate::autopausa::Autopausa;
 use crate::chaves::Chaves;
 use crate::erro::ErroAgente;
 use crate::exibir::progresso_stderr;
@@ -152,6 +153,8 @@ struct Compartilhado {
     controle: ControleScan,
     /// Chaves Varredura, Leitura de Livros e IA (ADR 0009): respostas imediatas, fora da fila.
     chaves: Arc<Chaves>,
+    /// Regra de Autopausa da IA: limites editáveis, respondidos na hora.
+    autopausa: Arc<Autopausa>,
     estado: Mutex<Estado>,
     fila: Mutex<Option<Sender<Trabalho>>>,
     leitor: Mutex<Option<Agente>>,
@@ -224,6 +227,7 @@ impl Servidor {
             parar: AtomicBool::new(false),
             controle: agente.controle(),
             chaves: agente.chaves(),
+            autopausa: agente.autopausa(),
             estado: Mutex::new(Estado {
                 ocupacao: Ocupacao::Ocioso,
                 execucao: None,
@@ -253,6 +257,8 @@ impl Servidor {
             atualizacao_pendente: Mutex::new(None),
             reinicio: Mutex::new(None),
         });
+        // Com a IA em Autopausa, confere a VRAM a cada `verificar_retomada_min`, mesmo ocioso.
+        comp.autopausa.iniciar_vigia();
         // Mudança de Chave (usuário, Autopausa) vira evento para quem assina.
         {
             let fraca = Arc::downgrade(&comp);
@@ -702,6 +708,27 @@ impl Compartilhado {
                 self.chaves
                     .definir(*chave, *ligada)
                     .map_or_else(|e| e.para_resposta(), |chaves| Resposta::Chaves { chaves }),
+            ),
+            Comando::AutopausaConfig {
+                ativa,
+                min_tokens_por_seg,
+                janela_min,
+                verificar_retomada_min,
+                vram_modelo_mib,
+            } => Some(
+                self.autopausa
+                    .alterar(|c| {
+                        c.ativa = ativa.unwrap_or(c.ativa);
+                        c.min_tokens_por_seg = min_tokens_por_seg.unwrap_or(c.min_tokens_por_seg);
+                        c.janela_min = janela_min.unwrap_or(c.janela_min);
+                        c.verificar_retomada_min =
+                            verificar_retomada_min.unwrap_or(c.verificar_retomada_min);
+                        c.vram_modelo_mib = vram_modelo_mib.unwrap_or(c.vram_modelo_mib);
+                    })
+                    .map_or_else(
+                        |e| e.para_resposta(),
+                        |config| Resposta::Autopausa { config },
+                    ),
             ),
             Comando::ListarJobs => Some(Resposta::Jobs {
                 jobs: self.registro.jobs(),

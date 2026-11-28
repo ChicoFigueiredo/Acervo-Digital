@@ -30,6 +30,7 @@ use super::item::{EntradaItem, ItemPreparado};
 use super::vocab::CacheVocab;
 use super::{ConfigBiblioteca, blake3_arquivo, dados, hex};
 use crate::agente::Agente;
+use crate::autopausa::IaMedida;
 use crate::erro::ErroAgente;
 
 /// Como um job terminou.
@@ -196,15 +197,21 @@ impl Agente {
         if !(pedida || cfg.ia.ativa) {
             return None;
         }
-        if let Some(i) = &self.biblio.ia {
-            return Some(Arc::clone(i));
-        }
-        let nova: Arc<dyn ClassificadorIa> = match IaLocal::da_config(cfg) {
-            Ok(i) => Arc::new(i),
-            Err(e) => Arc::new(IaIndisponivel { motivo: e }),
+        let base = if let Some(i) = &self.biblio.ia {
+            Arc::clone(i)
+        } else {
+            let nova: Arc<dyn ClassificadorIa> = match IaLocal::da_config(cfg) {
+                Ok(i) => Arc::new(i),
+                Err(e) => Arc::new(IaIndisponivel { motivo: e }),
+            };
+            self.biblio.ia = Some(Arc::clone(&nova));
+            nova
         };
-        self.biblio.ia = Some(Arc::clone(&nova));
-        Some(nova)
+        // Cada chamada da IA mede tokens/s para a Regra de Autopausa (ADR 0009).
+        Some(Arc::new(IaMedida {
+            interna: base,
+            regra: Arc::clone(&self.autopausa),
+        }))
     }
 
     pub(super) fn processar_biblioteca(

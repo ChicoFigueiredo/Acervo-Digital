@@ -239,6 +239,20 @@ pub enum Comando {
         chave: crate::Chave,
         ligada: bool,
     },
+    /// Regra de Autopausa da Chave IA (ADR 0009): sem campos só consulta; com campos grava os
+    /// limites no Catálogo e vale na hora. Resposta imediata.
+    AutopausaConfig {
+        #[serde(default)]
+        ativa: Option<bool>,
+        #[serde(default)]
+        min_tokens_por_seg: Option<u32>,
+        #[serde(default)]
+        janela_min: Option<u32>,
+        #[serde(default)]
+        verificar_retomada_min: Option<u32>,
+        #[serde(default)]
+        vram_modelo_mib: Option<u64>,
+    },
     /// Gerencia o serviço em segundo plano.
     Servico {
         acao: AcaoServico,
@@ -783,6 +797,10 @@ pub enum Resposta {
     Chaves {
         chaves: Vec<crate::StatusChave>,
     },
+    /// Limites da Regra de Autopausa da IA (resposta de `AutopausaConfig`).
+    Autopausa {
+        config: crate::ConfigAutopausa,
+    },
     /// Resultado de mover ou restaurar (ou da simulação).
     Lixeira {
         resultado: crate::ResultadoLixeira,
@@ -900,6 +918,13 @@ mod tests {
             Comando::ChaveDefinir {
                 chave: crate::Chave::Ia,
                 ligada: false,
+            },
+            Comando::AutopausaConfig {
+                ativa: Some(true),
+                min_tokens_por_seg: Some(15),
+                janela_min: None,
+                verificar_retomada_min: Some(5),
+                vram_modelo_mib: None,
             },
             Comando::ErrosDaVarredura {
                 execucao: Some(ExecucaoId(7)),

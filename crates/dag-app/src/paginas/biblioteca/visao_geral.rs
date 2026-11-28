@@ -111,7 +111,11 @@ pub fn totais_de_espaco(r: &RelatorioEspacoInfo) -> (u64, u64, u64) {
 
 pub(super) fn sincronizar(app: &mut AppDag) {
     let Some(id) = app.biblioteca.homologada().map(|b| b.id) else {
-        app.aviso(Tom::Aviso, "Registre a Biblioteca Homologada primeiro.");
+        app.notificar(
+            "Biblioteca",
+            Tom::Aviso,
+            "Registre a Biblioteca Homologada primeiro.",
+        );
         return;
     };
     app.bib_acao(AcaoBib::Sincronizar, comandos::sincronizar(id));
@@ -120,7 +124,11 @@ pub(super) fn sincronizar(app: &mut AppDag) {
 pub(super) fn enfileirar(app: &mut AppDag) {
     let raizes = texto::raizes_de_texto(&app.biblioteca.visao.raizes);
     if raizes.is_empty() {
-        app.aviso(Tom::Aviso, "Digite ao menos uma raiz (caminho absoluto).");
+        app.notificar(
+            "Biblioteca",
+            Tom::Aviso,
+            "Digite ao menos uma raiz (caminho absoluto).",
+        );
         return;
     }
     let motivo = app.biblioteca.visao.motivo;

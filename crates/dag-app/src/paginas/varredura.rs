@@ -324,8 +324,13 @@ fn secao_raizes(ui: &mut egui::Ui, app: &mut AppDag) {
             let c = std::mem::take(&mut app.varredura.campo);
             match std::fs::metadata(c.trim()) {
                 Ok(m) if m.is_dir() => app.varredura.adicionar_raiz(c),
-                Ok(_) => app.aviso(Tom::Aviso, format!("{} não é uma pasta.", c.trim())),
-                Err(e) => app.aviso(
+                Ok(_) => app.notificar(
+                    "Varredura",
+                    Tom::Aviso,
+                    format!("{} não é uma pasta.", c.trim()),
+                ),
+                Err(e) => app.notificar(
+                    "Varredura",
                     Tom::Aviso,
                     format!("Não foi possível ler {}: {e}", c.trim()),
                 ),

@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use bancada_casca::egui;
+use bancada_casca::ids;
 use bancada_casca::{
     Aba, Acao, AppCasca, Casca, ConfigCasca, Elo, FamiliaDeIcones, Grupo, GrupoNavegacao,
-    ItemNavegacao, Local, Rota, SegmentoStatus, Tom,
+    ItemNavegacao, Local, Notificacao, Rota, SegmentoStatus, Tom,
 };
 use dag_agent::{ErroAgente, caminho_catalogo_do_ambiente, caminho_do_lock};
 use dag_core::painel::{ContagemInventario, TotaisCatalogoPainel};
@@ -40,9 +41,6 @@ const MOTIVO_RECONECTANDO: &str = "O agente está desconectado; a GUI está reco
 
 /// De quanto em quanto tempo os totais do Catálogo são relidos enquanto há um trabalho.
 const INTERVALO_TOTAIS: Duration = Duration::from_secs(30);
-
-/// Quantos avisos ficam na faixa de mensagens.
-const MAX_AVISOS: usize = 4;
 
 /// Parâmetros do app.
 #[derive(Debug, Clone)]
@@ -85,18 +83,6 @@ impl ConfigApp {
             socket: None,
         }
     }
-}
-
-/// Prefixo das mensagens da recuperação ao abrir (a faixa mantém só a mais recente).
-const PREFIXO_ABERTURA: &str = "Abertura:";
-/// Prefixo dos avisos de conexão com o agente.
-const PREFIXO_AGENTE: &str = "Agente:";
-
-/// Mensagem na faixa no topo da página.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Aviso {
-    pub tom: Tom,
-    pub texto: String,
 }
 
 /// Para que serve um pedido em voo, para tratar a resposta.
@@ -294,7 +280,8 @@ pub struct AppDag {
     pub acordador: Acordador,
     /// Sobe a cada mudança no Catálogo; as páginas recarregam quando ela muda.
     pub geracao: u64,
-    pub avisos: Vec<Aviso>,
+    /// Notificações emitidas sem `egui::Context` à mão; a casca as recebe no quadro seguinte.
+    pub notificacoes_pendentes: Vec<Notificacao>,
     pub pedidos: HashMap<u64, Proposito>,
     pub scan: Option<ScanAtivo>,
     /// Trabalho do agente em foco (o que o progresso recebido descreve).
@@ -375,7 +362,7 @@ impl AppDag {
             leitor,
             acordador,
             geracao: 1,
-            avisos: Vec::new(),
+            notificacoes_pendentes: Vec::new(),
             pedidos: HashMap::new(),
             scan: None,
             foco: None,
@@ -441,7 +428,7 @@ impl AppDag {
     /// Grava o paralelismo do hash (1..=8 threads por disco, 1..=16 discos).
     pub fn salvar_config_hash(&mut self, threads_por_disco: u32, max_discos: u32) {
         if let Some(m) = self.motivo_sem_escrita_config() {
-            self.aviso(Tom::Aviso, m);
+            self.notificar("Configurações", Tom::Aviso, m);
             return;
         }
         self.enviar(
@@ -460,13 +447,17 @@ impl AppDag {
 
     // ------------------------------------------------------------------ ações sobre o worker
 
-    pub fn aviso(&mut self, tom: Tom, texto: impl Into<String>) {
-        self.avisos.push(Aviso {
-            tom,
-            texto: texto.into(),
-        });
-        let excesso = self.avisos.len().saturating_sub(MAX_AVISOS);
-        self.avisos.drain(..excesso);
+    /// Enfileira uma Notificação da casca (despachada no próximo quadro, onde há `egui::Context`).
+    pub fn notificar(&mut self, assunto: &str, tom: Tom, texto: impl Into<String>) {
+        self.notificacoes_pendentes
+            .push(Notificacao::nova(assunto, tom, texto));
+    }
+
+    /// Entrega à casca as Notificações enfileiradas.
+    pub fn despachar_notificacoes(&mut self, ctx: &egui::Context) {
+        for n in self.notificacoes_pendentes.drain(..) {
+            bancada_casca::notificar(ctx, n);
+        }
     }
 
     /// Envia um comando ao worker e lembra para que serve.
@@ -496,12 +487,16 @@ impl AppDag {
 
     fn iniciar_scan(&mut self, modo: ModoVarredura, sem_hash: bool) {
         if let Some(m) = self.motivo_sem_escrita() {
-            self.aviso(Tom::Aviso, m);
+            self.notificar("Varredura", Tom::Aviso, m);
             return;
         }
         let raizes = self.varredura.raizes.clone();
         if raizes.is_empty() {
-            self.aviso(Tom::Aviso, "Escolha ao menos uma raiz para varrer.");
+            self.notificar(
+                "Varredura",
+                Tom::Aviso,
+                "Escolha ao menos uma raiz para varrer.",
+            );
             return;
         }
         let id = self.enviar(
@@ -523,7 +518,7 @@ impl AppDag {
     /// Retoma uma execução interrompida, pausada ou cancelada.
     pub fn retomar_execucao(&mut self, execucao: i64) {
         if let Some(m) = self.motivo_sem_escrita() {
-            self.aviso(Tom::Aviso, m);
+            self.notificar("Varredura", Tom::Aviso, m);
             return;
         }
         let id = self.enviar(
@@ -559,7 +554,7 @@ impl AppDag {
 
     pub fn atualizar_volumes(&mut self) {
         if let Some(m) = self.motivo_sem_escrita() {
-            self.aviso(Tom::Aviso, m);
+            self.notificar("Discos", Tom::Aviso, m);
             return;
         }
         self.enviar(Comando::ListarVolumes, Proposito::Volumes);
@@ -593,25 +588,25 @@ impl AppDag {
             match e {
                 Evento::Modo(m) => {
                     match &m {
-                        ModoWorker::SomenteLeitura { motivo } => self.aviso(
+                        ModoWorker::SomenteLeitura { motivo } => self.notificar(
+                            "Catálogo",
                             Tom::Aviso,
                             format!("Somente leitura: {motivo}. Varreduras e marcações ficam desabilitadas."),
                         ),
                         ModoWorker::Falhou { motivo } => {
-                            self.aviso(Tom::Perigo, format!("O worker não abriu o Catálogo: {motivo}"));
+                            self.notificar("Catálogo", Tom::Perigo, format!("O worker não abriu o Catálogo: {motivo}"));
                         }
                         ModoWorker::Reconectando { .. } => {
                             self.reconectando = true;
-                            self.avisos.retain(|a| !a.texto.starts_with(PREFIXO_AGENTE));
-                            self.aviso(
+                            self.notificar(
+                                "Agente",
                                 Tom::Aviso,
-                                format!("{PREFIXO_AGENTE} desconectado, reconectando…"),
+                                "Desconectado, reconectando…",
                             );
                         }
                         ModoWorker::Servico if self.reconectando => {
                             self.reconectando = false;
-                            self.avisos.retain(|a| !a.texto.starts_with(PREFIXO_AGENTE));
-                            self.aviso(Tom::Sucesso, format!("{PREFIXO_AGENTE} reconectado."));
+                            self.notificar("Agente", Tom::Sucesso, "Reconectado.");
                         }
                         _ => {}
                     }
@@ -643,7 +638,7 @@ impl AppDag {
                 Evento::Monitor(_) | Evento::Confianca(_) => {}
                 Evento::Biblioteca(texto) => {
                     if let Some((tom, t)) = self.biblioteca.mensagem(&texto) {
-                        self.aviso(tom, t);
+                        self.notificar("Biblioteca", tom, t);
                     }
                 }
                 Evento::Versao(info) => {
@@ -651,19 +646,17 @@ impl AppDag {
                         dag_agent::comparar(&info, &dag_agent::IdentidadeBinario::propria());
                     self.aviso_versao = situacao.aviso();
                     if let Some(para) = self.reiniciando_para.take() {
-                        self.avisos.retain(|a| !a.texto.starts_with(PREFIXO_AGENTE));
-                        self.aviso(
-                            Tom::Sucesso,
-                            format!("{PREFIXO_AGENTE} atualizado para {para}."),
-                        );
+                        self.notificar("Agente", Tom::Sucesso, format!("Atualizado para {para}."));
                     }
                     self.invalidar();
                 }
                 Evento::AgenteReiniciando { de, para } => {
-                    self.avisos.retain(|a| !a.texto.starts_with(PREFIXO_AGENTE));
-                    self.aviso(
+                    self.notificar(
+                        "Agente",
                         Tom::Info,
-                        format!("{PREFIXO_AGENTE} reiniciando ({de} → {para}); o trabalho em curso continua sozinho."),
+                        format!(
+                            "Reiniciando ({de} → {para}); o trabalho em curso continua sozinho."
+                        ),
                     );
                     self.aviso_versao = None;
                     self.reiniciando_para = Some(para);
@@ -688,12 +681,10 @@ impl AppDag {
                             s.abertura = Some(texto.clone());
                         }
                     }
-                    // Em andamento: faixa de aviso; o relatório final a substitui.
-                    self.avisos
-                        .retain(|a| !a.texto.starts_with(PREFIXO_ABERTURA));
-                    if !texto.is_empty() {
-                        let tom = if fim { Tom::Info } else { Tom::Aviso };
-                        self.aviso(tom, format!("{PREFIXO_ABERTURA} {texto}"));
+                    // Só o relatório final vira Notificação; o andamento aparece em Varredura e na
+                    // barra de status (um Aviso por passo ficaria até ser dispensado).
+                    if fim && !texto.is_empty() {
+                        self.notificar("Abertura", Tom::Info, texto);
                     }
                     self.invalidar();
                 }
@@ -807,10 +798,10 @@ impl AppDag {
         }
         match resposta {
             Resposta::Erro { codigo, mensagem } => {
-                self.aviso(Tom::Perigo, format!("{mensagem} [{codigo}]"));
+                self.notificar("Agente", Tom::Perigo, format!("{mensagem} [{codigo}]"));
                 if let Some(Proposito::Biblioteca(p)) = proposito {
                     for (tom, t) in self.biblioteca.falhou(p, &codigo, &mensagem) {
-                        self.aviso(tom, t);
+                        self.notificar("Biblioteca", tom, t);
                     }
                     self.invalidar();
                 }
@@ -821,13 +812,14 @@ impl AppDag {
                     _ => None,
                 };
                 for (tom, t) in self.biblioteca.receber(dados, prop) {
-                    self.aviso(tom, t);
+                    self.notificar("Biblioteca", tom, t);
                 }
                 self.invalidar();
             }
             Resposta::Volumes { volumes, ocultos } => {
                 let on = volumes.iter().filter(|v| v.conectado).count();
-                self.aviso(
+                self.notificar(
+                    "Discos",
                     Tom::Sucesso,
                     format!(
                         "{} volume(s) real(is), {on} conectado(s); {} de imagem/virtuais ocultos.",
@@ -872,7 +864,7 @@ impl AppDag {
                     ),
                     _ => format!("Varredura #{} concluída.", execucao.0),
                 };
-                self.aviso(tom, texto);
+                self.notificar("Varredura", tom, texto);
                 self.ultimo_scan = Some(ResumoScan {
                     execucao: execucao.0,
                     desfecho,
@@ -912,13 +904,14 @@ impl AppDag {
                 } else {
                     Tom::Sucesso
                 };
-                self.aviso(tom, t);
+                self.notificar("Duplicados", tom, t);
                 self.biblioteca
                     .atualizar(&[paginas::biblioteca::Consulta::Duplicatas]);
                 self.invalidar();
             }
             Resposta::Desmarcado { removidas } => {
-                self.aviso(
+                self.notificar(
+                    "Duplicados",
                     Tom::Sucesso,
                     format!("{} marcação(ões) removida(s).", removidas.len()),
                 );
@@ -926,14 +919,15 @@ impl AppDag {
             }
             Resposta::Grupo { .. } => {
                 if matches!(proposito, Some(Proposito::Marcacao(_))) {
-                    self.aviso(Tom::Sucesso, "Cópia Principal definida.");
+                    self.notificar("Duplicados", Tom::Sucesso, "Cópia Principal definida.");
                 }
                 self.invalidar();
             }
             Resposta::ErrosRegras {
                 aceitas, exclusoes, ..
             } => {
-                self.aviso(
+                self.notificar(
+                    "Varredura",
                     Tom::Sucesso,
                     format!(
                         "Regras atualizadas: {} erro(s) aceito(s), {} exclusão(ões) (as exclusões valem nas próximas varreduras).",
@@ -947,7 +941,8 @@ impl AppDag {
                 threads_por_disco,
                 max_discos,
             } => {
-                self.aviso(
+                self.notificar(
+                    "Configurações",
                     Tom::Sucesso,
                     format!(
                         "Hash: {threads_por_disco} thread(s) por disco, {max_discos} disco(s) em paralelo. Vale a partir da próxima varredura ou retomada."
@@ -958,7 +953,8 @@ impl AppDag {
             Resposta::RelatorioExportado {
                 caminho, linhas, ..
             } => {
-                self.aviso(
+                self.notificar(
+                    "Relatório",
                     Tom::Sucesso,
                     format!(
                         "Relatório gravado em {caminho} ({} linha(s)).",
@@ -977,7 +973,11 @@ impl AppDag {
                     } else {
                         Tom::Aviso
                     };
-                    self.aviso(tom, crate::lixeira::resumo_do_resultado(&resultado));
+                    self.notificar(
+                        "Lixeira",
+                        tom,
+                        crate::lixeira::resumo_do_resultado(&resultado),
+                    );
                     self.biblioteca.atualizar(&[
                         paginas::biblioteca::Consulta::Duplicatas,
                         paginas::biblioteca::Consulta::Espaco,
@@ -987,7 +987,7 @@ impl AppDag {
             }
             Resposta::Ok { mensagem } => {
                 if let Some(m) = mensagem {
-                    self.aviso(Tom::Sucesso, m);
+                    self.notificar("Agente", Tom::Sucesso, m);
                 }
                 self.invalidar();
             }
@@ -1004,7 +1004,7 @@ impl AppDag {
         match item {
             ItemMenu::MoverParaLixeira | ItemMenu::RestaurarDaLixeira => {
                 if let Some(m) = self.motivo_sem_escrita() {
-                    self.aviso(Tom::Aviso, m);
+                    self.notificar("Lixeira", Tom::Aviso, m);
                     return;
                 }
                 if item == ItemMenu::MoverParaLixeira {
@@ -1023,12 +1023,12 @@ impl AppDag {
                 if let Some(p) = caminho_para_abrir(&alvo, item)
                     && let Err(e) = self.lixeira.abridor.abrir(&p)
                 {
-                    self.aviso(Tom::Aviso, e);
+                    self.notificar("Arquivos", Tom::Aviso, e);
                 }
             }
             ItemMenu::MarcarDelecao | ItemMenu::DesmarcarDelecao => {
                 if let Some(m) = self.motivo_sem_escrita() {
-                    self.aviso(Tom::Aviso, m);
+                    self.notificar("Duplicados", Tom::Aviso, m);
                     return;
                 }
                 let marcar = item == ItemMenu::MarcarDelecao;
@@ -1129,7 +1129,7 @@ impl AppDag {
     /// Executa uma ação do Ribbon.
     pub fn executar_acao(&mut self, ctx: &egui::Context, id: &str) {
         if let Some(motivo) = self.motivo_desabilitada(id) {
-            self.aviso(Tom::Aviso, motivo);
+            self.notificar("Ações", Tom::Aviso, motivo);
             return;
         }
         if paginas::biblioteca::executar_acao(self, ctx, id) {
@@ -1182,14 +1182,16 @@ impl AppDag {
                 );
             }
             "lixeira.atualizar" => self.invalidar(),
-            "lixeira.sobre" => self.aviso(
+            "lixeira.sobre" => self.notificar(
+                "Lixeira",
                 Tom::Info,
                 "O DAG nunca apaga arquivos: para liberar espaço, esvazie a pasta DAG-Lixeira de \
                  cada Volume pelo gerenciador de arquivos.",
             ),
             "duplicados.reconstruir" => {
                 self.enviar(Comando::ReconstruirDuplicados, Proposito::Exportar);
-                self.aviso(
+                self.notificar(
+                    "Duplicados",
                     Tom::Info,
                     "Agrupando duplicados… (o agente avisa ao terminar)",
                 );
@@ -1197,7 +1199,8 @@ impl AppDag {
             "fila.atualizar" => self.invalidar(),
             "fila.ler_conteineres" => {
                 self.enviar(Comando::LerConteineres, Proposito::Exportar);
-                self.aviso(
+                self.notificar(
+                    "Contêineres",
                     Tom::Info,
                     "Lendo o conteúdo dos contêineres… (o agente avisa ao terminar)",
                 );
@@ -1213,7 +1216,8 @@ impl AppDag {
     /// Monta o plano da ação sobre a seleção atual e abre o diálogo de confirmação.
     pub fn pedir_confirmacao(&mut self, acao: AcaoMarcacao) {
         let Some(detalhe) = self.duplicados.detalhe.dado.as_ref() else {
-            self.aviso(
+            self.notificar(
+                "Duplicados",
                 Tom::Aviso,
                 "Selecione um grupo (e espere o detalhe carregar).",
             );
@@ -1224,14 +1228,18 @@ impl AppDag {
                 AlvoAcao::Copia(c)
             }
             (AcaoMarcacao::DefinirPrincipal, None, _) | (_, None, false) => {
-                self.aviso(Tom::Aviso, "Selecione uma cópia na tabela de cópias.");
+                self.notificar(
+                    "Duplicados",
+                    Tom::Aviso,
+                    "Selecione uma cópia na tabela de cópias.",
+                );
                 return;
             }
             (_, _, true) => AlvoAcao::Grupo,
         };
         match planejar(detalhe, acao, alvo) {
             Ok(p) => self.duplicados.confirmacao = Some(p),
-            Err(e) => self.aviso(Tom::Aviso, e),
+            Err(e) => self.notificar("Duplicados", Tom::Aviso, e),
         }
     }
 
@@ -1402,6 +1410,22 @@ impl AppDag {
                         aba.grupo(Grupo::novo(g.id, g.rotulo, &ids))
                     })
             })
+            .map(|aba| {
+                if aba.id == "configuracoes" {
+                    // Ações da casca: Âncora (Janela/Monitor) e Expiração das Notificações.
+                    aba.grupo(Grupo::novo(
+                        "configuracoes.notificacoes",
+                        "Notificações",
+                        &[
+                            ids::NOTIFICACOES_JANELA,
+                            ids::NOTIFICACOES_MONITOR,
+                            ids::NOTIFICACOES_EXPIRACAO,
+                        ],
+                    ))
+                } else {
+                    aba
+                }
+            })
             .collect();
         // A seção Biblioteca tem uma única aba com os grupos de todas as páginas dela.
         abas.push(paginas::biblioteca::grupos_do_ribbon().into_iter().fold(
@@ -1476,12 +1500,12 @@ impl AppCasca for AppDag {
     fn desenhar_pagina(&mut self, ui: &mut egui::Ui, rota: &Rota, _local: Local) {
         self.acordador.definir(ui.ctx());
         self.processar_eventos();
+        self.despachar_notificacoes(ui.ctx());
         if self.scan_ativo() {
             // Cadência baixa enquanto roda; os eventos do worker acordam a UI quando chegam.
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         self.faixa_de_versao(ui);
-        paginas::faixa_de_avisos(ui, &mut self.avisos);
         match paginas::por_id(rota.como_texto()) {
             Some(p) => {
                 paginas::com_rolagem(ui, p.id, |ui| (p.desenhar)(ui, self));
@@ -1493,6 +1517,8 @@ impl AppCasca for AppDag {
         duplicados::dialogo_de_confirmacao(ui.ctx(), self);
         paginas::lixeira::dialogos(ui.ctx(), self);
         paginas::lixeira::dialogo_marca(ui.ctx(), self);
+        // Avisos emitidos durante o desenho (cliques) seguem no mesmo quadro.
+        self.despachar_notificacoes(ui.ctx());
     }
 
     fn status(&self) -> Vec<SegmentoStatus> {
@@ -1502,6 +1528,7 @@ impl AppCasca for AppDag {
     fn ao_executar(&mut self, ctx: &egui::Context, id: &str) {
         self.acordador.definir(ctx);
         self.executar_acao(ctx, id);
+        self.despachar_notificacoes(ctx);
     }
 }
 
@@ -1511,6 +1538,8 @@ pub fn config() -> ConfigCasca {
     let mut c = ConfigCasca::nova(crate::TITULO, TOKENS, TEMAS);
     c.tema_inicial = "salvia".into();
     c.icones = FamiliaDeIcones::sem_fonte();
+    c.id_app = Some(dag_platform_linux::atalho::ID_APP.to_string());
+    c.icone_janela = crate::janela::icone_embutido();
     c
 }
 
@@ -1613,7 +1642,16 @@ mod testes {
     #[test]
     fn abas_e_acoes_sao_validas_para_a_casca() {
         let (_t, app) = app();
-        let lista = ListaDeAcoes::nova(app.lista_de_acoes()).expect("lista válida");
+        // A casca acrescenta as Ações dela à lista única; aqui entram só as que o Ribbon do DAG usa.
+        let mut todas = app.lista_de_acoes();
+        for id in [
+            ids::NOTIFICACOES_JANELA,
+            ids::NOTIFICACOES_MONITOR,
+            ids::NOTIFICACOES_EXPIRACAO,
+        ] {
+            todas.push(Acao::nova(id, id));
+        }
+        let lista = ListaDeAcoes::nova(todas).expect("lista válida");
         validar_abas(&AppDag::lista_de_abas(), &lista).expect("abas válidas");
         assert!(paginas::todas().iter().all(|p| p.acoes().next().is_some()));
     }

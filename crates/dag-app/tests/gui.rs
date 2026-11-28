@@ -94,6 +94,23 @@ impl Ambiente {
     }
 
     /// Desenha quadros até `pronto` (ou estourar o tempo).
+    /// Textos das Notificações ainda na fila do app ou já nas Pilhas da casca.
+    fn notificados(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = self
+            .casca
+            .app
+            .notificacoes_pendentes
+            .iter()
+            .map(|n| (n.assunto.clone(), n.texto.clone()))
+            .collect();
+        for pilha in self.casca.estado.notificacoes.pilhas() {
+            for f in &pilha.folhas {
+                v.push((f.notificacao.assunto.clone(), f.notificacao.texto.clone()));
+            }
+        }
+        v
+    }
+
     fn ate(&mut self, descricao: &str, pronto: impl Fn(&AppDag) -> bool) {
         let fim = Instant::now() + Duration::from_secs(60);
         loop {
@@ -353,13 +370,11 @@ fn duplicados_marcacao_de_ponta_a_ponta_com_confirmacao() {
     let marcada = det.copias.iter().find(|c| c.marcacao.is_some()).unwrap();
     assert!(!marcada.principal);
     assert!(
-        a.casca
-            .app
-            .avisos
-            .iter()
-            .any(|v| v.texto.contains("marcação(ões) registrada(s)")),
+        a.notificados().iter().any(
+            |(assunto, t)| assunto == "Duplicados" && t.contains("marcação(ões) registrada(s)")
+        ),
         "{:?}",
-        a.casca.app.avisos
+        a.notificados()
     );
     // O arquivo marcado continua no disco, intacto (o DAG só escreve no Catálogo).
     assert_eq!(fs::read(a.raiz.join("big.pdf")).unwrap().len(), 9000);
@@ -384,11 +399,9 @@ fn exportar_relatorio_pelo_worker_grava_o_arquivo() {
     a.ate("exportação", |app| !app.pedidos.contains_key(&id));
     assert!(saida.is_file());
     assert!(
-        a.casca
-            .app
-            .avisos
+        a.notificados()
             .iter()
-            .any(|v| v.texto.contains("Relatório gravado"))
+            .any(|(assunto, t)| assunto == "Relatório" && t.contains("Relatório gravado"))
     );
 }
 

@@ -129,34 +129,6 @@ pub fn cabecalho(ui: &mut egui::Ui, pagina: &DefPagina) {
     ui.add_space(4.0);
 }
 
-/// Cor do texto de um aviso conforme o tom (o tom nunca é o único sinal: há prefixo).
-fn cor_do_tom(ui: &egui::Ui, tom: bancada_casca::Tom) -> (egui::Color32, &'static str) {
-    use bancada_casca::Tom;
-    match tom {
-        Tom::Perigo => (ui.visuals().error_fg_color, "Erro: "),
-        Tom::Aviso => (ui.visuals().warn_fg_color, "Atenção: "),
-        Tom::Sucesso => (egui::Color32::from_rgb(76, 175, 80), "OK: "),
-        Tom::Info | Tom::Neutro => (ui.visuals().hyperlink_color, ""),
-    }
-}
-
-/// Faixa de mensagens no topo da página; cada uma pode ser dispensada.
-pub fn faixa_de_avisos(ui: &mut egui::Ui, avisos: &mut Vec<crate::app::Aviso>) {
-    let mut remover = None;
-    for (i, a) in avisos.iter().enumerate() {
-        let (cor, prefixo) = cor_do_tom(ui, a.tom);
-        ui.horizontal_wrapped(|ui| {
-            if ui.small_button("✕").on_hover_text("Dispensar").clicked() {
-                remover = Some(i);
-            }
-            ui.colored_label(cor, format!("{prefixo}{}", a.texto));
-        });
-    }
-    if let Some(i) = remover {
-        avisos.remove(i);
-    }
-}
-
 /// Texto "carregando…" ou o erro de uma carga, sob um cabeçalho de seção.
 pub fn estado_da_carga<T>(ui: &mut egui::Ui, carga: &crate::leitor::Carga<T>) {
     if let Some(e) = &carga.erro {

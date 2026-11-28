@@ -941,7 +941,7 @@ impl AppDag {
     /// Envia uma escrita ou trabalho. `false` (com aviso) se não pode escrever agora.
     pub fn bib_acao(&mut self, acao: AcaoBib, cmd: Comando) -> bool {
         if let Some(m) = self.motivo_sem_escrita_config() {
-            self.aviso(Tom::Aviso, m);
+            self.notificar("Biblioteca", Tom::Aviso, m);
             return false;
         }
         if self.biblioteca.acao_em_voo(acao) {
@@ -1100,7 +1100,7 @@ pub fn executar_acao(app: &mut AppDag, ctx: &egui::Context, id: &str) -> bool {
         return false;
     }
     if let Some(m) = motivo_desabilitada(app, id) {
-        app.aviso(Tom::Aviso, m);
+        app.notificar("Biblioteca", Tom::Aviso, m);
         return true;
     }
     match id {

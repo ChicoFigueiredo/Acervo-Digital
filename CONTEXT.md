@@ -172,6 +172,36 @@ _Avoid_: extensão, tipo
 Um arquivo físico catalogado que contém um Formato de uma Edição. Vários Arquivos com o mesmo Hash Completo formam um Grupo de Duplicados.
 _Avoid_: cópia (quando não se fala de duplicados), exemplar
 
+### Operação
+
+**Abertura**:
+Rotina que o agente roda ao subir: retoma Execuções Interrompidas e passa Fast Scan nas Raízes até uma passada sem mudanças (no máximo três).
+_Avoid_: inicialização, boot
+
+**Chave**:
+Interruptor persistente que libera ou pausa um subsistema inteiro do agente, independente de trabalho: **Varredura** (Full Scan, Fast Scan, hash, contêineres e monitor), **Leitura de Livros** (extração e OCR da curadoria) e **IA** (análise dos livros pelo modelo local).
+_Avoid_: flag, toggle, liga/desliga (como substantivo)
+
+**Pausada pelo Usuário**:
+Estado de uma Chave que alguém desligou à mão (GUI, CLI ou MCP). Só volta quando alguém religa.
+_Avoid_: desativada, parada
+
+**Autopausa**:
+Estado de uma Chave que uma Regra de Autopausa desligou por lentidão. Volta sozinha quando a condição de retomada da regra é satisfeita; o motivo fica registrado e notificado.
+_Avoid_: throttling, pausa automática
+
+**Regra de Autopausa**:
+Condição com limites editáveis que põe uma Chave em Autopausa e diz quando religar (ex.: IA abaixo de 20 tokens/s por 10 min; religa quando a VRAM livre comporta o modelo).
+_Avoid_: watchdog, gatilho
+
+**Aguardando IA**:
+Livro já lido (extração e OCR prontos) cuja análise pela IA espera a Chave **IA** voltar.
+_Avoid_: pendente (que é o estado de quem ainda não foi lido)
+
+**Pasta Volátil**:
+Pasta cujo conteúdo muda o tempo todo e não interessa ao acervo (caches, `/tmp`, `/var`, logs). Fica fora da varredura por exclusão padrão editável, para que a Abertura convirja.
+_Avoid_: lixo, temporário (quando se quer dizer a pasta inteira)
+
 ## Relationships
 
 - Um **Grupo de Duplicados** contém dois ou mais arquivos físicos; caminhos do **Mesmo Arquivo Físico** contam como um só.
@@ -194,6 +224,10 @@ _Avoid_: cópia (quando não se fala de duplicados), exemplar
 - A **Biblioteca Homologada** e **A Classificar** são bibliotecas Calibre independentes; nada da **A Classificar** entra na **Biblioteca Homologada** sem aprovação do usuário.
 - Uma **Obra** tem uma ou mais **Edições**; uma **Edição** tem um ou mais **Formatos**; um **Formato** existe em um ou mais **Arquivos**.
 - Só **Arquivos** do mesmo **Formato** com o mesmo Hash Completo são duplicados de verdade e geram espaço recuperável; PDF e EPUB da mesma **Edição** são dois **Formatos** preservados.
+
+- Cada **Chave** tem um estado: rodando, **Pausada pelo Usuário**, **Autopausa** ou com erro; o estado fica no **Catálogo** e sobrevive a reinícios.
+- Com a **Chave** **IA** pausada, a **Leitura de Livros** continua: duplicatas exatas e exceções se resolvem, e os livros que precisam de IA ficam **Aguardando IA**.
+- O agente roda ao mesmo tempo um trabalho por **Chave**: a curadoria não espera a **Abertura** nem uma varredura longa.
 
 ## Flagged ambiguities
 

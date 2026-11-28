@@ -246,6 +246,13 @@ pub fn resumir(r: &Resposta) -> String {
                 .collect();
             format!("Chaves — {}.", l.join("; "))
         }
+        Resposta::Parametros { parametros } => {
+            let l: Vec<String> = parametros
+                .iter()
+                .map(|p| format!("{}: {} ({})", p.nome, p.valor, p.vigencia.rotulo()))
+                .collect();
+            format!("Parâmetros vivos — {}.", l.join("; "))
+        }
         Resposta::Verificacao { .. } => "Verificação de Integridade concluída.".into(),
         Resposta::Biblioteca { dados } => crate::resumo_biblioteca::resumir_biblioteca(dados),
         Resposta::Erro { codigo, .. } if codigo == "aprovacao_humana_exigida" => {

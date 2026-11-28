@@ -81,6 +81,9 @@ pub struct ConfigHash {
     /// Intervalo mínimo entre batimentos gravados no Catálogo (padrão 3 s). Uma transação para
     /// todos os arquivos grandes em leitura; só grava o que avançou.
     pub intervalo_batimento: Duration,
+    /// Limite vivo de discos simultâneos: quando presente vale no lugar de `max_discos` e é
+    /// relido antes de ligar cada novo disco (os que já leem terminam).
+    pub max_discos_vivo: Option<crate::config::LimiteVivo>,
 }
 
 impl Default for ConfigHash {
@@ -94,6 +97,7 @@ impl Default for ConfigHash {
             reserva_por_disco: 0,
             limiar_arquivo_grande: 256 << 20,
             intervalo_batimento: Duration::from_secs(3),
+            max_discos_vivo: None,
         }
     }
 }
@@ -1009,7 +1013,6 @@ impl Motor {
     fn rodar(mut self, cat: &mut Catalogo, inicio: Instant) -> Result<Contagem, ErroScan> {
         let verificacao = self.tipo == TipoFila::Verificacao;
         let por_disco = self.config.threads_por_disco.max(1);
-        let max_ativos = self.config.max_discos.max(1);
         // Itens em voo por disco: o bastante para o leitor nunca esperar o coordenador, e lotes de
         // reserva grandes para que a consulta ao Catálogo não seja feita a cada poucos arquivos.
         let alvo = if self.config.reserva_por_disco > 0 {
@@ -1077,7 +1080,14 @@ impl Motor {
                 let cancelado = self.controle.cancelado();
                 let pausado = self.controle.estado() == EstadoControle::Pausado;
                 if !cancelado && !pausado {
-                    // Liga os próximos discos (até o limite de discos simultâneos).
+                    // Liga os próximos discos (até o limite de discos simultâneos, relido a cada
+                    // volta: mudar o limite vale para o próximo disco a ligar).
+                    let max_ativos = self
+                        .config
+                        .max_discos_vivo
+                        .as_ref()
+                        .map_or(self.config.max_discos, crate::config::LimiteVivo::ler)
+                        .max(1);
                     for g in 0..total_discos {
                         if ativos >= max_ativos {
                             break;

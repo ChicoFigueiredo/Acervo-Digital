@@ -42,6 +42,7 @@ use crate::erro::ErroAgente;
 use crate::exibir::progresso_stderr;
 use crate::explorar::explorar;
 use crate::finalidade::classificar_execucao;
+use crate::parametros::Parametros;
 use crate::trava::GuardaEscritor;
 
 /// Destino dos eventos de progresso do agente.
@@ -82,6 +83,7 @@ pub fn somente_leitura(c: &Comando) -> bool {
                 | Comando::SaudeMonitor
                 | Comando::ListarJobs
                 | Comando::ChavesObter
+                | Comando::ParametrosObter
                 | Comando::ListarLixeira { .. }
                 | Comando::MoverParaLixeira { simular: true, .. }
                 | Comando::StatusConteineres
@@ -121,6 +123,8 @@ pub struct Agente {
     pub(crate) controle: ControleScan,
     /// Chaves Varredura, Leitura de Livros e IA (ADR 0009), lidas do Catálogo ao abrir.
     pub(crate) chaves: Arc<Chaves>,
+    /// Parâmetros vivos de paralelismo e lote, relidos a cada item (ADR 0009).
+    pub(crate) parametros: Arc<Parametros>,
     pub(crate) progresso: Option<CallbackProgresso>,
     volumes_fixos: Option<Vec<VolumeDescoberto>>,
     pub(crate) autor: Autor,
@@ -189,12 +193,17 @@ impl Agente {
     fn montar(catalogo: Catalogo, caminho: PathBuf, guarda: Option<GuardaEscritor>) -> Self {
         let cofre = Arc::new(CofreLazy::novo(dir_do_cofre(&caminho), None));
         let chaves = Chaves::carregar(catalogo.armazem().conexao(), caminho.clone());
+        let parametros = Arc::new(Parametros::carregar(
+            catalogo.armazem().conexao(),
+            caminho.clone(),
+        ));
         Self {
             catalogo,
             caminho,
             guarda,
             controle: ControleScan::novo(),
             chaves,
+            parametros,
             progresso: Some(progresso_stderr()),
             volumes_fixos: None,
             autor: Autor::Cli,
@@ -225,7 +234,12 @@ impl Agente {
 
     /// Configuração efetiva do hash para uma execução: pedido > agente > persistido > padrão.
     fn config_hash(&self, pedido: OpcoesHash) -> Result<ConfigHash, ErroAgente> {
-        config_hash_efetiva(self.catalogo.armazem().conexao(), pedido, self.opcoes_hash)
+        config_hash_efetiva(
+            self.catalogo.armazem().conexao(),
+            pedido,
+            self.opcoes_hash,
+            &self.parametros,
+        )
     }
 
     /// Quem originou os pedidos (gravado no histórico de Marcações). Padrão: CLI.
@@ -311,6 +325,17 @@ impl Agente {
         Arc::clone(&self.chaves)
     }
 
+    /// Os parâmetros vivos (configuração da curadoria, hash e varredura), compartilhados.
+    #[must_use]
+    pub fn parametros(&self) -> Arc<Parametros> {
+        Arc::clone(&self.parametros)
+    }
+
+    /// O Cofre de Senhas deste agente (compartilhado com o caminho de controle).
+    pub(crate) fn cofre(&self) -> Arc<CofreLazy> {
+        Arc::clone(&self.cofre)
+    }
+
     /// O controle que os trabalhos de varredura usam: o mesmo estado de pausa e cancelamento,
     /// mais a Chave Varredura (pausada = o trabalho espera nos pontos de pausa de sempre).
     pub(crate) fn controle_varredura(&self) -> ControleScan {
@@ -371,6 +396,12 @@ impl Agente {
             }),
             Comando::ChaveDefinir { chave, ligada } => Ok(Resposta::Chaves {
                 chaves: self.chaves.definir(chave, ligada)?,
+            }),
+            Comando::ParametrosObter => Ok(Resposta::Parametros {
+                parametros: self.parametros.listar(),
+            }),
+            Comando::ParametroDefinir { nome, valor } => Ok(Resposta::Parametros {
+                parametros: self.parametros.definir(&nome, valor)?,
             }),
             Comando::ListarVolumes => self.listar_volumes(),
             Comando::IniciarScan {
@@ -767,8 +798,11 @@ impl Agente {
             })
             .map(|e| Exclusao::glob(&e.padrao, e.motivo, home.as_deref()))
             .collect();
+        let viva = self.parametros.scan_concorrencia();
         Ok(ConfigScan {
             exclusoes,
+            concorrencia: viva.ler(),
+            concorrencia_viva: Some(viva),
             ..ConfigScan::default()
         })
     }
@@ -931,8 +965,10 @@ impl Agente {
             let autor = self.autor;
             let agente = self.opcoes_hash;
             let cofre = Arc::clone(&self.cofre);
+            let parametros = Arc::clone(&self.parametros);
             monitor = monitor.com_pos_reconciliacao(move |cat, execucoes| {
-                pos_reconciliacao(cat, execucoes, autor, agente, &cofre).map_err(|e| e.to_string())
+                pos_reconciliacao(cat, execucoes, autor, agente, &cofre, &parametros)
+                    .map_err(|e| e.to_string())
             });
         }
         self.mensagem("monitorando (Ctrl-C para encerrar)...");
@@ -1306,14 +1342,7 @@ impl Agente {
     /// Consulta (sem campos) ou grava o paralelismo padrão do hash no Catálogo. Vale a partir
     /// da próxima execução ou retomada; a que está rodando mantém o valor com que começou.
     fn configurar_hash(&mut self, novas: OpcoesHash) -> Result<Resposta, ErroAgente> {
-        novas.validar().map_err(ErroAgente::Invalido)?;
-        let con = self.catalogo.armazem().conexao();
-        if !novas.vazia() {
-            configuracao::gravar_hash(con, &novas)?;
-        }
-        let p = configuracao::ler_hash(con)?
-            .resolver()
-            .map_err(ErroAgente::Invalido)?;
+        let p = self.parametros.definir_hash(novas)?;
         Ok(Resposta::ConfigHash {
             threads_por_disco: p.threads_por_disco,
             max_discos: p.max_discos,
@@ -1483,10 +1512,16 @@ fn pos_reconciliacao(
     autor: Autor,
     agente: OpcoesHash,
     cofre: &Arc<CofreLazy>,
+    parametros: &Parametros,
 ) -> Result<(), ErroAgente> {
     for id in execucoes {
         // Lê o persistido a cada passada: mudança de configuração vale na próxima.
-        let cfg = config_hash_efetiva(cat.armazem().conexao(), OpcoesHash::default(), agente)?;
+        let cfg = config_hash_efetiva(
+            cat.armazem().conexao(),
+            OpcoesHash::default(),
+            agente,
+            parametros,
+        )?;
         EtapaHash::nova(ExecucaoId(*id))
             .com_config(cfg)
             .executar(cat)?;
@@ -1511,13 +1546,19 @@ fn config_hash_efetiva(
     conn: &Connection,
     pedido: OpcoesHash,
     agente: OpcoesHash,
+    parametros: &Parametros,
 ) -> Result<ConfigHash, ErroAgente> {
     let persistido = configuracao::ler_hash(conn)?;
     let p =
         dag_core::resolver_precedencia(pedido, agente, persistido).map_err(ErroAgente::Invalido)?;
+    // `max_discos` vivo só vale quando ninguém o fixou (pedido ou flag do agente): quem fixa
+    // manda, como sempre.
+    let vivo = (pedido.max_discos.is_none() && agente.max_discos.is_none())
+        .then(|| parametros.hash_max_discos());
     Ok(ConfigHash {
         threads_por_disco: p.threads_por_disco as usize,
         max_discos: p.max_discos as usize,
+        max_discos_vivo: vivo,
         ..ConfigHash::default()
     })
 }

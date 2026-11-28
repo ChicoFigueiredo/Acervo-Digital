@@ -70,6 +70,7 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
     super::configuracoes::aviso_de_servico(ui, app);
     ui.add_space(8.0);
     crate::chaves::desenhar_controles(ui, app);
+    crate::parametros::desenhar_parametros(ui, app);
     ui.add_space(8.0);
     match app.totais.dado {
         Some(t) if t.volumes > 0 => {

@@ -8,6 +8,7 @@ use crate::Resultado;
 const CHAVE_THREADS: &str = "hash.threads_por_disco";
 const CHAVE_DISCOS: &str = "hash.max_discos";
 const CHAVE_CHAVES: &str = "controle.chaves";
+const CHAVE_SCAN_CONCORRENCIA: &str = "scan.concorrencia";
 
 /// Valor de uma chave, se existir.
 ///
@@ -63,6 +64,22 @@ pub fn gravar_hash(conn: &Connection, o: &OpcoesHash) -> Resultado<()> {
         gravar(conn, CHAVE_DISCOS, &d.to_string())?;
     }
     Ok(())
+}
+
+/// Threads de leitura de diretórios da varredura (`scan.concorrencia`); `None` = padrão.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn ler_scan_concorrencia(conn: &Connection) -> Resultado<Option<u32>> {
+    ler_u32(conn, CHAVE_SCAN_CONCORRENCIA)
+}
+
+/// Grava `scan.concorrencia`. O chamador valida antes.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn gravar_scan_concorrencia(conn: &Connection, n: u32) -> Resultado<()> {
+    gravar(conn, CHAVE_SCAN_CONCORRENCIA, &n.to_string())
 }
 
 /// Estado das três Chaves (ADR 0009). Chave ausente ou ilegível = `Rodando`; a lista volta

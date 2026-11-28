@@ -100,6 +100,8 @@ fn lista_todas_as_ferramentas_com_schema_valido() {
         "saude_monitor",
         "controle_obter",
         "controle_definir",
+        "controle_parametros_obter",
+        "controle_parametros_definir",
         "servico",
         "backup_catalogo",
         "mover_para_lixeira",

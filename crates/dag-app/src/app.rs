@@ -638,7 +638,7 @@ impl AppDag {
                     }
                     self.invalidar();
                 }
-                Evento::Monitor(_) | Evento::Confianca(_) => {}
+                Evento::Monitor(_) | Evento::Confianca(_) | Evento::Parametros(_) => {}
                 Evento::Chaves(novas) => self.chaves_atualizadas(&novas),
                 Evento::Biblioteca(texto) => {
                     if let Some((tom, t)) = self.biblioteca.mensagem(&texto) {
@@ -949,7 +949,7 @@ impl AppDag {
                     "Configurações",
                     Tom::Sucesso,
                     format!(
-                        "Hash: {threads_por_disco} thread(s) por disco, {max_discos} disco(s) em paralelo. Vale a partir da próxima varredura ou retomada."
+                        "Hash: {threads_por_disco} thread(s) por disco, {max_discos} disco(s) em paralelo. Discos em paralelo valem na hora; threads por disco, a partir do próximo trabalho."
                     ),
                 );
                 self.invalidar();

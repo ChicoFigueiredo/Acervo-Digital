@@ -27,6 +27,9 @@ pub(crate) mod watcher;
 
 pub use watcher::ResumoVigia;
 
+pub(crate) use bibliotecas::{endereco_local, mesclar};
+pub(crate) use segredo::{guardar_senha_servidor, tem_senha_servidor};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -142,8 +145,10 @@ impl Agente {
         self.catalogo.armazem().conexao()
     }
 
+    /// A configuração viva: vem do registro compartilhado (atualizado na hora por
+    /// `BibliotecaConfigDefinir`), sem reabrir o Catálogo.
     pub(crate) fn config_biblioteca(&self) -> ConfigBiblioteca {
-        ler_config(self.conexao())
+        self.parametros.biblioteca()
     }
 
     /// A configuração como vai às respostas: `homologacao.senha_no_cofre` diz se há senha do
@@ -299,7 +304,12 @@ impl Agente {
             Comando::BibliotecaConfigObter => Ok(dados(DadosBiblioteca::Config {
                 config: self.config_biblioteca_publica(),
             })),
-            Comando::BibliotecaConfigDefinir { alteracoes } => self.definir_config(&alteracoes),
+            Comando::BibliotecaConfigDefinir { alteracoes } => {
+                let config = self
+                    .parametros
+                    .definir_config(&alteracoes, self.cofre.as_ref())?;
+                Ok(dados(DadosBiblioteca::Config { config }))
+            }
             _ => Err(ErroAgente::NaoImplementado(0)),
         }
     }

@@ -296,6 +296,20 @@ impl From<ChaveArg> for dag_core::Chave {
     }
 }
 
+/// Parâmetros vivos de paralelismo e lote (ADR 0009).
+#[derive(Subcommand, Debug)]
+enum ControleSub {
+    /// Lista os parâmetros com o valor atual, a faixa e quando a mudança passa a valer
+    Parametros,
+    /// Muda um parâmetro (`dag controle parametros` mostra os nomes). Responde na hora, mesmo com
+    /// um trabalho longo em curso; vale a partir do próximo item
+    Definir {
+        /// Nome do parâmetro (ex.: `max_discos_extracao`, `ia.lote`, `scan.concorrencia`)
+        parametro: String,
+        valor: u32,
+    },
+}
+
 #[derive(ValueEnum, Debug, Clone, Copy)]
 enum AcaoChaveArg {
     /// Volta a rodar
@@ -506,12 +520,16 @@ enum Sub {
         hash: ArgsHash,
     },
     /// Chaves do agente (varredura, leitura de livros, IA): sem argumentos lista o estado; com
-    /// `<chave> <ligar|pausar>` liga ou pausa. O estado persiste e vale na hora
+    /// `<chave> <ligar|pausar>` liga ou pausa. O estado persiste e vale na hora. Também mostra
+    /// (`parametros`) e muda (`definir <param> <valor>`) o paralelismo e o lote, na hora
+    #[command(args_conflicts_with_subcommands = true)]
     Controle {
         #[arg(requires = "acao")]
         chave: Option<ChaveArg>,
         #[arg(requires = "chave")]
         acao: Option<AcaoChaveArg>,
+        #[command(subcommand)]
+        sub: Option<ControleSub>,
     },
     /// Configurações persistidas no Catálogo
     #[command(subcommand)]
@@ -965,8 +983,20 @@ fn montar(sub: Sub) -> Option<Comando> {
             max_discos: hash.max_discos,
         },
         Sub::Controle {
+            sub: Some(ControleSub::Parametros),
+            ..
+        } => Comando::ParametrosObter,
+        Sub::Controle {
+            sub: Some(ControleSub::Definir { parametro, valor }),
+            ..
+        } => Comando::ParametroDefinir {
+            nome: parametro,
+            valor,
+        },
+        Sub::Controle {
             chave: Some(chave),
             acao: Some(acao),
+            ..
         } => Comando::ChaveDefinir {
             chave: chave.into(),
             ligada: matches!(acao, AcaoChaveArg::Ligar),

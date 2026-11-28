@@ -146,6 +146,8 @@ pub enum Evento {
     Confianca(Vec<StatusConfianca>),
     /// Estado das Chaves (Varredura, Leitura de Livros, IA).
     Chaves(Vec<dag_core::StatusChave>),
+    /// Parâmetros vivos de paralelismo e lote (resposta a uma consulta ou mudança).
+    Parametros(Vec<dag_core::ParametroVivo>),
     /// Identificação do agente ao conectar (versão, commit, binário): a GUI compara com a sua.
     Versao(Box<dag_agent::InfoServidor>),
     /// O agente vai se reexecutar no lugar (binário atualizado ou pedido do usuário).
@@ -161,7 +163,11 @@ enum Mensagem {
 #[derive(Debug, Clone)]
 enum Alca {
     /// O `ControleScan` do agente de sessão (modo em processo).
-    Local(ControleScan, Arc<dag_agent::chaves::Chaves>),
+    Local(
+        ControleScan,
+        Arc<dag_agent::chaves::Chaves>,
+        Arc<dag_agent::Parametros>,
+    ),
     /// O agente em segundo plano: pausar, retomar e cancelar vão por conexão própria, pelo id do
     /// trabalho.
     Remota { socket: PathBuf },
@@ -189,7 +195,7 @@ impl Alca {
 
     fn pausar(&self, job: Option<u64>) {
         match self {
-            Self::Local(c, _) => c.pausar(),
+            Self::Local(c, ..) => c.pausar(),
             Self::Remota { socket } => Self::agir_remoto(
                 socket,
                 job.map_or(Comando::Pausar { execucao: None }, |job| {
@@ -201,7 +207,7 @@ impl Alca {
 
     fn continuar(&self, job: Option<u64>) {
         match self {
-            Self::Local(c, _) => c.continuar(),
+            Self::Local(c, ..) => c.continuar(),
             Self::Remota { socket } => Self::agir_remoto(
                 socket,
                 job.map_or(
@@ -218,7 +224,7 @@ impl Alca {
 
     fn cancelar(&self, job: Option<u64>) {
         match self {
-            Self::Local(c, _) => c.cancelar(),
+            Self::Local(c, ..) => c.cancelar(),
             Self::Remota { socket } => Self::agir_remoto(
                 socket,
                 job.map_or(Comando::Cancelar { execucao: None }, |job| {
@@ -247,6 +253,11 @@ pub struct Worker {
     confianca: Vec<StatusConfianca>,
     /// Estado das Chaves (Varredura, Leitura de Livros, IA); vazio até o agente informar.
     chaves: Vec<dag_core::StatusChave>,
+    /// Parâmetros vivos de paralelismo e lote; vazio até o agente responder.
+    parametros: Vec<dag_core::ParametroVivo>,
+    /// Canal de eventos e acordador, para as consultas por conexão própria.
+    tx_ev: Sender<Evento>,
+    acordador: Acordador,
 }
 
 impl std::fmt::Debug for Worker {
@@ -263,6 +274,8 @@ impl Worker {
         let (tx_ev, rx) = mpsc::channel();
         let controle = Arc::new(Mutex::new(None));
         let controle_thread = Arc::clone(&controle);
+        let tx_ev_proprio = tx_ev.clone();
+        let acordador_proprio = acordador.clone();
         let thread = std::thread::Builder::new()
             .name("dag-worker".into())
             .spawn(move || laco(&cfg, &rx_msg, &tx_ev, &controle_thread, &acordador))
@@ -278,6 +291,9 @@ impl Worker {
             monitor: None,
             confianca: Vec::new(),
             chaves: Vec::new(),
+            parametros: Vec::new(),
+            tx_ev: tx_ev_proprio,
+            acordador: acordador_proprio,
         }
     }
 
@@ -296,10 +312,67 @@ impl Worker {
             Some(Alca::Remota { socket }) => {
                 Alca::agir_remoto(&socket, Comando::ChaveDefinir { chave, ligada });
             }
-            Some(Alca::Local(_, chaves)) if chaves.definir(chave, ligada).is_ok() => {
+            Some(Alca::Local(_, chaves, _)) if chaves.definir(chave, ligada).is_ok() => {
                 self.chaves = chaves.todas();
             }
             Some(Alca::Local(..)) => {}
+            None => {}
+        }
+    }
+
+    /// Parâmetros vivos de paralelismo e lote (vazio até o agente responder).
+    #[must_use]
+    pub fn parametros(&self) -> &[dag_core::ParametroVivo] {
+        &self.parametros
+    }
+
+    /// Pede os parâmetros vivos ao agente (por conexão própria: responde na hora, sem esperar o
+    /// trabalho em curso); a resposta chega como [`Evento::Parametros`].
+    pub fn consultar_parametros(&mut self) {
+        self.pedido_parametros(Comando::ParametrosObter);
+    }
+
+    /// Muda um parâmetro vivo: o agente responde na hora e o trabalho em curso obedece a partir do
+    /// próximo item. A confirmação (todos os parâmetros) chega como [`Evento::Parametros`].
+    pub fn definir_parametro(&mut self, nome: &str, valor: u32) {
+        self.pedido_parametros(Comando::ParametroDefinir {
+            nome: nome.to_string(),
+            valor,
+        });
+    }
+
+    fn pedido_parametros(&mut self, comando: Comando) {
+        let tx = self.tx_ev.clone();
+        let acordador = self.acordador.clone();
+        match self.alca() {
+            Some(Alca::Remota { socket }) => {
+                let _ = std::thread::Builder::new()
+                    .name("dag-worker-parametros".into())
+                    .spawn(move || {
+                        let r = Cliente::conectar(&socket).and_then(|mut c| {
+                            c.enviar(
+                                Pedido {
+                                    autor: Autor::Gui,
+                                    comando,
+                                },
+                                &mut |_| {},
+                            )
+                        });
+                        if let Ok(Resposta::Parametros { parametros }) = r {
+                            let _ = tx.send(Evento::Parametros(parametros));
+                            acordador.acordar();
+                        }
+                    });
+            }
+            Some(Alca::Local(_, _, p)) => {
+                let r = match comando {
+                    Comando::ParametroDefinir { nome, valor } => p.definir(&nome, valor).ok(),
+                    _ => Some(p.listar()),
+                };
+                if let Some(parametros) = r {
+                    self.parametros = parametros;
+                }
+            }
             None => {}
         }
     }
@@ -351,7 +424,7 @@ impl Worker {
     #[must_use]
     pub fn estado_controle(&self) -> Option<EstadoControle> {
         match self.alca()? {
-            Alca::Local(c, _) => Some(c.estado()),
+            Alca::Local(c, ..) => Some(c.estado()),
             Alca::Remota { .. } => Some(match self.job_em_foco().map(|j| j.estado) {
                 Some(EstadoJob::Pausado) => EstadoControle::Pausado,
                 Some(EstadoJob::Cancelando) => EstadoControle::Cancelado,
@@ -433,6 +506,7 @@ impl Worker {
             Evento::Monitor(m) => self.monitor = Some(m.clone()),
             Evento::Confianca(c) => self.confianca.clone_from(c),
             Evento::Chaves(c) => self.chaves.clone_from(c),
+            Evento::Parametros(p) => self.parametros.clone_from(p),
             _ => {}
         }
     }
@@ -880,7 +954,7 @@ fn laco(
     let enc = Arc::new(Encaminhador::novo(tx.clone(), acordador.clone()));
     let (mut destino, modo) = abrir_em_processo(cfg, &enc);
     let alca = match &destino {
-        Destino::Sessao(a) => Some(Alca::Local(a.controle(), a.chaves())),
+        Destino::Sessao(a) => Some(Alca::Local(a.controle(), a.chaves(), a.parametros())),
         Destino::Nenhum => None,
     };
     if let Ok(mut g) = controle.lock() {
@@ -914,7 +988,7 @@ fn laco(
                 enviar(Evento::Iniciado { id });
                 // Um scan cancelado antes deixa o controle em "cancelado"; cada novo trabalho
                 // começa do zero.
-                if let Some(Alca::Local(c, _)) = &alca {
+                if let Some(Alca::Local(c, ..)) = &alca {
                     c.reiniciar();
                 }
                 let resposta = match &mut destino {

@@ -16,6 +16,7 @@ mod abertura;
 mod agente;
 mod biblioteca;
 mod caminho;
+pub mod chaves;
 mod classificador;
 pub mod cliente;
 pub mod cofre;
@@ -43,6 +44,7 @@ pub use biblioteca::{
 pub use caminho::{
     VAR_CATALOGO, caminho_catalogo_do_ambiente, caminho_do_lock, resolver_caminho_catalogo,
 };
+pub use chaves::Chaves;
 pub use classificador::ClassificadorPorExtensao;
 pub use cliente::{
     Assinatura, Cancelador, Cliente, Conexao, OpcoesConexao, VAR_SOCKET, caminho_socket_padrao,

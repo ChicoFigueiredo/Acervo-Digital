@@ -24,7 +24,7 @@ impl Agente {
     pub(crate) fn etapa_conteineres(&mut self) -> Result<ResultadoConteineres, ErroAgente> {
         let cofre: Arc<dyn Cofre> = self.cofre.clone();
         let mut etapa = EtapaConteineres::nova()
-            .com_controle(self.controle.clone())
+            .com_controle(self.controle_varredura())
             .com_cofre(cofre);
         if let Some(p) = self.progresso.clone() {
             etapa = etapa.com_progresso(move |c| p(&Progresso::Conteineres(c.clone())));

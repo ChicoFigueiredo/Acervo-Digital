@@ -101,7 +101,7 @@ fn contar(c: &Connection, t: &str) -> i64 {
 #[test]
 fn migracao_em_catalogo_novo_cria_as_tabelas() {
     let cat = cat();
-    assert_eq!(cat.versao().unwrap(), 13);
+    assert_eq!(cat.versao().unwrap(), 14);
     let c = cat.armazem().conexao();
     for t in [
         "bibliotecas_calibre",
@@ -146,7 +146,7 @@ fn migracao_a_partir_da_versao_10_preserva_dados() {
         .execute("INSERT INTO contadores (chave, valor) VALUES ('x', 5)", [])
         .unwrap();
     a.migrar(&Escada::nova(MIGRACOES)).unwrap();
-    assert_eq!(a.versao().unwrap(), 13);
+    assert_eq!(a.versao().unwrap(), 14);
     let c = a.conexao();
     assert_eq!(contar(c, "files"), 3);
     assert_eq!(contador(c, "x").unwrap(), 5);
@@ -452,6 +452,36 @@ fn fila_nao_duplica_e_respeita_prioridade_com_aging() {
         enfileirar_job(c, f[1], MotivoJob::Reprocessar, 0, None, 30_000).unwrap(),
         Enfileirado::JaAtivo(_)
     ));
+}
+
+#[test]
+fn aguardando_ia_persiste_conta_como_ativo_e_volta_a_pendente() {
+    let cat = cat();
+    let c = cat.armazem().conexao();
+    let f = arquivos(c, 2);
+    let id = enfileirar_job(c, f[0], MotivoJob::Novo, 1, None, 100)
+        .unwrap()
+        .id();
+    let job = pegar_proximo_job(c, 200).unwrap().unwrap();
+    assert_eq!((job.id, job.tentativas), (id, 1));
+    assert!(aguardar_ia(c, id, 300).unwrap());
+    let j = obter_job(c, id).unwrap().unwrap();
+    assert_eq!(j.estado, EstadoJob::AguardandoIa);
+    assert_eq!(j.tentativas, 0);
+    let n = contagem_jobs(c).unwrap();
+    assert_eq!((n.aguardando_ia, n.pendentes, n.em_andamento), (1, 0, 0));
+    // Ninguém o pega, e enfileirar de novo o mesmo arquivo não duplica.
+    assert!(pegar_proximo_job(c, 400).unwrap().is_none());
+    assert!(matches!(
+        enfileirar_job(c, f[0], MotivoJob::Reprocessar, 0, None, 500).unwrap(),
+        Enfileirado::JaAtivo(_)
+    ));
+    assert_eq!(contar(c, "jobs_bibliograficos"), 1);
+    // IA de volta: pendente de novo.
+    assert_eq!(liberar_aguardando_ia(c, 600).unwrap(), 1);
+    let n = contagem_jobs(c).unwrap();
+    assert_eq!((n.aguardando_ia, n.pendentes), (0, 1));
+    assert_eq!(pegar_proximo_job(c, 700).unwrap().unwrap().id, id);
 }
 
 #[test]

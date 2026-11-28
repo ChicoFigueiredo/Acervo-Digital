@@ -35,6 +35,7 @@ use dag_store::reconciliacao;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::caminho::preparar;
+use crate::chaves::Chaves;
 use crate::classificador::ClassificadorPorExtensao;
 use crate::cofre::CofreLazy;
 use crate::erro::ErroAgente;
@@ -80,6 +81,7 @@ pub fn somente_leitura(c: &Comando) -> bool {
                 | Comando::Eventos { .. }
                 | Comando::SaudeMonitor
                 | Comando::ListarJobs
+                | Comando::ChavesObter
                 | Comando::ListarLixeira { .. }
                 | Comando::MoverParaLixeira { simular: true, .. }
                 | Comando::StatusConteineres
@@ -117,6 +119,8 @@ pub struct Agente {
     caminho: PathBuf,
     guarda: Option<GuardaEscritor>,
     pub(crate) controle: ControleScan,
+    /// Chaves Varredura, Leitura de Livros e IA (ADR 0009), lidas do Catálogo ao abrir.
+    pub(crate) chaves: Arc<Chaves>,
     pub(crate) progresso: Option<CallbackProgresso>,
     volumes_fixos: Option<Vec<VolumeDescoberto>>,
     pub(crate) autor: Autor,
@@ -184,11 +188,13 @@ impl Agente {
 
     fn montar(catalogo: Catalogo, caminho: PathBuf, guarda: Option<GuardaEscritor>) -> Self {
         let cofre = Arc::new(CofreLazy::novo(dir_do_cofre(&caminho), None));
+        let chaves = Chaves::carregar(catalogo.armazem().conexao(), caminho.clone());
         Self {
             catalogo,
             caminho,
             guarda,
             controle: ControleScan::novo(),
+            chaves,
             progresso: Some(progresso_stderr()),
             volumes_fixos: None,
             autor: Autor::Cli,
@@ -299,6 +305,18 @@ impl Agente {
         self.controle.clone()
     }
 
+    /// As Chaves do agente (Varredura, Leitura de Livros, IA), compartilhadas.
+    #[must_use]
+    pub fn chaves(&self) -> Arc<Chaves> {
+        Arc::clone(&self.chaves)
+    }
+
+    /// O controle que os trabalhos de varredura usam: o mesmo estado de pausa e cancelamento,
+    /// mais a Chave Varredura (pausada = o trabalho espera nos pontos de pausa de sempre).
+    pub(crate) fn controle_varredura(&self) -> ControleScan {
+        self.controle.com_porteira(self.chaves.porteira_varredura())
+    }
+
     #[must_use]
     pub fn caminho_catalogo(&self) -> &Path {
         &self.caminho
@@ -348,6 +366,12 @@ impl Agente {
             return self.executar_biblioteca(comando);
         }
         match comando {
+            Comando::ChavesObter => Ok(Resposta::Chaves {
+                chaves: self.chaves.todas(),
+            }),
+            Comando::ChaveDefinir { chave, ligada } => Ok(Resposta::Chaves {
+                chaves: self.chaves.definir(chave, ligada)?,
+            }),
             Comando::ListarVolumes => self.listar_volumes(),
             Comando::IniciarScan {
                 modo: ModoVarredura::FastScan,
@@ -754,7 +778,7 @@ impl Agente {
         let config = self.config_scan(&raizes)?;
         let mut scan = FullScan::novo(raizes, self.volumes_do_sistema()?)
             .com_config(config)
-            .com_controle(self.controle.clone())
+            .com_controle(self.controle_varredura())
             .com_classificador(Arc::new(ClassificadorPorExtensao));
         if let Some(l) = elevado {
             scan = scan.com_leitor_elevado(l);
@@ -804,7 +828,7 @@ impl Agente {
         let config = self.config_scan(&raizes)?;
         let mut scan = FastScan::novo(raizes, self.volumes_do_sistema()?)
             .com_config(config)
-            .com_controle(self.controle.clone())
+            .com_controle(self.controle_varredura())
             .com_classificador(Arc::new(ClassificadorPorExtensao));
         if let Some(l) = elevado {
             scan = scan.com_leitor_elevado(l);
@@ -1107,7 +1131,7 @@ impl Agente {
                 let cfg = self.config_hash(opcoes)?;
                 let mut etapa = EtapaHash::nova(ExecucaoId(r.execucao_id))
                     .com_config(cfg)
-                    .com_controle(self.controle.clone());
+                    .com_controle(self.controle_varredura());
                 if let Some(p) = &self.progresso {
                     etapa = etapa.com_progresso(sink_hash(Arc::clone(p), false));
                 }
@@ -1301,7 +1325,7 @@ impl Agente {
         let cfg = self.config_hash(opcoes)?;
         let mut v = VerificacaoIntegridade::nova()
             .com_config(cfg)
-            .com_controle(self.controle.clone());
+            .com_controle(self.controle_varredura());
         if !raizes.is_empty() {
             v = v.raizes(raizes.iter().map(PathBuf::from));
         }

@@ -135,6 +135,7 @@ fn mostrar(
             jobs,
             monitor,
             confianca,
+            ..
         } => {
             print!("[{h}] ");
             print!("{}", crate::saida::jobs(jobs));
@@ -180,6 +181,13 @@ fn mostrar(
             for c in confianca {
                 println!("[{h}] {}", linha_confianca(c));
             }
+        }
+        EventoAgente::ChaveAlterada { chave } => {
+            println!(
+                "[{h}] chave {}: {}",
+                chave.chave.nome(),
+                crate::saida::estado_chave(&chave.estado)
+            );
         }
         EventoAgente::Batida => {}
         EventoAgente::AgenteReiniciando { de, para } => {

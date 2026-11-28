@@ -20,7 +20,7 @@ use dag_biblio::{
     ValorSugerido,
 };
 use dag_biblio_ia::ResultadoClassificacao;
-use dag_core::{DadosBiblioteca, ProgressoBiblioteca, Resposta, ResumoProcessamento};
+use dag_core::{Chave, DadosBiblioteca, ProgressoBiblioteca, Resposta, ResumoProcessamento};
 use dag_store::biblioteca as store;
 use rusqlite::Connection;
 
@@ -45,6 +45,8 @@ enum Desfecho {
         membros: u64,
     },
     Excecao,
+    /// Lido, mas a Chave IA está pausada: a extração fica gravada e o job espera a IA voltar.
+    AguardandoIa,
 }
 
 /// Um livro extraído (do arquivo ou de um Membro de compactado).
@@ -157,7 +159,35 @@ fn motivo_excecao(e: &EstadoLeitura) -> String {
     }
 }
 
+/// Algum livro lido (que iria à IA)?
+fn algum_lido(itens: &[ItemExtraido]) -> bool {
+    itens
+        .iter()
+        .any(|i| matches!(i.resultado.estado, EstadoLeitura::Lido))
+}
+
 impl Agente {
+    /// A IA vai ser usada neste processamento, mas a Chave IA está pausada: o que iria à IA espera
+    /// (`aguardando_ia`), com a extração gravada.
+    fn ia_pausada(&self, ia: Option<&Arc<dyn ClassificadorIa>>) -> bool {
+        ia.is_some() && self.chaves.pausada(Chave::Ia)
+    }
+
+    /// Com a Chave IA de volta, os jobs `aguardando_ia` voltam à fila; a extração vigente é
+    /// reaproveitada (nunca relida) e eles seguem para a IA.
+    fn liberar_aguardando_ia(
+        &self,
+        ia: Option<&Arc<dyn ClassificadorIa>>,
+    ) -> Result<(), ErroAgente> {
+        if ia.is_some()
+            && !self.chaves.pausada(Chave::Ia)
+            && store::contagem_jobs(self.conexao())?.aguardando_ia > 0
+        {
+            store::liberar_aguardando_ia(self.conexao(), self.agora_biblio())?;
+        }
+        Ok(())
+    }
+
     fn ia_ativa(
         &mut self,
         cfg: &ConfigBiblioteca,
@@ -186,6 +216,7 @@ impl Agente {
         let agora = self.agora_biblio();
         let orfaos = store::retomar_orfaos(self.conexao(), agora)?;
         let ia_cls = self.ia_ativa(&cfg, ia);
+        self.liberar_aguardando_ia(ia_cls.as_ref())?;
         let vocab = self.vocabulario(&cfg)?;
         let maximo = limite.map_or(u64::MAX, u64::from);
         let conta = store::contagem_jobs(self.conexao())?;
@@ -218,9 +249,18 @@ impl Agente {
         let mut voando: Vec<(i64, [u8; 32])> = Vec::new();
         let mut adiados: Vec<(store::Job, i64, [u8; 32])> = Vec::new();
         loop {
+            // A IA voltou durante o processamento: os que esperavam voltam à fila.
+            self.liberar_aguardando_ia(ia_cls.as_ref())?;
             // Despacha enquanto couber.
             let mut despachou = false;
+            // Chave Leitura de Livros pausada: nada novo sai da fila; o que está em extração
+            // termina e o processamento espera a Chave voltar.
+            let mut leitura_pausada = false;
             while (pegos < maximo || !adiados.is_empty()) && em_voo < max_em_voo {
+                if self.chaves.pausada(Chave::LeituraDeLivros) {
+                    leitura_pausada = true;
+                    break;
+                }
                 if !pend.is_empty()
                     && !matches!(
                         self.controle.estado(),
@@ -331,6 +371,21 @@ impl Agente {
                             t0,
                         )?;
                     }
+                    Ok(Preparo::Reusar {
+                        info,
+                        hash: _,
+                        itens,
+                    }) if self.ia_pausada(ia_cls.as_ref()) && algum_lido(&itens) => {
+                        self.finalizar(
+                            &job,
+                            Ok(Desfecho::AguardandoIa),
+                            &Some(info),
+                            &cfg,
+                            &mut r,
+                            &mut prog,
+                            t0,
+                        )?;
+                    }
                     Ok(Preparo::Reusar { info, hash, itens }) => {
                         if usa_lote {
                             let ctx = CtxLote {
@@ -406,6 +461,24 @@ impl Agente {
                 if despachou {
                     continue; // o que saiu da fila já foi concluído sem extração
                 }
+                if leitura_pausada {
+                    self.mensagem("biblioteca: Chave Leitura de Livros pausada; aguardando");
+                    let cancelar = || self.controle.cancelado();
+                    self.chaves
+                        .esperar_rodando(Chave::LeituraDeLivros, &cancelar, None);
+                    if !self.seguir_biblioteca() {
+                        r.interrompido = true;
+                        break;
+                    }
+                    continue;
+                }
+                // Com a IA de volta, os que esperavam por ela ainda cabem neste processamento.
+                if ia_cls.is_some()
+                    && !self.chaves.pausada(Chave::Ia)
+                    && store::contagem_jobs(self.conexao())?.aguardando_ia > 0
+                {
+                    continue;
+                }
                 if !adiados.is_empty() && !r.interrompido {
                     voando.clear(); // nada em extração nem no lote: os originais terminaram
                     continue;
@@ -429,6 +502,18 @@ impl Agente {
                         ..
                     } = p;
                     let res = match saidas {
+                        Ok(s)
+                            if self.ia_pausada(ia_cls.as_ref())
+                                && s.iter().any(|m| {
+                                    matches!(m.saida.resultado.estado, EstadoLeitura::Lido)
+                                }) =>
+                        {
+                            // A extração fica gravada; a IA espera a Chave voltar.
+                            Some(
+                                self.gravar_extracao(&job, &info, hash, s, ms, &cfg)
+                                    .map(|_| Desfecho::AguardandoIa),
+                            )
+                        }
                         Ok(s) if usa_lote => {
                             let ctx = CtxLote {
                                 cfg: &cfg,
@@ -800,6 +885,8 @@ impl Agente {
         let mut resultados: Vec<Result<ResultadoClassificacao, String>> =
             Vec::with_capacity(entradas.len());
         let mut cancelado = false;
+        // A Chave IA foi pausada: o que a IA ainda não cobriu espera (`aguardando_ia`).
+        let mut ia_parou = false;
         if let Some(c) = ia {
             for pedaco in entradas.chunks(bloco) {
                 if matches!(
@@ -809,6 +896,10 @@ impl Agente {
                     cancelado = true;
                     break;
                 }
+                if self.chaves.pausada(Chave::Ia) {
+                    ia_parou = true;
+                    break;
+                }
                 let mut res = catch_unwind(AssertUnwindSafe(|| c.classificar_lote(pedaco)))
                     .unwrap_or_default();
                 res.resize_with(pedaco.len(), falha);
@@ -816,21 +907,34 @@ impl Agente {
             }
         }
         let cobertos = resultados.len();
-        if !cancelado {
+        if !cancelado && !ia_parou {
             resultados.resize_with(entradas.len(), falha);
         }
         let mut resultados = resultados.into_iter();
         let mut consumidos = 0_usize;
         for (jp, n) in jobs.into_iter().zip(por_job) {
             let (job, info, t0) = (jp.job.clone(), jp.info.clone(), jp.t0);
-            if cancelado && consumidos + n > cobertos {
-                // Sem todos os resultados: o job volta inteiro para a fila (retomável).
+            if (cancelado || ia_parou) && consumidos + n > cobertos {
+                // Sem todos os resultados: o job volta inteiro para a fila (retomável) ou, com a
+                // IA pausada, espera por ela com a extração gravada.
                 for _ in consumidos..cobertos.min(consumidos + n) {
                     resultados.next();
                 }
                 consumidos += n;
-                store::devolver_job(self.conexao(), job.id, self.agora_biblio())?;
-                r.interrompido = true;
+                if cancelado {
+                    store::devolver_job(self.conexao(), job.id, self.agora_biblio())?;
+                    r.interrompido = true;
+                } else {
+                    self.finalizar(
+                        &job,
+                        Ok(Desfecho::AguardandoIa),
+                        &Some(info),
+                        cfg,
+                        r,
+                        prog,
+                        t0,
+                    )?;
+                }
                 continue;
             }
             consumidos += n;
@@ -1038,6 +1142,10 @@ impl Agente {
             Ok(Desfecho::Excecao) => {
                 r.excecoes += 1;
                 prog.excecoes += 1;
+            }
+            Ok(Desfecho::AguardandoIa) => {
+                store::aguardar_ia(conn, job.id, agora)?;
+                r.aguardando_ia += 1;
             }
             Err(e) => {
                 let estado =

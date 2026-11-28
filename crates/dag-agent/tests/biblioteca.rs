@@ -2680,3 +2680,244 @@ fn copia_de_original_em_excecao_nao_e_lida_de_novo() {
         .count();
     assert_eq!(copias, 2);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Chaves (ADR 0009): Varredura, Leitura de Livros e IA
+// ---------------------------------------------------------------------------------------------
+
+/// IA falsa que só conta as consultas.
+struct IaConta(Arc<AtomicUsize>);
+
+impl dag_agent::ClassificadorIa for IaConta {
+    fn nome(&self) -> String {
+        "conta:1b".into()
+    }
+
+    fn classificar(
+        &self,
+        _entrada: &EntradaClassificacao,
+    ) -> Result<ResultadoClassificacao, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(ResultadoClassificacao::default())
+    }
+}
+
+/// Extrator contável que avisa (com o número da chamada) a cada extração.
+struct ExtratorComGancho {
+    base: ExtratorContavel,
+    gancho: Box<dyn Fn(usize) + Send + Sync>,
+}
+
+impl ExtratorLivro for ExtratorComGancho {
+    fn nome(&self) -> String {
+        self.base.nome()
+    }
+
+    fn extrair(
+        &self,
+        caminho: &Path,
+        formato: FormatoLivro,
+        cfg: &ConfigBiblioteca,
+    ) -> Result<SaidaExtracao, String> {
+        let r = self.base.extrair(caminho, formato, cfg);
+        (self.gancho)(self.base.chamadas.load(Ordering::SeqCst));
+        r
+    }
+}
+
+/// Três livros novos em `downloads/`, o scan feito e a fila pronta.
+fn tres_livros_na_fila(e: &Ambiente, a: &mut Agente) {
+    for (i, n) in ["um", "dois", "tres"].iter().enumerate() {
+        fs::write(
+            e.m.downloads.join(format!("{n}.pdf")),
+            corpo(100 + i as u8, 30_000),
+        )
+        .unwrap();
+    }
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(a, &e.m);
+    sincronizar(a, id);
+    enfileirar(a, &e.m.downloads, MotivoFila::Novo);
+}
+
+fn processar_com_ia(a: &mut Agente) -> dag_core::ResumoProcessamento {
+    match bib(a.executar(Comando::BibliotecaProcessar {
+        limite: None,
+        ia: true,
+    })) {
+        DadosBiblioteca::Processada { resumo } => resumo,
+        d => panic!("{d:?}"),
+    }
+}
+
+fn contagem_fila(a: &mut Agente) -> dag_core::ContagemFila {
+    match bib(a.executar(Comando::BibliotecaFila {
+        estado: None,
+        limite: Some(1),
+        cursor: None,
+    })) {
+        DadosBiblioteca::Fila { contagem, .. } => contagem,
+        d => panic!("{d:?}"),
+    }
+}
+
+#[test]
+fn ia_pausada_deixa_os_livros_aguardando_ia_e_ao_religar_nao_reextrai() {
+    let e = Ambiente::novo();
+    let consultas = Arc::new(AtomicUsize::new(0));
+    let mut a = e
+        .agente(Autor::Gui)
+        .com_classificador_ia(Arc::new(IaConta(Arc::clone(&consultas))));
+    tres_livros_na_fila(&e, &mut a);
+    let chaves = a.chaves();
+    chaves.definir(dag_core::Chave::Ia, false).unwrap();
+
+    let r = processar_com_ia(&mut a);
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!(
+        consultas.load(Ordering::SeqCst),
+        0,
+        "a IA não pode ser consultada"
+    );
+    assert_eq!(r.aguardando_ia, 3, "{r:?}");
+    assert_eq!(r.revisao_pendente, 0, "{r:?}");
+    assert!(revisao(&mut a).is_empty());
+    let c = contagem_fila(&mut a);
+    assert_eq!(
+        (c.aguardando_ia, c.pendentes, c.concluidos),
+        (3, 0, 0),
+        "{c:?}"
+    );
+    // A extração ficou gravada.
+    let n: i64 = Connection::open(&e.m.catalogo)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM extracoes", [], |l| l.get(0))
+        .unwrap();
+    assert_eq!(n, 3);
+
+    // Outra rodada com a IA ainda pausada não faz nada nem relê.
+    let r = processar_com_ia(&mut a);
+    assert_eq!(r.processados, 0, "{r:?}");
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 3);
+
+    // IA de volta: os três passam pela IA, sem extrair de novo.
+    chaves.definir(dag_core::Chave::Ia, true).unwrap();
+    let r = processar_com_ia(&mut a);
+    assert_eq!(
+        e.chamadas.load(Ordering::SeqCst),
+        3,
+        "não pode reextrair: {r:?}"
+    );
+    assert_eq!(consultas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!((r.revisao_pendente, r.reaproveitados), (3, 3), "{r:?}");
+    let c = contagem_fila(&mut a);
+    assert_eq!((c.aguardando_ia, c.concluidos), (0, 3), "{c:?}");
+    assert_eq!(revisao(&mut a).len(), 3);
+}
+
+#[test]
+fn ia_religada_no_meio_do_processamento_e_atendida_na_mesma_rodada() {
+    let e = Ambiente::novo();
+    let consultas = Arc::new(AtomicUsize::new(0));
+    let a = e
+        .agente(Autor::Gui)
+        .com_classificador_ia(Arc::new(IaConta(Arc::clone(&consultas))));
+    let chaves = a.chaves();
+    // Liga a IA quando a terceira extração acaba: os que já esperavam são atendidos na mesma
+    // rodada do processar.
+    let c2 = Arc::clone(&chaves);
+    let mut a = a.com_extrator_livro(Arc::new(ExtratorComGancho {
+        base: ExtratorContavel {
+            chamadas: Arc::clone(&e.chamadas),
+            estado: EstadoLeitura::Lido,
+        },
+        gancho: Box::new(move |n| {
+            if n == 3 {
+                c2.definir(dag_core::Chave::Ia, true).unwrap();
+            }
+        }),
+    }));
+    tres_livros_na_fila(&e, &mut a);
+    chaves.definir(dag_core::Chave::Ia, false).unwrap();
+
+    let r = processar_com_ia(&mut a);
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!(consultas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!(contagem_fila(&mut a).aguardando_ia, 0);
+    assert_eq!(revisao(&mut a).len(), 3);
+}
+
+#[test]
+fn ia_desativada_na_configuracao_continua_sem_ia_mesmo_com_as_chaves_ligadas() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    tres_livros_na_fila(&e, &mut a);
+    let r = processar(&mut a);
+    assert_eq!(
+        (r.aguardando_ia, r.consultas_ia, r.revisao_pendente),
+        (0, 0, 3),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn leitura_de_livros_pausada_nao_inicia_itens_novos_e_segue_ao_religar() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    tres_livros_na_fila(&e, &mut a);
+    let chaves = a.chaves();
+    chaves
+        .definir(dag_core::Chave::LeituraDeLivros, false)
+        .unwrap();
+
+    let terminou = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let t = {
+        let fim = Arc::clone(&terminou);
+        std::thread::spawn(move || {
+            let r = processar(&mut a);
+            fim.store(true, Ordering::SeqCst);
+            (a, r)
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert_eq!(
+        e.chamadas.load(Ordering::SeqCst),
+        0,
+        "nenhum item pode começar"
+    );
+    assert!(!terminou.load(Ordering::SeqCst), "espera a Chave voltar");
+
+    chaves
+        .definir(dag_core::Chave::LeituraDeLivros, true)
+        .unwrap();
+    let (mut a, r) = t.join().unwrap();
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!((r.processados, r.revisao_pendente), (3, 3), "{r:?}");
+    assert_eq!(contagem_fila(&mut a).concluidos, 3);
+}
+
+#[test]
+fn varredura_pausada_faz_o_scan_esperar_sem_cancelar() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    fs::write(e.m.downloads.join("um.pdf"), corpo(9, 30_000)).unwrap();
+    let chaves = a.chaves();
+    chaves.definir(dag_core::Chave::Varredura, false).unwrap();
+    let comando = scan(&e.m, ModoVarredura::FullScan);
+    let terminou = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let t = {
+        let fim = Arc::clone(&terminou);
+        std::thread::spawn(move || {
+            let r = a.executar(comando);
+            fim.store(true, Ordering::SeqCst);
+            r
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert!(!terminou.load(Ordering::SeqCst), "o scan devia esperar");
+    chaves.definir(dag_core::Chave::Varredura, true).unwrap();
+    let Resposta::ScanConcluido { desfecho, .. } = t.join().unwrap() else {
+        panic!("esperava ScanConcluido")
+    };
+    assert_eq!(desfecho, "concluida");
+}

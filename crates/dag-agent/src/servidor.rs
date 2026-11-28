@@ -30,6 +30,7 @@ use rustix::net::sockopt::socket_peercred;
 
 use crate::abertura::PoliticaAbertura;
 use crate::agente::{Agente, somente_leitura};
+use crate::chaves::Chaves;
 use crate::erro::ErroAgente;
 use crate::exibir::progresso_stderr;
 use crate::protocolo::{InfoServidor, Quadro, Requisicao, ler_quadro, linha};
@@ -149,6 +150,8 @@ struct Compartilhado {
     uid: u32,
     parar: AtomicBool,
     controle: ControleScan,
+    /// Chaves Varredura, Leitura de Livros e IA (ADR 0009): respostas imediatas, fora da fila.
+    chaves: Arc<Chaves>,
     estado: Mutex<Estado>,
     fila: Mutex<Option<Sender<Trabalho>>>,
     leitor: Mutex<Option<Agente>>,
@@ -220,6 +223,7 @@ impl Servidor {
             uid: cfg.uid_aceito.unwrap_or(uid_proprio),
             parar: AtomicBool::new(false),
             controle: agente.controle(),
+            chaves: agente.chaves(),
             estado: Mutex::new(Estado {
                 ocupacao: Ocupacao::Ocioso,
                 execucao: None,
@@ -249,6 +253,15 @@ impl Servidor {
             atualizacao_pendente: Mutex::new(None),
             reinicio: Mutex::new(None),
         });
+        // Mudança de Chave (usuário, Autopausa) vira evento para quem assina.
+        {
+            let fraca = Arc::downgrade(&comp);
+            comp.chaves.ao_mudar(move |s| {
+                if let Some(c) = fraca.upgrade() {
+                    c.registro.chave_alterada(s);
+                }
+            });
+        }
         // A rotina de abertura é o primeiro trabalho do agente; já consta no instantâneo de quem
         // assina antes mesmo de a thread de trabalho começar.
         let job_abertura = comp.registro.novo_job(
@@ -570,7 +583,9 @@ fn escrever(s: &mut UnixStream, q: &Quadro) -> std::io::Result<()> {
 /// Entrega o instantâneo e depois cada evento ao assinante, até ele sair ou o agente encerrar.
 fn servir_assinatura(comp: &Arc<Compartilhado>, id: u64, saida: &mut UnixStream) {
     let (monitor, confianca) = comp.ler_monitor();
-    let (instantaneo, rx) = comp.registro.assinar(monitor, confianca);
+    let (instantaneo, rx) = comp
+        .registro
+        .assinar(monitor, confianca, comp.chaves.todas());
     if escrever(saida, &Quadro::de_evento(id, instantaneo)).is_err() {
         return;
     }
@@ -680,6 +695,14 @@ impl Compartilhado {
             Comando::RetomarJob { job } => Some(self.controlar_job(Controle::Continuar, *job)),
             Comando::CancelarJob { job } => Some(self.controlar_job(Controle::Cancelar, *job)),
             Comando::ReiniciarAgente => Some(self.pedir_reinicio()),
+            Comando::ChavesObter => Some(Resposta::Chaves {
+                chaves: self.chaves.todas(),
+            }),
+            Comando::ChaveDefinir { chave, ligada } => Some(
+                self.chaves
+                    .definir(*chave, *ligada)
+                    .map_or_else(|e| e.para_resposta(), |chaves| Resposta::Chaves { chaves }),
+            ),
             Comando::ListarJobs => Some(Resposta::Jobs {
                 jobs: self.registro.jobs(),
             }),

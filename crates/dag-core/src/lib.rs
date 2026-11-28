@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod biblioteca;
+pub mod chaves;
 pub mod classificacao;
 pub mod comando;
 pub mod config_hash;
@@ -36,6 +37,7 @@ pub use biblioteca::{
     ResultadoCadastro, ResumoBiblioteca, ResumoCobertura, ResumoEnfileiramento,
     ResumoProcessamento, ResumoSincronizacao,
 };
+pub use chaves::{Chave, EstadoChave, StatusChave};
 pub use classificacao::{
     BYTES_RECOMENDADOS, CategoriaFormato, ClassificacaoFinalidade, ConsolidacaoPasta, Divergencia,
     EvidenciaFormato, IdentificacaoFormato, ProporcaoFinalidade, TipoFormato,

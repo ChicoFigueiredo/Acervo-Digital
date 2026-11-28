@@ -35,6 +35,7 @@ use dag_store::reconciliacao;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::caminho::preparar;
+use crate::chaves::Chaves;
 use crate::classificador::ClassificadorPorExtensao;
 use crate::cofre::CofreLazy;
 use crate::erro::ErroAgente;
@@ -80,6 +81,7 @@ pub fn somente_leitura(c: &Comando) -> bool {
                 | Comando::Eventos { .. }
                 | Comando::SaudeMonitor
                 | Comando::ListarJobs
+                | Comando::ChavesObter
                 | Comando::ListarLixeira { .. }
                 | Comando::MoverParaLixeira { simular: true, .. }
                 | Comando::StatusConteineres
@@ -117,6 +119,8 @@ pub struct Agente {
     caminho: PathBuf,
     guarda: Option<GuardaEscritor>,
     pub(crate) controle: ControleScan,
+    /// Chaves Varredura, Leitura de Livros e IA (ADR 0009), lidas do Catálogo ao abrir.
+    pub(crate) chaves: Arc<Chaves>,
     pub(crate) progresso: Option<CallbackProgresso>,
     volumes_fixos: Option<Vec<VolumeDescoberto>>,
     pub(crate) autor: Autor,
@@ -151,6 +155,7 @@ impl Agente {
         preparar(&caminho)?;
         dag_scanner::proteger_catalogo(&caminho);
         let catalogo = Catalogo::abrir(&caminho)?;
+        erros_db::semear_exclusoes_padrao(catalogo.armazem().conexao())?;
         Ok(Self::montar(catalogo, caminho, Some(guarda)))
     }
 
@@ -183,11 +188,13 @@ impl Agente {
 
     fn montar(catalogo: Catalogo, caminho: PathBuf, guarda: Option<GuardaEscritor>) -> Self {
         let cofre = Arc::new(CofreLazy::novo(dir_do_cofre(&caminho), None));
+        let chaves = Chaves::carregar(catalogo.armazem().conexao(), caminho.clone());
         Self {
             catalogo,
             caminho,
             guarda,
             controle: ControleScan::novo(),
+            chaves,
             progresso: Some(progresso_stderr()),
             volumes_fixos: None,
             autor: Autor::Cli,
@@ -298,6 +305,18 @@ impl Agente {
         self.controle.clone()
     }
 
+    /// As Chaves do agente (Varredura, Leitura de Livros, IA), compartilhadas.
+    #[must_use]
+    pub fn chaves(&self) -> Arc<Chaves> {
+        Arc::clone(&self.chaves)
+    }
+
+    /// O controle que os trabalhos de varredura usam: o mesmo estado de pausa e cancelamento,
+    /// mais a Chave Varredura (pausada = o trabalho espera nos pontos de pausa de sempre).
+    pub(crate) fn controle_varredura(&self) -> ControleScan {
+        self.controle.com_porteira(self.chaves.porteira_varredura())
+    }
+
     #[must_use]
     pub fn caminho_catalogo(&self) -> &Path {
         &self.caminho
@@ -347,6 +366,12 @@ impl Agente {
             return self.executar_biblioteca(comando);
         }
         match comando {
+            Comando::ChavesObter => Ok(Resposta::Chaves {
+                chaves: self.chaves.todas(),
+            }),
+            Comando::ChaveDefinir { chave, ligada } => Ok(Resposta::Chaves {
+                chaves: self.chaves.definir(chave, ligada)?,
+            }),
             Comando::ListarVolumes => self.listar_volumes(),
             Comando::IniciarScan {
                 modo: ModoVarredura::FastScan,
@@ -723,11 +748,23 @@ impl Agente {
 
     // ------------------------------------------------------------------ varredura
 
-    /// Configuração de varredura com as exclusões do usuário (`dag excluir`).
-    fn config_scan(&self) -> Result<ConfigScan, ErroAgente> {
+    /// Configuração de varredura com as exclusões do usuário (`dag excluir`), inclusive as
+    /// padrão de Pastas Voláteis. Uma Raiz pedida de propósito dentro de uma pasta volátil (p.
+    /// ex. `dag scan /tmp/x`) desliga só a exclusão padrão que a cobre.
+    fn config_scan(&self, raizes: &[PathBuf]) -> Result<ConfigScan, ErroAgente> {
         let home = erros_db::pasta_home();
         let exclusoes = erros_db::listar_exclusoes(self.catalogo.armazem().conexao())?
             .into_iter()
+            .filter(|e| {
+                e.motivo != erros_db::MOTIVO_PASTA_VOLATIL
+                    || !raizes.iter().any(|r| {
+                        dag_core::erros::casa_caminho(
+                            &e.padrao,
+                            &r.to_string_lossy(),
+                            home.as_deref(),
+                        )
+                    })
+            })
             .map(|e| Exclusao::glob(&e.padrao, e.motivo, home.as_deref()))
             .collect();
         Ok(ConfigScan {
@@ -738,9 +775,10 @@ impl Agente {
 
     fn novo_scan(&self, raizes: Vec<PathBuf>, elevar: bool) -> Result<FullScan, ErroAgente> {
         let elevado = crate::servico::leitor_elevado_se(&raizes, elevar);
+        let config = self.config_scan(&raizes)?;
         let mut scan = FullScan::novo(raizes, self.volumes_do_sistema()?)
-            .com_config(self.config_scan()?)
-            .com_controle(self.controle.clone())
+            .com_config(config)
+            .com_controle(self.controle_varredura())
             .com_classificador(Arc::new(ClassificadorPorExtensao));
         if let Some(l) = elevado {
             scan = scan.com_leitor_elevado(l);
@@ -787,9 +825,10 @@ impl Agente {
         };
         let raizes = self.raizes_com_lixeira(raizes)?;
         let elevado = crate::servico::leitor_elevado_se(&raizes, elevar);
+        let config = self.config_scan(&raizes)?;
         let mut scan = FastScan::novo(raizes, self.volumes_do_sistema()?)
-            .com_config(self.config_scan()?)
-            .com_controle(self.controle.clone())
+            .com_config(config)
+            .com_controle(self.controle_varredura())
             .com_classificador(Arc::new(ClassificadorPorExtensao));
         if let Some(l) = elevado {
             scan = scan.com_leitor_elevado(l);
@@ -870,7 +909,7 @@ impl Agente {
         } else {
             raizes.iter().map(PathBuf::from).collect()
         };
-        let scan = self.config_scan()?;
+        let scan = self.config_scan(&raizes)?;
         let mut cfg = ConfigMonitor {
             exclusoes: scan.exclusoes.clone(),
             scan,
@@ -1048,7 +1087,16 @@ impl Agente {
         opcoes: OpcoesHash,
     ) -> Result<Resposta, ErroAgente> {
         self.config_hash(opcoes)?;
-        let scan = self.novo_scan(Vec::new(), false)?;
+        // Só as Raízes da execução servem para decidir que exclusão padrão não se aplica.
+        let raizes: Vec<PathBuf> =
+            inventario::obter_execucao(self.catalogo.armazem().conexao(), id.0)?
+                .and_then(|e| serde_json::from_str::<Vec<String>>(&e.raizes).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+        let config = self.config_scan(&raizes)?;
+        let scan = self.novo_scan(Vec::new(), false)?.com_config(config);
         let r = scan.retomar(&mut self.catalogo, id.0)?;
         self.concluir_scan(r, false, false, opcoes)
     }
@@ -1083,7 +1131,7 @@ impl Agente {
                 let cfg = self.config_hash(opcoes)?;
                 let mut etapa = EtapaHash::nova(ExecucaoId(r.execucao_id))
                     .com_config(cfg)
-                    .com_controle(self.controle.clone());
+                    .com_controle(self.controle_varredura());
                 if let Some(p) = &self.progresso {
                     etapa = etapa.com_progresso(sink_hash(Arc::clone(p), false));
                 }
@@ -1277,7 +1325,7 @@ impl Agente {
         let cfg = self.config_hash(opcoes)?;
         let mut v = VerificacaoIntegridade::nova()
             .com_config(cfg)
-            .com_controle(self.controle.clone());
+            .com_controle(self.controle_varredura());
         if !raizes.is_empty() {
             v = v.raizes(raizes.iter().map(PathBuf::from));
         }

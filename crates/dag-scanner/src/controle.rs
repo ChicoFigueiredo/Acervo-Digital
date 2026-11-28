@@ -1,7 +1,7 @@
 //! Controle atômico de pausa/cancelamento, compartilhável entre threads.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 const EXECUTANDO: u8 = 0;
 const PAUSADO: u8 = 1;
@@ -22,9 +22,17 @@ pub enum EstadoControle {
 /// (um cancelamento pedido antes do início vale). Para retomar depois de cancelar, use um
 /// controle novo (ou [`reiniciar`](Self::reiniciar)).
 #[derive(Debug, Clone, Default)]
-pub struct ControleScan(Arc<AtomicU8>);
+pub struct ControleScan(Arc<AtomicU8>, Option<Arc<AtomicBool>>);
 
 impl ControleScan {
+    /// Alça que compartilha o mesmo estado, mas que também vale como `Pausado` enquanto a
+    /// `porteira` estiver ligada (Chave Varredura pausada, ADR 0009). Não cancela nada: ao
+    /// desligar a porteira o trabalho segue de onde parou.
+    #[must_use]
+    pub fn com_porteira(&self, porteira: Arc<AtomicBool>) -> Self {
+        Self(Arc::clone(&self.0), Some(porteira))
+    }
+
     #[must_use]
     pub fn novo() -> Self {
         Self::default()
@@ -70,6 +78,9 @@ impl ControleScan {
     #[must_use]
     pub fn estado(&self) -> EstadoControle {
         match self.0.load(Ordering::SeqCst) {
+            EXECUTANDO if self.1.as_ref().is_some_and(|p| p.load(Ordering::SeqCst)) => {
+                EstadoControle::Pausado
+            }
             EXECUTANDO => EstadoControle::Executando,
             PAUSADO => EstadoControle::Pausado,
             _ => EstadoControle::Cancelado,

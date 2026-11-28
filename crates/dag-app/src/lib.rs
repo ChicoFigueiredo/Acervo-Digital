@@ -11,6 +11,7 @@
 
 pub mod app;
 pub mod bases;
+pub mod chaves;
 pub mod confirmacao;
 pub mod cores;
 pub mod formato;

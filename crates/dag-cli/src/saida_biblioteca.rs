@@ -543,8 +543,13 @@ fn enfileirada(r: &ResumoEnfileiramento) -> String {
 }
 
 fn contagem(c: &ContagemFila) -> String {
+    let espera = if c.aguardando_ia > 0 {
+        format!(", aguardando a IA {}", ni(c.aguardando_ia))
+    } else {
+        String::new()
+    };
     format!(
-        "pendentes {}, em andamento {}, concluídos {}, falhos {}, exceções {}",
+        "pendentes {}, em andamento {}, concluídos {}, falhos {}, exceções {}{espera}",
         ni(c.pendentes),
         ni(c.em_andamento),
         ni(c.concluidos),
@@ -1416,6 +1421,7 @@ mod testes {
             concluidos: 30,
             falhos: 2,
             excecoes: 0,
+            aguardando_ia: 0,
         };
         let t = texto(&DadosBiblioteca::Fila {
             contagem: c,

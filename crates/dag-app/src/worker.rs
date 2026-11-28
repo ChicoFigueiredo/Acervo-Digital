@@ -144,6 +144,8 @@ pub enum Evento {
     Monitor(SaudeMonitorInfo),
     /// Ponto de Confiança por Raiz.
     Confianca(Vec<StatusConfianca>),
+    /// Estado das Chaves (Varredura, Leitura de Livros, IA).
+    Chaves(Vec<dag_core::StatusChave>),
     /// Identificação do agente ao conectar (versão, commit, binário): a GUI compara com a sua.
     Versao(Box<dag_agent::InfoServidor>),
     /// O agente vai se reexecutar no lugar (binário atualizado ou pedido do usuário).
@@ -159,7 +161,7 @@ enum Mensagem {
 #[derive(Debug, Clone)]
 enum Alca {
     /// O `ControleScan` do agente de sessão (modo em processo).
-    Local(ControleScan),
+    Local(ControleScan, Arc<dag_agent::chaves::Chaves>),
     /// O agente em segundo plano: pausar, retomar e cancelar vão por conexão própria, pelo id do
     /// trabalho.
     Remota { socket: PathBuf },
@@ -187,7 +189,7 @@ impl Alca {
 
     fn pausar(&self, job: Option<u64>) {
         match self {
-            Self::Local(c) => c.pausar(),
+            Self::Local(c, _) => c.pausar(),
             Self::Remota { socket } => Self::agir_remoto(
                 socket,
                 job.map_or(Comando::Pausar { execucao: None }, |job| {
@@ -199,7 +201,7 @@ impl Alca {
 
     fn continuar(&self, job: Option<u64>) {
         match self {
-            Self::Local(c) => c.continuar(),
+            Self::Local(c, _) => c.continuar(),
             Self::Remota { socket } => Self::agir_remoto(
                 socket,
                 job.map_or(
@@ -216,7 +218,7 @@ impl Alca {
 
     fn cancelar(&self, job: Option<u64>) {
         match self {
-            Self::Local(c) => c.cancelar(),
+            Self::Local(c, _) => c.cancelar(),
             Self::Remota { socket } => Self::agir_remoto(
                 socket,
                 job.map_or(Comando::Cancelar { execucao: None }, |job| {
@@ -227,7 +229,7 @@ impl Alca {
     }
 
     fn eh_local(&self) -> bool {
-        matches!(self, Self::Local(_))
+        matches!(self, Self::Local(..))
     }
 }
 
@@ -243,6 +245,8 @@ pub struct Worker {
     jobs: Vec<JobInfo>,
     monitor: Option<SaudeMonitorInfo>,
     confianca: Vec<StatusConfianca>,
+    /// Estado das Chaves (Varredura, Leitura de Livros, IA); vazio até o agente informar.
+    chaves: Vec<dag_core::StatusChave>,
 }
 
 impl std::fmt::Debug for Worker {
@@ -273,6 +277,30 @@ impl Worker {
             jobs: Vec::new(),
             monitor: None,
             confianca: Vec::new(),
+            chaves: Vec::new(),
+        }
+    }
+
+    /// Estado das Chaves, na ordem Varredura, Leitura de Livros, IA (vazio até o agente
+    /// informar).
+    #[must_use]
+    pub fn chaves(&self) -> &[dag_core::StatusChave] {
+        &self.chaves
+    }
+
+    /// Liga ou pausa uma Chave. No agente em segundo plano o pedido vai por conexão própria
+    /// (responde na hora, sem esperar o trabalho em curso) e a confirmação chega pelo fluxo de
+    /// eventos; em processo, vale na hora.
+    pub fn definir_chave(&mut self, chave: dag_core::Chave, ligada: bool) {
+        match self.alca() {
+            Some(Alca::Remota { socket }) => {
+                Alca::agir_remoto(&socket, Comando::ChaveDefinir { chave, ligada });
+            }
+            Some(Alca::Local(_, chaves)) if chaves.definir(chave, ligada).is_ok() => {
+                self.chaves = chaves.todas();
+            }
+            Some(Alca::Local(..)) => {}
+            None => {}
         }
     }
 
@@ -323,7 +351,7 @@ impl Worker {
     #[must_use]
     pub fn estado_controle(&self) -> Option<EstadoControle> {
         match self.alca()? {
-            Alca::Local(c) => Some(c.estado()),
+            Alca::Local(c, _) => Some(c.estado()),
             Alca::Remota { .. } => Some(match self.job_em_foco().map(|j| j.estado) {
                 Some(EstadoJob::Pausado) => EstadoControle::Pausado,
                 Some(EstadoJob::Cancelando) => EstadoControle::Cancelado,
@@ -404,6 +432,7 @@ impl Worker {
             Evento::Jobs(j) => self.jobs.clone_from(j),
             Evento::Monitor(m) => self.monitor = Some(m.clone()),
             Evento::Confianca(c) => self.confianca.clone_from(c),
+            Evento::Chaves(c) => self.chaves.clone_from(c),
             _ => {}
         }
     }
@@ -603,8 +632,12 @@ impl Tradutor {
         let fim = self.visao.aplicar(e);
         match e {
             EventoAgente::Instantaneo {
-                monitor, confianca, ..
+                monitor,
+                confianca,
+                chaves,
+                ..
             } => {
+                out.push(Evento::Chaves(chaves.clone()));
                 out.push(Evento::Jobs(self.visao.jobs.clone()));
                 if let Some(a) = self.visao.jobs.iter().find(|j| j.tipo == TipoJob::Abertura) {
                     out.push(Evento::Abertura {
@@ -695,6 +728,9 @@ impl Tradutor {
             EventoAgente::Monitor { saude } => out.push(Evento::Monitor(saude.clone())),
             EventoAgente::PontoConfianca { confianca } => {
                 out.push(Evento::Confianca(confianca.clone()));
+            }
+            EventoAgente::ChaveAlterada { .. } => {
+                out.push(Evento::Chaves(self.visao.chaves.clone()));
             }
             EventoAgente::Batida => {}
             EventoAgente::AgenteReiniciando { de, para } => {
@@ -844,13 +880,16 @@ fn laco(
     let enc = Arc::new(Encaminhador::novo(tx.clone(), acordador.clone()));
     let (mut destino, modo) = abrir_em_processo(cfg, &enc);
     let alca = match &destino {
-        Destino::Sessao(a) => Some(Alca::Local(a.controle())),
+        Destino::Sessao(a) => Some(Alca::Local(a.controle(), a.chaves())),
         Destino::Nenhum => None,
     };
     if let Ok(mut g) = controle.lock() {
         g.clone_from(&alca);
     }
     enviar(Evento::Modo(modo.clone()));
+    if let Destino::Sessao(a) = &destino {
+        enviar(Evento::Chaves(a.chaves().todas()));
+    }
     if modo == ModoWorker::Escritor
         && let Destino::Sessao(a) = &mut destino
     {
@@ -875,7 +914,7 @@ fn laco(
                 enviar(Evento::Iniciado { id });
                 // Um scan cancelado antes deixa o controle em "cancelado"; cada novo trabalho
                 // começa do zero.
-                if let Some(Alca::Local(c)) = &alca {
+                if let Some(Alca::Local(c, _)) = &alca {
                     c.reiniciar();
                 }
                 let resposta = match &mut destino {

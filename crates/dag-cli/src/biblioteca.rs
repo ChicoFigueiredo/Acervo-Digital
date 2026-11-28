@@ -45,6 +45,8 @@ pub enum EstadoArg {
     Concluido,
     Falhou,
     Excecao,
+    /// Lidos que esperam a Chave IA
+    AguardandoIa,
 }
 
 /// Decisão sobre sugestões, por argumentos (um campo) ou em lote por arquivo JSON.
@@ -369,6 +371,7 @@ pub fn preparar(b: Biblioteca, agora: i64) -> Result<(Comando, Fluxo), Box<Respo
                 EstadoArg::Concluido => EstadoFilaInfo::Concluido,
                 EstadoArg::Falhou => EstadoFilaInfo::Falhou,
                 EstadoArg::Excecao => EstadoFilaInfo::Excecao,
+                EstadoArg::AguardandoIa => EstadoFilaInfo::AguardandoIa,
             }),
             limite,
             cursor,

@@ -90,7 +90,7 @@ pub fn gerar(c: &ConfigUnidade) -> Result<String, ErroServico> {
         "Restart=on-failure\n\
          RestartSec=5\n\
          # Parada limpa (SIGTERM): dá tempo de gravar a fila de retomada do hash.\n\
-         TimeoutStopSec=120\n\
+         TimeoutStopSec=600\n\
          # Prioridade conservadora (A-21): não disputa CPU/disco com o uso normal.\n\
          Nice=10\n\
          IOSchedulingClass=idle\n\

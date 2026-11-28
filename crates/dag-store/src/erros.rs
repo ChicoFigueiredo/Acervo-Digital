@@ -105,6 +105,59 @@ pub fn adicionar_exclusao(conn: &Connection, padrao: &str, motivo: &str) -> Resu
     Ok(conn.last_insert_rowid())
 }
 
+/// Motivo gravado nas exclusões padrão de Pastas Voláteis (e nas entradas ignoradas por elas).
+pub const MOTIVO_PASTA_VOLATIL: &str = "pasta volátil (exclusão padrão)";
+
+/// Padrões de Pastas Voláteis semeados uma vez em `scan_exclusions` (glob, `~` = pasta do
+/// usuário). Conservadores: só caches, lixeira, logs e temporários; nada que guarde documentos.
+pub const EXCLUSOES_PADRAO: &[&str] = &[
+    "~/.cache",
+    "~/.local/share/Trash",
+    "~/.mozilla/**/cache2",
+    "~/.config/**/Cache",
+    "~/.config/**/Code Cache",
+    "~/.config/**/GPUCache",
+    "~/.config/**/Service Worker/CacheStorage",
+    "~/.var/app/*/cache",
+    "~/.local/share/dag/*.agente.log",
+    "/tmp",
+    "/var/tmp",
+    "/var/cache",
+    "/var/log",
+    "/var/lib/systemd/coredump",
+];
+
+const CHAVE_SEMENTE_PADRAO: &str = "exclusoes_padrao.v1";
+
+/// Semeia as exclusões padrão de Pastas Voláteis, uma única vez por Catálogo (marca em
+/// `configuracoes`). Depois disso são exclusões comuns: o usuário as lista e remove (`dag
+/// excluir`) e a remoção não é desfeita. Devolve quantas foram criadas.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn semear_exclusoes_padrao(conn: &Connection) -> Resultado<usize> {
+    if crate::configuracao::ler(conn, CHAVE_SEMENTE_PADRAO)?.is_some() {
+        return Ok(0);
+    }
+    let mut criadas = 0;
+    for p in EXCLUSOES_PADRAO {
+        let existe: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM scan_exclusions WHERE scope = 'global' AND matcher = ?1)",
+            [p],
+            |l| l.get(0),
+        )?;
+        if !existe {
+            conn.execute(
+                "INSERT INTO scan_exclusions (scope, matcher, reason, enabled) VALUES ('global', ?1, ?2, 1)",
+                params![p, MOTIVO_PASTA_VOLATIL],
+            )?;
+            criadas += 1;
+        }
+    }
+    crate::configuracao::gravar(conn, CHAVE_SEMENTE_PADRAO, "1")?;
+    Ok(criadas)
+}
+
 /// Exclusões ativas.
 ///
 /// # Errors

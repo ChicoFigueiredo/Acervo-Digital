@@ -264,6 +264,9 @@ pub enum EventoAgente {
         monitor: Option<SaudeMonitorInfo>,
         #[serde(default)]
         confianca: Vec<StatusConfianca>,
+        /// Estado das Chaves (ausente em agentes antigos).
+        #[serde(default)]
+        chaves: Vec<crate::StatusChave>,
     },
     /// Um trabalho entrou na fila do agente.
     JobEnfileirado { job: JobInfo },
@@ -283,6 +286,8 @@ pub enum EventoAgente {
     Monitor { saude: SaudeMonitorInfo },
     /// Mudou o Ponto de Confiança de alguma Raiz.
     PontoConfianca { confianca: Vec<StatusConfianca> },
+    /// O estado de uma Chave mudou (usuário, Autopausa ou erro).
+    ChaveAlterada { chave: crate::StatusChave },
     /// Sinal de vida, para o cliente detectar um agente travado.
     Batida,
     /// O agente vai se reexecutar no lugar (binário atualizado ou pedido do usuário): a conexão
@@ -297,6 +302,7 @@ pub struct VisaoJobs {
     pub jobs: Vec<JobInfo>,
     pub monitor: Option<SaudeMonitorInfo>,
     pub confianca: Vec<StatusConfianca>,
+    pub chaves: Vec<crate::StatusChave>,
 }
 
 impl VisaoJobs {
@@ -307,10 +313,18 @@ impl VisaoJobs {
                 jobs,
                 monitor,
                 confianca,
+                chaves,
             } => {
                 self.jobs.clone_from(jobs);
                 self.monitor.clone_from(monitor);
                 self.confianca.clone_from(confianca);
+                self.chaves.clone_from(chaves);
+            }
+            EventoAgente::ChaveAlterada { chave } => {
+                match self.chaves.iter_mut().find(|c| c.chave == chave.chave) {
+                    Some(c) => *c = chave.clone(),
+                    None => self.chaves.push(chave.clone()),
+                }
             }
             EventoAgente::JobEnfileirado { job }
             | EventoAgente::JobIniciado { job }
@@ -404,6 +418,7 @@ mod tests {
             jobs: vec![job(1, EstadoJob::Executando)],
             monitor: None,
             confianca: Vec::new(),
+            chaves: Vec::new(),
         });
         v.aplicar(&EventoAgente::JobEnfileirado {
             job: job(2, EstadoJob::Enfileirado),

@@ -230,6 +230,15 @@ pub enum Comando {
         #[serde(default)]
         max_discos: Option<u32>,
     },
+    /// Estado das três Chaves (Varredura, Leitura de Livros, IA). Resposta imediata, nunca
+    /// espera na fila de trabalhos (ADR 0009).
+    ChavesObter,
+    /// Liga (`ligada`) ou pausa pelo usuário a Chave. Resposta imediata; o estado persiste no
+    /// Catálogo e vale a partir do próximo ponto seguro do trabalho em curso.
+    ChaveDefinir {
+        chave: crate::Chave,
+        ligada: bool,
+    },
     /// Gerencia o serviço em segundo plano.
     Servico {
         acao: AcaoServico,
@@ -770,6 +779,10 @@ pub enum Resposta {
         threads_por_disco: u32,
         max_discos: u32,
     },
+    /// Estado de todas as Chaves (resposta de `ChavesObter` e `ChaveDefinir`).
+    Chaves {
+        chaves: Vec<crate::StatusChave>,
+    },
     /// Resultado de mover ou restaurar (ou da simulação).
     Lixeira {
         resultado: crate::ResultadoLixeira,
@@ -883,6 +896,11 @@ mod tests {
                 saida: Some("/tmp/r.csv".into()),
             },
             Comando::Pausar { execucao: None },
+            Comando::ChavesObter,
+            Comando::ChaveDefinir {
+                chave: crate::Chave::Ia,
+                ligada: false,
+            },
             Comando::ErrosDaVarredura {
                 execucao: Some(ExecucaoId(7)),
                 agrupar: Some(crate::erros::AgruparErros::Pasta),

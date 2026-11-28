@@ -76,7 +76,31 @@ pub const MIGRACOES: &[Migracao] = &[
         "Curadoria Bibliográfica: impressão digital textual (MinHash/LSH) por item, evidência de mesma Edição",
         include_str!("../migrations/0013_impressao_textual.sql"),
     ),
+    Migracao::codigo(
+        "Chave IA: estado aguardando_ia dos jobs bibliográficos (lidos que esperam a IA)",
+        migrar_aguardando_ia,
+    ),
 ];
+
+/// Migração 0014: amplia o `CHECK` de `jobs_bibliograficos.estado` com `aguardando_ia` (mesmo
+/// procedimento da 0010: só se acrescenta um valor à lista `IN`, o formato em disco não muda) e
+/// recria o índice de job ativo.
+fn migrar_aguardando_ia(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let versao: i64 = tx.query_row("PRAGMA schema_version", [], |l| l.get(0))?;
+    tx.execute_batch("PRAGMA writable_schema = ON;")?;
+    tx.execute(
+        "UPDATE sqlite_master
+         SET sql = replace(sql, '''falhou'',''excecao''', '''falhou'',''excecao'',''aguardando_ia''')
+         WHERE type = 'table' AND name = 'jobs_bibliograficos' AND sql NOT LIKE '%aguardando_ia%'",
+        [],
+    )?;
+    tx.execute_batch(&format!(
+        "PRAGMA schema_version = {}; PRAGMA writable_schema = OFF;",
+        versao + 1
+    ))?;
+    tx.execute_batch(include_str!("../migrations/0014_aguardando_ia.sql"))?;
+    Ok(())
+}
 
 /// Migração 0012: coluna aditiva `titulo_principal` e preenchimento do que já está no espelho.
 fn migrar_titulo_principal(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {

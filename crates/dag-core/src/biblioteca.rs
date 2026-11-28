@@ -27,6 +27,8 @@ pub enum EstadoFilaInfo {
     Concluido,
     Falhou,
     Excecao,
+    /// Já lido (extração e OCR prontos); a análise pela IA espera a Chave IA voltar.
+    AguardandoIa,
 }
 
 /// Por que um livro entra na fila.
@@ -463,6 +465,9 @@ pub struct ContagemFila {
     pub concluidos: i64,
     pub falhos: i64,
     pub excecoes: i64,
+    /// Lidos que esperam a Chave IA (ADR 0009).
+    #[serde(default)]
+    pub aguardando_ia: i64,
 }
 
 /// Um item da fila.
@@ -544,6 +549,9 @@ pub struct ResumoProcessamento {
     /// Livros da Homologada (`!Catalogar` ou sem tag) com proposta de tags/estante.
     #[serde(default)]
     pub propostas_homologada: u64,
+    /// Livros lidos que ficaram esperando a Chave IA (a extração está gravada; não se relê).
+    #[serde(default)]
+    pub aguardando_ia: u64,
 }
 
 /// Valor de um campo, lado a lado (B-12).

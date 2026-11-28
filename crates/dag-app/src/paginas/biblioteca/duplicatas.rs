@@ -436,7 +436,7 @@ fn decisao_da_copia(ui: &mut egui::Ui, app: &mut AppDag, g: &GrupoDuplicata, c: 
     quadro(ui, "Decisão do DAG para esta cópia", |ui| {
         if c.decisao.sugerir {
             ui.colored_label(
-                egui::Color32::from_rgb(76, 175, 80),
+                bancada_casca::TemaAtivo::cor_do_tom(ui.ctx(), bancada_casca::Tom::Sucesso).texto,
                 "OK: pode ser SUGERIDA à Lixeira do Volume (você ainda confirma tudo).",
             );
         } else {

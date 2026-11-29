@@ -47,7 +47,7 @@ use crate::protocolo::{InfoServidor, Quadro, Requisicao, ler_quadro, linha};
 use crate::registro::Registro;
 use crate::versao::{
     Acao, Assinatura, DetectorTroca, ESTABILIDADE_EXE, INTERVALO_VIGIA_EXE, IdentidadeBinario,
-    PoliticaAtualizacao, Troca, decidir, reexecutar_no_lugar, validar_executavel,
+    PoliticaAtualizacao, Troca, conferir_esquema, decidir, reexecutar_no_lugar, validar_executavel,
 };
 
 /// Prazo para escrever um quadro a um cliente que não lê; passado, ele deixa de receber.
@@ -244,6 +244,8 @@ struct Compartilhado {
     iniciado_em: i64,
     /// Versão do binário novo já visto no disco e ainda não aplicado.
     atualizacao_pendente: Mutex<Option<String>>,
+    /// Aviso do binário novo recusado por não ler o esquema do Catálogo.
+    atualizacao_recusada: Mutex<Option<String>>,
     /// Reinício solicitado, à espera de quem hospeda o servidor.
     reinicio: Mutex<Option<ReinicioPedido>>,
 }
@@ -356,6 +358,7 @@ impl Servidor {
             politica: cfg.politica_atualizacao,
             iniciado_em: crate::agente::agora(),
             atualizacao_pendente: Mutex::new(None),
+            atualizacao_recusada: Mutex::new(None),
             reinicio: Mutex::new(None),
         });
         // Com a IA em Autopausa, confere a VRAM a cada `verificar_retomada_min`, mesmo ocioso.
@@ -927,6 +930,7 @@ impl Compartilhado {
             monitor: self.monitor,
             binario: Some(self.identidade.clone()),
             atualizacao_pendente: travar(&self.atualizacao_pendente).clone(),
+            atualizacao_recusada: travar(&self.atualizacao_recusada).clone(),
             politica_atualizacao: Some(self.politica.to_string()),
             iniciado_em: self.iniciado_em,
         }
@@ -973,6 +977,11 @@ impl Compartilhado {
             ))
             .para_resposta();
         };
+        if let Err(aviso) = conferir_esquema(&caminho, &self.catalogo) {
+            eprintln!("agente: {aviso}");
+            *travar(&self.atualizacao_recusada) = Some(aviso.clone());
+            return ErroAgente::Invalido(format!("reinício cancelado: {aviso}")).para_resposta();
+        }
         self.solicitar_reinicio(versao);
         Resposta::Ok {
             mensagem: Some("agente reiniciando; a conexão volta em instantes".into()),
@@ -1256,6 +1265,17 @@ fn vigiar_binario(comp: &Arc<Compartilhado>, intervalo: Duration, estabilidade: 
             && pendente.as_ref().is_none_or(|(p, _)| *p != a)
         {
             if let Some(v) = validar_executavel(&caminho) {
+                if let Err(aviso) = conferir_esquema(&caminho, &comp.catalogo) {
+                    // Não reexecuta: o processo atual segue com o inode antigo mapeado. Se o
+                    // arquivo mudar de novo, a conferência se repete.
+                    eprintln!("agente: {aviso}");
+                    *travar(&comp.atualizacao_recusada) = Some(aviso);
+                    *travar(&comp.atualizacao_pendente) = None;
+                    pendente = None;
+                    detector.aceitar(a);
+                    continue;
+                }
+                *travar(&comp.atualizacao_recusada) = None;
                 *travar(&comp.atualizacao_pendente) = Some(v.clone());
                 pendente = Some((a, v));
             } else {

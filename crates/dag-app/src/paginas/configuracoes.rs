@@ -405,7 +405,7 @@ impl Estado {
 pub static PAGINA: DefPagina = DefPagina {
     id: "configuracoes",
     rotulo: "Configurações",
-    keytip: "C",
+    keytip: "G",
     icone: "configuracoes",
     grupos: &[
         DefGrupo {

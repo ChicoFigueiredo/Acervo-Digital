@@ -292,6 +292,8 @@ pub struct AppDag {
     foco: Option<u64>,
     /// A conexão com o agente caiu e a GUI está reconectando.
     reconectando: bool,
+    /// Página aberta no centro (a aba contextual do Ribbon segue ela).
+    pagina_atual: Option<String>,
     /// Aviso de versão do agente ("agente desatualizado ..."), com o botão Reiniciar agente.
     aviso_versao: Option<String>,
     /// Nota neutra (dica da barra de status) com as versões da Bancada e do agente.
@@ -379,6 +381,7 @@ impl AppDag {
             scan: None,
             foco: None,
             reconectando: false,
+            pagina_atual: None,
             aviso_versao: None,
             versao_agente_dica: None,
             reiniciando_para: None,
@@ -1250,6 +1253,11 @@ impl AppDag {
         let abrir = |rota: &str| bancada_casca::abrir(ctx, rota);
         match id {
             "inicio.nova_varredura" | "varredura.selecionar_raizes" => abrir("varredura"),
+            id if ABRIR_PAGINA.iter().any(|(a, ..)| *a == id) => {
+                if let Some((_, _, _, pagina)) = ABRIR_PAGINA.iter().find(|(a, ..)| *a == id) {
+                    abrir(pagina);
+                }
+            }
             "inicio.atualizar" | "duplicados.grupos" => self.invalidar(),
             "discos.detectar" => self.atualizar_volumes(),
             "discos.propriedades" => self.discos.detalhes = !self.discos.detalhes,
@@ -1532,37 +1540,19 @@ impl AppDag {
                     None => acao,
                 }
             })
+            .chain(ABRIR_PAGINA.iter().map(|(id, rotulo, dica, pagina)| {
+                let icone = paginas::por_id(pagina).map_or("sobre", |p| p.icone);
+                Acao::nova(*id, *rotulo).dica(*dica).icone(icone)
+            }))
             .collect()
     }
 
-    /// Abas do Ribbon, uma por página.
+    /// As quatro abas fixas, por tarefa (Início, Catálogo, Biblioteca, Exibir), e uma aba
+    /// contextual por página que não é de nenhuma delas. `atual` é a página aberta: só a
+    /// contextual dela fica visível.
     #[must_use]
-    pub fn lista_de_abas() -> Vec<Aba> {
-        let mut abas: Vec<Aba> = paginas::todas()
-            .into_iter()
-            .map(|p| {
-                p.grupos
-                    .iter()
-                    .fold(Aba::nova(p.id, p.rotulo, p.keytip), |aba, g| {
-                        aba.grupo(g.grupo_do_ribbon())
-                    })
-            })
-            .map(|aba| {
-                if aba.id == "configuracoes" {
-                    // Ações da casca: Âncora (Janela/Monitor) e Expiração das Notificações.
-                    aba.grupo(
-                        Grupo::novo("configuracoes.notificacoes", "Notificações", &[])
-                            .media(ids::NOTIFICACOES_JANELA)
-                            .media(ids::NOTIFICACOES_MONITOR)
-                            .media(ids::NOTIFICACOES_EXPIRACAO)
-                            .icone("notificacao")
-                            .prioridade(2),
-                    )
-                } else {
-                    aba
-                }
-            })
-            .collect();
+    pub fn lista_de_abas(atual: Option<&str>) -> Vec<Aba> {
+        let mut abas = vec![aba_inicio(), aba_catalogo()];
         // A seção Biblioteca tem uma única aba com os grupos de todas as páginas dela.
         abas.push(paginas::biblioteca::grupos_do_ribbon().into_iter().fold(
             Aba::nova(
@@ -1572,8 +1562,183 @@ impl AppDag {
             ),
             |aba, g| aba.grupo(g.grupo_do_ribbon()),
         ));
+        abas.push(aba_exibir());
+        abas.extend(
+            paginas::todas()
+                .into_iter()
+                .filter(|p| p.id != "inicio")
+                .map(|p| {
+                    p.grupos
+                        .iter()
+                        .fold(Aba::nova(p.id, p.rotulo, p.keytip), |aba, g| {
+                            aba.grupo(g.grupo_do_ribbon())
+                        })
+                        .contextual(atual == Some(p.id))
+                }),
+        );
         abas
     }
+
+    /// Guarda a página aberta e ativa a aba dela: a contextual da página ou, nas páginas sem
+    /// contextual, a aba fixa (Início, Biblioteca).
+    fn seguir_pagina(&mut self, ctx: &egui::Context, pagina: &str) {
+        self.pagina_atual = Some(pagina.to_string());
+        let aba = if paginas::todas()
+            .iter()
+            .any(|p| p.id == pagina && p.id != "inicio")
+        {
+            pagina
+        } else if paginas::biblioteca::todas().iter().any(|p| p.id == pagina) {
+            paginas::biblioteca::ABA_RIBBON
+        } else {
+            "inicio"
+        };
+        bancada_casca::pedir(ctx, bancada_casca::Pedido::AbrirAba(aba.to_string()));
+    }
+}
+
+/// Ações que abrem uma página do Catálogo: o lançador do grupo da aba Catálogo.
+/// `(ação, rótulo, dica, página)`.
+pub const ABRIR_PAGINA: [(&str, &str, &str, &str); 4] = [
+    (
+        "catalogo.abrir_varredura",
+        "Abrir Varredura",
+        "Abre a página Varredura, com raízes, exclusões e o andamento",
+        "varredura",
+    ),
+    (
+        "catalogo.abrir_discos",
+        "Abrir Discos",
+        "Abre a página Discos, com todos os volumes e as opções de inclusão",
+        "discos",
+    ),
+    (
+        "catalogo.abrir_fila",
+        "Abrir Fila de Serviço",
+        "Abre a página Fila de Serviço, com os itens pendentes",
+        "fila",
+    ),
+    (
+        "catalogo.abrir_monitoramento",
+        "Abrir Monitoramento",
+        "Abre a página Monitoramento, com taxa de eventos, logs e falhas",
+        "monitoramento",
+    ),
+];
+
+/// Ação de uma página pelo id, com o tamanho declarado pela página.
+fn acao_da_pagina(id: &str) -> Option<&'static paginas::DefAcao> {
+    paginas::todas()
+        .into_iter()
+        .flat_map(DefPagina::acoes)
+        .find(|a| a.id == id)
+}
+
+/// Grupo da aba Catálogo: reúne Ações de uma página (com o tamanho que ela declara) e põe o
+/// lançador que abre a página.
+fn grupo_do_catalogo(
+    id: &str,
+    rotulo: &str,
+    icone: &str,
+    prioridade: i32,
+    acoes: &[&str],
+    lancador: &str,
+) -> Grupo {
+    acoes
+        .iter()
+        .fold(Grupo::novo(id, rotulo, &[]), |g, a| {
+            match acao_da_pagina(a).map_or(bancada_casca::TamanhoAcao::Medio, |d| d.tamanho) {
+                bancada_casca::TamanhoAcao::Grande => g.grande(*a),
+                bancada_casca::TamanhoAcao::Medio => g.media(*a),
+                bancada_casca::TamanhoAcao::Pequeno => g.pequena(*a),
+            }
+        })
+        .icone(icone)
+        .prioridade(prioridade)
+        .lancador(lancador)
+}
+
+/// Início: abrir a coleção, os controles e o resumo (os grupos da página Início).
+fn aba_inicio() -> Aba {
+    paginas::inicio::PAGINA.grupos.iter().fold(
+        Aba::nova(
+            paginas::inicio::PAGINA.id,
+            paginas::inicio::PAGINA.rotulo,
+            paginas::inicio::PAGINA.keytip,
+        ),
+        |aba, g| aba.grupo(g.grupo_do_ribbon()),
+    )
+}
+
+/// Catálogo: a operação do dia a dia da coleção. Cada grupo tem um lançador que abre a página.
+fn aba_catalogo() -> Aba {
+    Aba::nova("catalogo", "Catálogo", "C")
+        .grupo(grupo_do_catalogo(
+            "catalogo.varredura",
+            "Varredura",
+            "varredura",
+            10,
+            &[
+                "varredura.full_scan",
+                "varredura.pausar",
+                "varredura.retomar",
+                "varredura.cancelar",
+            ],
+            "catalogo.abrir_varredura",
+        ))
+        .grupo(grupo_do_catalogo(
+            "catalogo.discos",
+            "Discos",
+            "discos",
+            8,
+            &["discos.detectar"],
+            "catalogo.abrir_discos",
+        ))
+        .grupo(grupo_do_catalogo(
+            "catalogo.fila",
+            "Fila",
+            "fila",
+            6,
+            &["fila.ler_conteineres"],
+            "catalogo.abrir_fila",
+        ))
+        .grupo(grupo_do_catalogo(
+            "catalogo.monitoramento",
+            "Monitoramento",
+            "monitoramento",
+            7,
+            &["monitoramento.iniciar", "monitoramento.parar"],
+            "catalogo.abrir_monitoramento",
+        ))
+}
+
+/// Exibir: as Ações de exibição da casca (modo do Ribbon, estilo do menu, Notificações).
+fn aba_exibir() -> Aba {
+    Aba::nova("exibir", "Exibir", "X")
+        .grupo(
+            Grupo::novo("exibir.ribbon", "Ribbon", &[])
+                .media(ids::RIBBON_CLASSICO)
+                .media(ids::RIBBON_SIMPLES)
+                .media(ids::RIBBON_RECOLHER)
+                .icone("ribbon-classico")
+                .prioridade(3),
+        )
+        .grupo(
+            Grupo::novo("exibir.menu", "Menu", &[])
+                .media(ids::MENU_PLANO)
+                .media(ids::MENU_ACORDEAO)
+                .media(ids::MENU_SUBMENUS)
+                .icone("expandir")
+                .prioridade(2),
+        )
+        .grupo(
+            Grupo::novo("exibir.notificacoes", "Notificações", &[])
+                .media(ids::NOTIFICACOES_JANELA)
+                .media(ids::NOTIFICACOES_MONITOR)
+                .media(ids::NOTIFICACOES_EXPIRACAO)
+                .icone("notificacao")
+                .prioridade(1),
+        )
 }
 
 impl AppCasca for AppDag {
@@ -1582,7 +1747,7 @@ impl AppCasca for AppDag {
     }
 
     fn abas(&self) -> Vec<Aba> {
-        Self::lista_de_abas()
+        Self::lista_de_abas(self.pagina_atual.as_deref())
     }
 
     fn navegacao(&self) -> Vec<GrupoNavegacao> {
@@ -1665,6 +1830,10 @@ impl AppCasca for AppDag {
         self.despachar_notificacoes(ctx);
     }
 
+    fn ao_abrir_rota(&mut self, ctx: &egui::Context, rota: &Rota, _local: Local) {
+        self.seguir_pagina(ctx, rota.como_texto());
+    }
+
     fn ao_responder_notificacao(
         &mut self,
         ctx: &egui::Context,
@@ -1707,8 +1876,9 @@ mod testes {
     use bancada_casca::{Disponibilidade, ListaDeAcoes};
     use std::collections::HashSet;
 
-    const ABAS: [&str; 11] = [
-        "Início",
+    /// Abas fixas, na ordem; depois vêm as contextuais (uma por página que não é Início).
+    const ABAS_FIXAS: [&str; 4] = ["Início", "Catálogo", "Biblioteca", "Exibir"];
+    const ABAS_CONTEXTUAIS: [&str; 9] = [
         "Discos",
         "Varredura",
         "Explorador",
@@ -1718,7 +1888,19 @@ mod testes {
         "Fila de Serviço",
         "Monitoramento",
         "Configurações",
-        "Biblioteca",
+    ];
+
+    /// Ações da casca que as abas do DAG usam (aba Exibir).
+    const ACOES_DA_CASCA: [&str; 9] = [
+        ids::RIBBON_CLASSICO,
+        ids::RIBBON_SIMPLES,
+        ids::RIBBON_RECOLHER,
+        ids::MENU_PLANO,
+        ids::MENU_ACORDEAO,
+        ids::MENU_SUBMENUS,
+        ids::NOTIFICACOES_JANELA,
+        ids::NOTIFICACOES_MONITOR,
+        ids::NOTIFICACOES_EXPIRACAO,
     ];
 
     fn app() -> (tempfile::TempDir, AppDag) {
@@ -1752,11 +1934,7 @@ mod testes {
     /// Ações da casca que o Ribbon do DAG usa (as da Notificações), para validar as abas.
     fn acoes_com_as_da_casca(app: &AppDag) -> Vec<Acao> {
         let mut todas = app.lista_de_acoes();
-        for id in [
-            ids::NOTIFICACOES_JANELA,
-            ids::NOTIFICACOES_MONITOR,
-            ids::NOTIFICACOES_EXPIRACAO,
-        ] {
+        for id in ACOES_DA_CASCA {
             todas.push(Acao::nova(id, id).icone("notificacao"));
         }
         todas
@@ -1768,7 +1946,7 @@ mod testes {
         let familia = crate::icones::familia().com_base();
         let sem = bancada_casca::teste::acoes_sem_icone(
             &acoes_com_as_da_casca(&app),
-            &AppDag::lista_de_abas(),
+            &AppDag::lista_de_abas(None),
             &familia,
         );
         assert!(sem.is_empty(), "Ações do Ribbon sem ícone: {sem:?}");
@@ -1779,7 +1957,7 @@ mod testes {
         let (_tmp, app) = app();
         let familia = crate::icones::familia().com_base();
         let _ = &app;
-        for aba in AppDag::lista_de_abas() {
+        for aba in AppDag::lista_de_abas(None) {
             for g in &aba.grupos {
                 assert!(!g.acoes.is_empty(), "grupo {} vazio", g.id);
                 assert_eq!(
@@ -1815,7 +1993,7 @@ mod testes {
     #[test]
     fn chaves_do_inicio_sao_grandes_e_o_scan_e_dividido() {
         let (_tmp, app) = app();
-        let abas = AppDag::lista_de_abas();
+        let abas = AppDag::lista_de_abas(None);
         let controles = abas
             .iter()
             .flat_map(|a| &a.grupos)
@@ -1854,7 +2032,7 @@ mod testes {
             .unwrap();
         for id in ["varredura.full_scan_sem_hash", "varredura.fast_scan"] {
             // Fora de todo grupo do Ribbon...
-            for aba in AppDag::lista_de_abas() {
+            for aba in AppDag::lista_de_abas(None) {
                 for g in &aba.grupos {
                     assert!(!g.acoes.iter().any(|a| a == id), "{id} no grupo {}", g.id);
                 }
@@ -1877,18 +2055,103 @@ mod testes {
     }
 
     #[test]
-    fn as_nove_abas_estao_presentes_na_ordem() {
-        let rotulos: Vec<String> = AppDag::lista_de_abas()
-            .into_iter()
-            .map(|a| a.rotulo)
+    fn abas_fixas_por_tarefa_e_uma_contextual_por_pagina() {
+        let abas = AppDag::lista_de_abas(None);
+        let fixas: Vec<&str> = abas
+            .iter()
+            .filter(|a| !a.contextual)
+            .map(|a| a.rotulo.as_str())
             .collect();
-        assert_eq!(rotulos, ABAS);
+        assert_eq!(fixas, ABAS_FIXAS);
+        let contextuais: Vec<&str> = abas
+            .iter()
+            .filter(|a| a.contextual)
+            .map(|a| a.rotulo.as_str())
+            .collect();
+        assert_eq!(contextuais, ABAS_CONTEXTUAIS);
+        // Sem página aberta nenhuma contextual aparece; Início e Biblioteca nunca têm uma.
+        assert!(abas.iter().filter(|a| a.contextual).all(|a| !a.visivel));
+        assert!(
+            abas.iter()
+                .all(|a| !(a.contextual && (a.id == "inicio" || a.id == "biblioteca")))
+        );
+    }
+
+    #[test]
+    fn cada_pagina_menos_inicio_e_biblioteca_tem_aba_contextual_com_o_nome_dela() {
+        for p in paginas::todas().into_iter().filter(|p| p.id != "inicio") {
+            let abas = AppDag::lista_de_abas(Some(p.id));
+            let visiveis: Vec<_> = abas.iter().filter(|a| a.contextual && a.visivel).collect();
+            assert_eq!(visiveis.len(), 1, "{}", p.id);
+            assert_eq!(visiveis[0].rotulo, p.rotulo, "{}", p.id);
+            assert_eq!(visiveis[0].id, p.id);
+            assert_eq!(visiveis[0].grupos.len(), p.grupos.len(), "{}", p.id);
+        }
+        for id in std::iter::once("inicio").chain(paginas::biblioteca::todas().iter().map(|p| p.id))
+        {
+            let abas = AppDag::lista_de_abas(Some(id));
+            assert!(abas.iter().all(|a| !(a.contextual && a.visivel)), "{id}");
+        }
+    }
+
+    #[test]
+    fn abrir_pagina_ativa_a_aba_contextual() {
+        let (_t, mut app) = app();
+        let ctx = egui::Context::default();
+        app.seguir_pagina(&ctx, "duplicados");
+        let abas = AppDag::abas(&app);
+        let ativa: Vec<_> = abas.iter().filter(|a| a.contextual && a.visivel).collect();
+        assert_eq!(ativa.len(), 1);
+        assert_eq!(ativa[0].rotulo, "Duplicados");
+    }
+
+    #[test]
+    fn toda_acao_do_dag_e_alcancavel_por_alguma_aba() {
+        let (_t, app) = app();
+        let abas = AppDag::lista_de_abas(None);
+        let nas_abas: HashSet<&str> = abas.iter().flat_map(|a| a.acoes()).collect();
+        let do_menu_dividido: HashSet<String> = app
+            .lista_de_acoes()
+            .iter()
+            .flat_map(|a| a.itens_do_menu().to_vec())
+            .collect();
+        for a in app.lista_de_acoes() {
+            assert!(
+                nas_abas.contains(a.id.as_str()) || do_menu_dividido.contains(&a.id),
+                "a Ação {} não está em nenhuma aba",
+                a.id
+            );
+        }
+    }
+
+    #[test]
+    fn grupo_do_catalogo_tem_lancador_que_abre_a_pagina() {
+        let abas = AppDag::lista_de_abas(None);
+        let catalogo = abas.iter().find(|a| a.id == "catalogo").unwrap();
+        let grupos: Vec<(&str, Option<&str>)> = catalogo
+            .grupos
+            .iter()
+            .map(|g| (g.rotulo.as_str(), g.lancador.as_deref()))
+            .collect();
+        assert_eq!(
+            grupos,
+            [
+                ("Varredura", Some("catalogo.abrir_varredura")),
+                ("Discos", Some("catalogo.abrir_discos")),
+                ("Fila", Some("catalogo.abrir_fila")),
+                ("Monitoramento", Some("catalogo.abrir_monitoramento")),
+            ]
+        );
+        let exibir = abas.iter().find(|a| a.id == "exibir").unwrap();
+        assert!(exibir.acoes().any(|a| a == ids::RIBBON_SIMPLES));
+        assert!(exibir.acoes().any(|a| a == ids::MENU_PLANO));
+        assert!(exibir.acoes().any(|a| a == ids::NOTIFICACOES_JANELA));
     }
 
     #[test]
     fn ids_de_abas_acoes_e_keytips_sao_unicos() {
         let (_t, app) = app();
-        let abas = AppDag::lista_de_abas();
+        let abas = AppDag::lista_de_abas(None);
         let ids: HashSet<_> = abas.iter().map(|a| a.id.clone()).collect();
         assert_eq!(ids.len(), abas.len());
         let keytips: HashSet<_> = abas.iter().map(|a| a.keytip.clone()).collect();
@@ -1914,15 +2177,11 @@ mod testes {
         let (_t, app) = app();
         // A casca acrescenta as Ações dela à lista única; aqui entram só as que o Ribbon do DAG usa.
         let mut todas = app.lista_de_acoes();
-        for id in [
-            ids::NOTIFICACOES_JANELA,
-            ids::NOTIFICACOES_MONITOR,
-            ids::NOTIFICACOES_EXPIRACAO,
-        ] {
+        for id in ACOES_DA_CASCA {
             todas.push(Acao::nova(id, id));
         }
         let lista = ListaDeAcoes::nova(todas).expect("lista válida");
-        validar_abas(&AppDag::lista_de_abas(), &lista).expect("abas válidas");
+        validar_abas(&AppDag::lista_de_abas(None), &lista).expect("abas válidas");
         assert!(paginas::todas().iter().all(|p| p.acoes().next().is_some()));
     }
 
@@ -2057,7 +2316,7 @@ mod testes {
     #[test]
     fn ajuda_da_lixeira_e_lancador_do_grupo_itens() {
         let (_tmp, app) = app();
-        let abas = AppDag::lista_de_abas();
+        let abas = AppDag::lista_de_abas(None);
         let grupos: Vec<_> = abas.iter().flat_map(|a| &a.grupos).collect();
         assert!(grupos.iter().all(|g| g.id != "lixeira.ajuda"));
         let itens = grupos.iter().find(|g| g.id == "lixeira.itens").unwrap();

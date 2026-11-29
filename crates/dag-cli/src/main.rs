@@ -1438,6 +1438,7 @@ fn agente_json(info: Option<&dag_agent::InfoServidor>) -> serde_json::Value {
             "versao": i.versao,
             "binario": i.binario,
             "atualizacao_pendente": i.atualizacao_pendente,
+            "atualizacao_recusada": i.atualizacao_recusada,
             "politica_atualizacao": i.politica_atualizacao,
             "iniciado_em": i.iniciado_em,
             "aviso_versao": aviso_de_versao(i),
@@ -1521,6 +1522,14 @@ fn atalho_desktop(d: &Desktop) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Consulta barata e só de leitura do agente antes de reexecutar-se neste binário.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == dag_agent::versao::ARG_ESQUEMA_MAX)
+    {
+        println!("{}", dag_agent::versao::esquema_max_proprio());
+        return ExitCode::SUCCESS;
+    }
     let cli = Cli::parse();
     if matches!(cli.comando, Sub::Mcp) {
         return servir_mcp(cli.catalogo.as_deref(), cli.socket, cli.sem_agente);

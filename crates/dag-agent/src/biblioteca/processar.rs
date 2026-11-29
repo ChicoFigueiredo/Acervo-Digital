@@ -20,6 +20,7 @@ use dag_biblio::{
     ValorSugerido,
 };
 use dag_biblio_ia::ResultadoClassificacao;
+use dag_core::biblioteca::ContadoresSessao;
 use dag_core::{Chave, DadosBiblioteca, ProgressoBiblioteca, Resposta, ResumoProcessamento};
 use dag_store::biblioteca as store;
 use rusqlite::Connection;
@@ -27,6 +28,7 @@ use rusqlite::Connection;
 use super::extracao::{ClassificadorIa, IaIndisponivel, IaLocal, SaidaMembro};
 use super::fila::formato_para_fila;
 use super::item::{EntradaItem, ItemPreparado};
+use super::sessao::FimDoProcessamento;
 use super::vocab::CacheVocab;
 use super::{ConfigBiblioteca, blake3_arquivo, dados, hex};
 use crate::agente::Agente;
@@ -210,6 +212,7 @@ impl Agente {
         // Cada chamada da IA mede tokens/s para a Regra de Autopausa (ADR 0009).
         Some(Arc::new(IaMedida {
             interna: base,
+            contador: Arc::clone(&self.biblio.ia_contador),
             regra: Arc::clone(&self.autopausa),
         }))
     }
@@ -227,6 +230,16 @@ impl Agente {
         if r.is_err() {
             let _ = self.reclamar_orfaos();
         }
+        // A Sessão de Curadoria só fecha com a fila vazia ou com cancelamento explícito; pausa,
+        // interrupção e troca de binário a deixam aberta.
+        let fim = match &r {
+            Err(_) => FimDoProcessamento::Erro,
+            Ok(Resposta::Biblioteca {
+                dados: DadosBiblioteca::Processada { resumo },
+            }) if resumo.interrompido => FimDoProcessamento::Interrompido,
+            Ok(_) => FimDoProcessamento::Normal,
+        };
+        self.sessao_encerrar(fim);
         r
     }
 
@@ -240,6 +253,7 @@ impl Agente {
         let orfaos = store::retomar_orfaos(self.conexao(), agora)?;
         let ia_cls = self.ia_ativa(&cfg, ia);
         self.liberar_aguardando_ia(ia_cls.as_ref())?;
+        self.sessao_iniciar()?;
         let vocab = self.vocabulario(&cfg)?;
         let maximo = limite.map_or(u64::MAX, u64::from);
         let conta = store::contagem_jobs(self.conexao())?;
@@ -497,9 +511,12 @@ impl Agente {
                 }
                 if leitura_pausada {
                     self.mensagem("biblioteca: Chave Leitura de Livros pausada; aguardando");
+                    let (motivo, detalhe) = self.motivo_da_chave(Chave::LeituraDeLivros);
+                    self.sessao_pausada(motivo, detalhe.as_deref());
                     let cancelar = || self.controle.cancelado();
                     self.chaves
                         .esperar_rodando(Chave::LeituraDeLivros, &cancelar, None);
+                    self.sessao_retomada();
                     if !self.seguir_biblioteca() {
                         r.interrompido = true;
                         break;
@@ -1143,10 +1160,16 @@ impl Agente {
         t0: Instant,
     ) -> Result<(), ErroAgente> {
         let agora = self.agora_biblio();
-        let conn = self.conexao();
+        // O estado do job e os contadores da Sessão de Curadoria entram juntos.
+        let tx = self.tx_imediata()?;
+        let conn: &Connection = &tx;
+        let mut delta = ContadoresSessao::default();
+        let mut leu = true;
         match res {
             Ok(Desfecho::DuplicataExata { bytes }) => {
                 store::concluir_job(conn, job.id, Some(&cfg.versao_regras), agora)?;
+                delta.concluidos = 1;
+                delta.duplicatas_exatas = 1;
                 r.duplicatas_exatas += 1;
                 r.espaco_potencial_bytes += bytes;
                 prog.duplicatas_exatas += 1;
@@ -1172,19 +1195,26 @@ impl Agente {
                 r.membros_de_conteiner += membros;
                 prog.paginas += paginas;
                 prog.paginas_ocr += ocr;
+                delta.concluidos = 1;
+                delta.paginas = i64::try_from(paginas).unwrap_or(i64::MAX);
+                delta.paginas_ocr = i64::try_from(ocr).unwrap_or(i64::MAX);
             }
             Ok(Desfecho::Excecao) => {
+                delta.excecoes = 1;
                 r.excecoes += 1;
                 prog.excecoes += 1;
             }
             Ok(Desfecho::AguardandoIa) => {
                 store::aguardar_ia(conn, job.id, agora)?;
                 r.aguardando_ia += 1;
+                leu = false;
             }
             Err(e) => {
                 let estado =
                     store::falhar_job(conn, job.id, &e.to_string(), cfg.tentativas_max, agora)?;
+                leu = estado == store::EstadoJob::Falhou;
                 if estado == store::EstadoJob::Falhou {
+                    delta.falhas = 1;
                     r.falhas += 1;
                     prog.falhas += 1;
                     let _ = store::emitir_alerta(
@@ -1200,6 +1230,11 @@ impl Agente {
                 }
             }
         }
+        if leu && let Some(i) = info {
+            delta.bytes_lidos = i64::try_from(i.tamanho).unwrap_or(i64::MAX);
+        }
+        self.sessao_somar(conn, agora, delta)?;
+        tx.commit()?;
         r.processados += 1;
         if let Some(i) = info {
             r.bytes += i.tamanho;

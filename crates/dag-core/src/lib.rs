@@ -30,13 +30,14 @@ pub mod tipos;
 pub use biblioteca::{
     AcaoRevisao, AlertaInfo, AlvoRevisao, AprovacaoHumana, BibliotecaInfo, CampoInfo,
     CampoLadoALado, ConfigBiblioteca, ConfigHomologacao, ConfigIaBiblioteca, ConfigOcrBiblioteca,
-    ContagemFila, CopiaDuplicata, CriterioPrioridade, DadosBiblioteca, DecisaoDescarteInfo,
-    EspacoVolumeInfo, EstadoFilaInfo, FormatoHomologadoRef, FormatoSemCoberturaInfo,
-    GrupoDuplicata, GrupoEspacoInfo, HomologacaoInfo, ItemDecisao, ItemFilaInfo, ItemRevisaoInfo,
-    LivroRef, ModoHomologacao, MotivoFila, PapelCopiaInfo, PapelRegistro, ParecidoHomologado,
+    ContadoresSessao, ContagemFila, CopiaDuplicata, CriterioPrioridade, DadosBiblioteca,
+    DecisaoDescarteInfo, DesfechoSessao, EspacoVolumeInfo, EstadoFilaInfo, FormatoHomologadoRef,
+    FormatoSemCoberturaInfo, GrupoDuplicata, GrupoEspacoInfo, HomologacaoInfo, HoraSessao,
+    ItemDecisao, ItemFilaInfo, ItemRevisaoInfo, LivroRef, ModoHomologacao, MotivoFila,
+    MotivoPausaSessao, PapelCopiaInfo, PapelRegistro, ParecidoHomologado, PausaSessao,
     PerfilResumo, PoliticaTravaCalibre, ProgressoBiblioteca, RelatorioEspacoInfo,
     ResultadoCadastro, ResumoBiblioteca, ResumoCobertura, ResumoEnfileiramento,
-    ResumoProcessamento, ResumoSincronizacao,
+    ResumoProcessamento, ResumoSincronizacao, SessaoCuradoria,
 };
 pub use chaves::{Chave, ConfigAutopausa, EstadoChave, StatusChave};
 pub use classificacao::{

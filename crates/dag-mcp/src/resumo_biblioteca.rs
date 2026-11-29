@@ -274,6 +274,25 @@ pub fn resumir_biblioteca(d: &DadosBiblioteca) -> String {
             r.candidatos_duplicidade_abertos,
             bytes_dec(r.bytes_recuperaveis_exatos)
         ),
+        DadosBiblioteca::Sessao { sessao: None } => {
+            "Nenhuma Sessão de Curadoria ainda: ela abre quando o processamento começa.".into()
+        }
+        DadosBiblioteca::Sessao { sessao: Some(s) } => format!(
+            "Sessão de Curadoria #{} ({}): {} concluído(s), {} exceção(ões) e {} falha(s) desde {} UTC; fila com {} pendente(s); ritmo na última hora {}, média da sessão {}; término estimado em {}.",
+            s.id,
+            s.estado_texto(),
+            s.contadores.concluidos,
+            s.contadores.excecoes,
+            s.contadores.falhas,
+            dag_core::formato::data_hora_utc(s.aberta_em),
+            s.fila.pendentes + s.fila.em_andamento + s.fila.aguardando_ia,
+            dag_core::formato::ritmo_texto(s.ritmo_ultima_hora()),
+            dag_core::formato::ritmo_texto(s.ritmo_medio_por_hora()),
+            s.eta_seg().map_or_else(
+                || "—".to_owned(),
+                |e| dag_core::painel::duracao_curta(u64::try_from(e).unwrap_or(0))
+            ),
+        ),
         DadosBiblioteca::Espaco { relatorio: r } => {
             let est: u64 = r.volumes.iter().map(|v| v.estimativa_recuperavel).sum();
             let inc: u64 = r.volumes.iter().map(|v| v.economia_incerta).sum();

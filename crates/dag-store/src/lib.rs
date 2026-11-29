@@ -85,6 +85,10 @@ pub const MIGRACOES: &[Migracao] = &[
         "Grupos de Duplicados incrementais: chaves sujas mantidas por gatilhos",
         include_str!("../migrations/0015_grupos_sujos.sql"),
     ),
+    Migracao::sql(
+        "Sessão de Curadoria: sessões, pausas e uma linha por hora de ritmo",
+        include_str!("../migrations/0016_sessao_curadoria.sql"),
+    ),
 ];
 
 /// Migração 0014: amplia o `CHECK` de `jobs_bibliograficos.estado` com `aguardando_ia` (mesmo

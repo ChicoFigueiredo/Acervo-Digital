@@ -171,6 +171,15 @@ pub fn ferramentas() -> Vec<Ferramenta> {
             ),
         ),
         f(
+            "biblioteca_sessao",
+            "biblioteca_sessao",
+            "Sessão de Curadoria aberta (ou a última fechada): quando começou, quantos itens concluiu, ritmo por hora, estimativa de término, pausas com motivo (pausa manual, autopausa, reinício do agente, chave desligada) e uma linha por hora recente. Responde na hora, sem esperar o processamento. Somente leitura.",
+            objeto(
+                json!({"horas": {"type": "integer", "minimum": 1, "description": "Quantas horas recentes de ritmo devolver (padrão: 24)"}}),
+                &[],
+            ),
+        ),
+        f(
             "biblioteca_config_obter",
             "biblioteca_config_obter",
             "Configuração da curadoria bibliográfica. Somente leitura.",

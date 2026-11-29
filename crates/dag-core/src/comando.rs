@@ -428,6 +428,12 @@ pub enum Comando {
         #[serde(default)]
         desde: Option<i64>,
     },
+    /// A Sessão de Curadoria aberta (ou a última fechada) com as últimas `horas` de ritmo
+    /// (padrão: 24). Responde na hora, sem esperar a curadoria.
+    BibliotecaSessao {
+        #[serde(default)]
+        horas: Option<u32>,
+    },
     /// Espaço recuperável das duplicatas de livros, por Volume (B-15).
     BibliotecaRelatorioEspaco {
         #[serde(default)]
@@ -1016,6 +1022,7 @@ mod tests {
             Comando::BibliotecaConfigDefinir {
                 alteracoes: serde_json::json!({"usar_unshare": true}),
             },
+            Comando::BibliotecaSessao { horas: Some(12) },
             Comando::BibliotecaPriorizar {
                 criterio: CriterioPrioridade::Tamanho,
             },

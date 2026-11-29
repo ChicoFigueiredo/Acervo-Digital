@@ -317,6 +317,9 @@ impl Servidor {
             .abrir_par()?
             .silencioso()
             .com_espera_paciente("geral")?;
+        // Sessão de Curadoria aberta e nenhum `processar` rodando (o agente acabou de subir):
+        // fica em pausa por reinício até o processamento voltar.
+        par_geral.sessao_marcar_reinicio();
         let listener = preparar_socket(&cfg.socket)?;
         let catalogo = fs::canonicalize(&cfg.catalogo).unwrap_or_else(|_| cfg.catalogo.clone());
         let uid_proprio = rustix::process::getuid().as_raw();

@@ -20,6 +20,7 @@ pub mod homologada;
 pub mod modelos_ia;
 pub mod monitoramento;
 pub mod revisao;
+pub mod sessao;
 pub mod texto;
 pub mod visao_geral;
 
@@ -78,10 +79,12 @@ pub enum Consulta {
     Alertas,
     Perfil,
     Config,
+    /// A Sessão de Curadoria aberta, com o ritmo das últimas horas.
+    Sessao,
 }
 
 impl Consulta {
-    pub const TODAS: [Self; 11] = [
+    pub const TODAS: [Self; 12] = [
         Self::Bibliotecas,
         Self::Resumo,
         Self::Espaco,
@@ -93,6 +96,7 @@ impl Consulta {
         Self::Alertas,
         Self::Perfil,
         Self::Config,
+        Self::Sessao,
     ];
 }
 
@@ -206,6 +210,8 @@ pub struct Estado {
     pub alertas: Option<DadosAlertas>,
     pub perfil: Option<DadosPerfil>,
     pub config: Option<ConfigBiblioteca>,
+    /// A Sessão de Curadoria aberta (ou a última fechada).
+    pub sessao: Option<dag_core::SessaoCuradoria>,
     /// Último lote de decisões (para "Desfazer último lote").
     pub ultimo_lote: Option<String>,
     pub ultima_decisao: Option<String>,
@@ -257,6 +263,7 @@ impl Default for Estado {
             alertas: None,
             perfil: None,
             config: None,
+            sessao: None,
             ultimo_lote: None,
             ultima_decisao: None,
             sincronizacao: None,
@@ -379,6 +386,7 @@ impl Estado {
             Consulta::Alertas => comandos::alertas(self.alerta.so_nao_vistos, cursor),
             Consulta::Perfil => comandos::perfil(self.homologada()?.id),
             Consulta::Config => comandos::config_obter(),
+            Consulta::Sessao => comandos::sessao(sessao::HORAS_DO_GRAFICO),
         })
     }
 
@@ -853,6 +861,10 @@ impl Estado {
                 self.em_voo.remove(&Consulta::Resumo);
                 self.resumo = Some(resumo);
             }
+            DadosBiblioteca::Sessao { sessao } => {
+                self.em_voo.remove(&Consulta::Sessao);
+                self.sessao = sessao;
+            }
             DadosBiblioteca::Espaco { relatorio } => {
                 self.em_voo.remove(&Consulta::Espaco);
                 self.espaco = Some(relatorio);
@@ -936,7 +948,7 @@ impl Estado {
             .is_none_or(|t| t.elapsed() >= INTERVALO_JOB)
         {
             self.ultimo_refresco = Some(Instant::now());
-            self.atualizar(&[Consulta::Fila, Consulta::Resumo]);
+            self.atualizar(&[Consulta::Fila, Consulta::Resumo, Consulta::Sessao]);
         }
     }
 
@@ -1240,6 +1252,12 @@ pub fn erro_da_acao(ui: &mut egui::Ui, b: &Estado, acoes: &[AcaoBib]) {
 
 /// O job Biblioteca: barra de progresso, contadores e Pausar/Retomar/Cancelar. Nada de popup.
 pub fn progresso_do_job(ui: &mut egui::Ui, app: &mut AppDag) {
+    progresso_do_job_com(ui, app, true);
+}
+
+/// Como [`progresso_do_job`]; com `barra` falso a barra do trabalho some (a Visão Geral mostra a
+/// barra global da fila no lugar) e ficam o item atual, os contadores e os botões.
+pub fn progresso_do_job_com(ui: &mut egui::Ui, app: &mut AppDag, barra: bool) {
     let job = app.bib_job().cloned();
     let ativo = app.bib_job_ativo();
     if !ativo {
@@ -1258,17 +1276,19 @@ pub fn progresso_do_job(ui: &mut egui::Ui, app: &mut AppDag) {
     }
     match app.biblioteca.progresso.clone() {
         Some(p) => {
-            let barra = match texto::fracao_do_progresso(&p) {
-                Some(f) => egui::ProgressBar::new(f).text(format!(
-                    "{} de {} itens",
-                    inteiro_pt_br(p.itens_feitos),
-                    inteiro_pt_br(p.itens_total)
-                )),
-                None => egui::ProgressBar::new(0.0)
-                    .animate(true)
-                    .text(format!("{} itens", inteiro_pt_br(p.itens_feitos))),
-            };
-            ui.add(barra);
+            if barra {
+                let barra = match texto::fracao_do_progresso(&p) {
+                    Some(f) => egui::ProgressBar::new(f).text(format!(
+                        "{} de {} itens",
+                        inteiro_pt_br(p.itens_feitos),
+                        inteiro_pt_br(p.itens_total)
+                    )),
+                    None => egui::ProgressBar::new(0.0)
+                        .animate(true)
+                        .text(format!("{} itens", inteiro_pt_br(p.itens_feitos))),
+                };
+                ui.add(barra);
+            }
             ui.weak(format!(
                 "{} lidos · {} páginas ({} com OCR) · {} duplicata(s) exata(s) · {} potenciais · \
                  {} falha(s) · {} exceção(ões)",
@@ -1284,12 +1304,15 @@ pub fn progresso_do_job(ui: &mut egui::Ui, app: &mut AppDag) {
                 ui.weak(format!("Agora: {}", texto::texto_puro(i, 160)));
             }
         }
-        None => {
+        None if barra => {
             ui.add(
                 egui::ProgressBar::new(0.0)
                     .animate(true)
                     .text("trabalhando…"),
             );
+        }
+        None => {
+            ui.weak("trabalhando…");
         }
     }
     ui.horizontal(|ui| {

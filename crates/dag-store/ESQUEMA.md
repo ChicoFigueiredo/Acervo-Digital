@@ -103,3 +103,13 @@ API em `src/biblioteca/` (funções recebem `&Connection`; instantes `agora` vê
 | `backups_biblioteca` | Manifesto, verificação, restauração amostral e cobertura (JSON). | Mínimo: a Cobertura real é a da Fase A. |
 
 Escala (Catálogo de ~20 milhões de arquivos): nada aqui varre `files` ou `hashes`. A ligação usa o índice único `(volume, path_raw)`, o reaproveitamento de hash usa a PK de `hashes`, e a busca de arquivos iguais aos homologados parte dos poucos milhares de formatos e usa `hashes(size_bytes, hash)`.
+
+## Sessão de Curadoria (migração 0016)
+
+API em `src/biblioteca/sessao.rs`. No máximo uma sessão aberta (índice único parcial em `fechada_em IS NULL`).
+
+| Tabela | Propósito e chaves | Regras |
+| --- | --- | --- |
+| `sessoes_curadoria` | Início, fim, `desfecho` (`fila_vazia` ou `cancelada`), `fila_inicial` e os contadores da sessão: concluídos, exceções, falhas, duplicatas exatas, bytes lidos, páginas, páginas com OCR, chamadas de IA, tokens e `ia_ms` (tempo de geração, para tokens/s). | Abre ao processar a fila (continua a aberta, se houver); só a fila vazia ou o cancelamento explícito fecham. Os contadores são somados na mesma transação que conclui cada item. |
+| `sessao_pausas` | Pausas com `motivo` (`manual`, `autopausa`, `reinicio_agente`, `chave_desligada`, `interrompida`), `detalhe`, `inicio` e `fim`. | Uma em curso por vez; o `processar` que volta, ou o fechamento da sessão, termina a pausa. |
+| `sessao_horas` | Uma linha por hora cheia (UTC, segundos Unix) com os mesmos contadores. PK `(sessao_id, hora)`. | Upsert somando; alimenta o gráfico de ritmo e a estimativa de término. |

@@ -266,13 +266,15 @@ fn corpo(ui: &mut egui::Ui, app: &mut AppDag, altura: f32) {
     // `horizontal_top` reservaria só a altura de uma linha de controle: a tabela (rolagem
     // vertical limitada pelo espaço livre) ficaria sem altura e não desenharia linha alguma.
     // Os contêineres recebem a altura inteira explicitamente.
-    let tamanho = egui::vec2(ui.available_width(), altura);
+    let largura_total = ui.available_width();
+    let fracao = crate::paginas::divisor::fracao(ui.ctx(), "duplicatas", 0.40);
+    let tamanho = egui::vec2(largura_total, altura);
     ui.allocate_ui_with_layout(
         tamanho,
         egui::Layout::left_to_right(egui::Align::Min),
         |ui| {
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width() * 0.40, altura),
+                egui::vec2((largura_total * fracao).max(60.0), altura),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     let Some(d) = app.biblioteca.duplicatas.as_ref() else {
@@ -334,7 +336,7 @@ fn corpo(ui: &mut egui::Ui, app: &mut AppDag, altura: f32) {
                     }
                 },
             );
-            ui.separator();
+            crate::paginas::divisor::alca(ui, "duplicatas", altura, largura_total, 0.40);
             ui.vertical(|ui| detalhe(ui, app, altura));
         },
     );

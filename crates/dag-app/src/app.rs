@@ -1762,6 +1762,12 @@ fn aba_exibir() -> Aba {
                 .icone("notificacao")
                 .prioridade(1),
         )
+        .grupo(
+            Grupo::novo("exibir.densidade", "Densidade", &[])
+                .media(ids::DENSIDADE_COMPACTA)
+                .icone("densidade")
+                .prioridade(5),
+        )
         .grupo(grupo_tema())
 }
 
@@ -1938,7 +1944,8 @@ mod testes {
     ];
 
     /// Ações da casca que as abas do DAG usam (aba Exibir).
-    const ACOES_DA_CASCA: [&str; 9] = [
+    const ACOES_DA_CASCA: [&str; 10] = [
+        ids::DENSIDADE_COMPACTA,
         ids::RIBBON_CLASSICO,
         ids::RIBBON_SIMPLES,
         ids::RIBBON_RECOLHER,
@@ -2249,6 +2256,7 @@ mod testes {
         assert!(exibir.acoes().any(|a| a == ids::RIBBON_SIMPLES));
         assert!(exibir.acoes().any(|a| a == ids::MENU_PLANO));
         assert!(exibir.acoes().any(|a| a == ids::NOTIFICACOES_JANELA));
+        assert!(exibir.acoes().any(|a| a == ids::DENSIDADE_COMPACTA));
     }
 
     #[test]

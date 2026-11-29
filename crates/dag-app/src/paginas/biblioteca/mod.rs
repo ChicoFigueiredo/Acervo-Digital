@@ -19,6 +19,7 @@ pub mod duplicatas;
 pub mod homologada;
 pub mod modelos_ia;
 pub mod monitoramento;
+pub mod previa;
 pub mod revisao;
 pub mod sessao;
 pub mod texto;

@@ -9,10 +9,38 @@ use bancada_casca::egui::{
     self, Align, Align2, Context, CursorIcon, Id, Label, Layout, Rect, Response, ScrollArea, Sense,
     Ui, vec2,
 };
+use bancada_casca::{Densidade, TemaAtivo};
 use std::cmp::Ordering;
 
 /// Largura mínima de uma coluna ao arrastar.
 const LARGURA_MINIMA: f32 = 36.0;
+
+/// Folga vertical (soma de cima e de baixo) de uma linha da tabela, por Densidade.
+const FOLGA_CONFORTAVEL: f32 = 6.0;
+const FOLGA_COMPACTA: f32 = 2.0;
+
+/// Altura de uma linha da tabela: a do texto do corpo mais a folga da Densidade.
+#[must_use]
+pub fn altura_da_linha(altura_texto: f32, densidade: Densidade) -> f32 {
+    altura_texto
+        + match densidade {
+            Densidade::Confortavel => FOLGA_CONFORTAVEL,
+            Densidade::Compacta => FOLGA_COMPACTA,
+        }
+}
+
+/// Densidade em uso (a do Tema ativo da casca; Confortável se ainda não houver Tema).
+#[must_use]
+pub fn densidade_do_contexto(ctx: &Context) -> Densidade {
+    TemaAtivo::do_contexto(ctx).map_or(Densidade::Confortavel, |t| t.densidade)
+}
+
+fn altura_linha_do_ui(ui: &Ui) -> f32 {
+    altura_da_linha(
+        ui.text_style_height(&egui::TextStyle::Body),
+        densidade_do_contexto(ui.ctx()),
+    )
+}
 
 /// Uma coluna: título e largura inicial em pontos.
 #[derive(Debug, Clone, Copy)]
@@ -309,7 +337,7 @@ pub fn tabela(
     mut linha: impl FnMut(&mut Linha<'_>, usize),
 ) {
     let espaco = ui.spacing().item_spacing.x;
-    let altura_linha = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    let altura_linha = altura_linha_do_ui(ui);
     let eid = id_estado(id);
     let mut est = ui
         .ctx()
@@ -385,7 +413,7 @@ fn cabecalho(
     ordem: Option<(usize, bool)>,
     novo: &mut EstadoTabela,
 ) {
-    let altura = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    let altura = altura_linha_do_ui(ui);
     let (rect, resp) = ui.allocate_exact_size(
         vec2(c.largura, altura),
         if c.ordena {
@@ -452,6 +480,21 @@ mod testes {
 
     fn ordem(chaves: &[Chave], cresc: bool) -> Vec<usize> {
         ordenar_indices(chaves.len(), Some((0, cresc)), |i| chaves[i].clone())
+    }
+
+    #[test]
+    fn linha_compacta_e_menor_que_a_confortavel() {
+        let c = altura_da_linha(14.0, Densidade::Confortavel);
+        let k = altura_da_linha(14.0, Densidade::Compacta);
+        assert!((c - 20.0).abs() < f32::EPSILON);
+        assert!((k - 16.0).abs() < f32::EPSILON);
+        assert!(k < c);
+    }
+
+    #[test]
+    fn sem_tema_a_densidade_e_confortavel() {
+        let ctx = egui::Context::default();
+        assert_eq!(densidade_do_contexto(&ctx), Densidade::Confortavel);
     }
 
     #[test]

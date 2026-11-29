@@ -1,6 +1,6 @@
 //! Todo Tema do `temas.json` do DAG passa na verificação de contraste da casca.
 
-use bancada_casca::tema::{CatalogoDeTemas, Paleta, verificar_contraste};
+use bancada_casca::tema::{CatalogoDeTemas, verificar_catalogo, verificar_tons_do_catalogo};
 
 const TOKENS: &str = include_str!("../dados/tokens.json");
 const TEMAS: &str = include_str!("../dados/temas.json");
@@ -9,13 +9,12 @@ const TEMAS: &str = include_str!("../dados/temas.json");
 fn todos_os_temas_do_dag_passam_no_contraste() {
     let catalogo = CatalogoDeTemas::ler(TOKENS, TEMAS).expect("tokens e temas válidos");
     assert!(!catalogo.temas().is_empty());
-    let mut falhas = Vec::new();
-    for tema in catalogo.temas() {
-        let paleta = Paleta::de(tema).expect("paleta resolvida");
-        for f in verificar_contraste(&paleta) {
-            falhas.push(format!("{}: {f}", tema.id));
-        }
-    }
+    // No nível que cada Tema declara (AA, ou AAA no Alto contraste): pares da Paleta e Tons.
+    let falhas: Vec<String> = verificar_catalogo(&catalogo)
+        .into_iter()
+        .chain(verificar_tons_do_catalogo(&catalogo))
+        .map(|(tema, f)| format!("{tema}: {f}"))
+        .collect();
     assert!(
         falhas.is_empty(),
         "falhas de contraste:\n{}",

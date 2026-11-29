@@ -24,6 +24,7 @@ pub mod paginas;
 pub mod parametros;
 pub mod progresso;
 pub mod selecao;
+pub mod temas;
 pub mod treemap;
 pub mod worker;
 

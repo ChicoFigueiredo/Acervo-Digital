@@ -1660,3 +1660,75 @@ fn primeira_construcao_e_reconstrucao_interrompida_sao_completas() {
     assert_eq!(f.pendentes().0, duplicados::ModoReconstrucao::Tudo);
     assert_eq!(f.pendentes().0, duplicados::ModoReconstrucao::Nenhuma);
 }
+
+#[test]
+fn limite_de_chaves_sujas_e_o_maior_entre_o_piso_e_a_fracao_dos_grupos() {
+    use duplicados::{FRACAO_CHAVES_SUJAS_PERCENT, PISO_CHAVES_SUJAS, limite_chaves_sujas};
+    assert_eq!(PISO_CHAVES_SUJAS, 2_000_000);
+    assert_eq!(FRACAO_CHAVES_SUJAS_PERCENT, 40);
+    // Catálogo vazio ou do tamanho do de produção: vale o piso (430 mil chaves sujas não
+    // forçam mais a reconstrução completa).
+    assert_eq!(limite_chaves_sujas(0), PISO_CHAVES_SUJAS);
+    assert_eq!(limite_chaves_sujas(3_270_000), PISO_CHAVES_SUJAS);
+    assert_eq!(limite_chaves_sujas(5_000_000), PISO_CHAVES_SUJAS);
+    // Catálogo grande: 40 % dos grupos.
+    assert_eq!(limite_chaves_sujas(10_000_000), 4_000_000);
+    assert!(limite_chaves_sujas(i64::MAX) > PISO_CHAVES_SUJAS);
+}
+
+/// Muitas chaves sujas continuam na reconstrução por chave, dividida em vários lotes curtos.
+#[test]
+fn reconstrucao_por_chave_de_muitas_chaves_e_dividida_em_lotes() {
+    let mut f = Fx::novo();
+    let d = f.dispositivo("d1");
+    let v = f.volume("A", Some(d), true);
+    let p = f.pasta(v, None, "/a");
+    let grupos = 2_500_i64; // mais que o primeiro lote (1.000)
+    let hash_de = |g: i64| {
+        let mut hs = [0u8; 32];
+        hs[..8].copy_from_slice(&(g as u64 + 1).to_le_bytes());
+        hs
+    };
+    f.conn().execute_batch("BEGIN").unwrap();
+    for g in 0..grupos {
+        for c in 0..2 {
+            f.arq(
+                v,
+                p,
+                &format!("/a/g{g}c{c}"),
+                10,
+                g * 3 + c + 1,
+                Some(hash_de(g)),
+            );
+        }
+    }
+    f.conn().execute_batch("COMMIT").unwrap();
+    f.reconstruir();
+    assert_eq!(f.pendentes().0, duplicados::ModoReconstrucao::Nenhuma);
+    // Uma terceira cópia em cada grupo suja as 2.500 chaves.
+    f.conn().execute_batch("BEGIN").unwrap();
+    for g in 0..grupos {
+        f.arq(v, p, &format!("/a/g{g}c2"), 10, g * 3 + 3, Some(hash_de(g)));
+    }
+    f.conn().execute_batch("COMMIT").unwrap();
+    let (modo, r) = f.pendentes();
+    assert_eq!(
+        modo,
+        duplicados::ModoReconstrucao::Alvo {
+            chaves: grupos as u64
+        }
+    );
+    assert_eq!(r.membros_adicionados, grupos as u64);
+    assert!(
+        r.lotes >= 4,
+        "o trabalho foi dividido em lotes: {}",
+        r.lotes
+    );
+    assert_eq!(f.contar("SELECT COUNT(*) FROM grupo_membros"), grupos * 3);
+    assert_eq!(f.contar("SELECT COUNT(*) FROM grupos_sujos"), 0);
+    assert_eq!(
+        f.contar("SELECT COUNT(*) FROM grupos_duplicados WHERE copia_principal_file_id IS NULL"),
+        0
+    );
+    assert_eq!(f.pendentes().0, duplicados::ModoReconstrucao::Nenhuma);
+}

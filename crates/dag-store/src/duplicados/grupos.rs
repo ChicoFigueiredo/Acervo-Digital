@@ -57,9 +57,67 @@ const INTERVALO_LOG: Duration = Duration::from_secs(30);
 /// Nenhum lote espera mais que isto por um lock que não solta (a reconstrução falha e a próxima
 /// Abertura a refaz; é idempotente).
 const LIMITE_ESPERA_LOTE: Duration = Duration::from_secs(30 * 60);
-/// Acima deste número de chaves sujas a reconstrução é completa (o cálculo por chave deixa de
-/// compensar e a tabela de chaves não deve crescer sem limite).
-pub const LIMITE_CHAVES_SUJAS: i64 = 200_000;
+/// Piso absoluto do limite de chaves sujas: abaixo dele a reconstrução é sempre por chave. A
+/// reconstrução por chave é feita em lotes curtos pelos índices únicos (centenas de milhares de
+/// chaves custam bem menos que a completa, que lê o Catálogo inteiro em acesso aleatório).
+pub const PISO_CHAVES_SUJAS: i64 = 2_000_000;
+/// Fração (em %) do número de grupos acima da qual a reconstrução é completa, se maior que o piso.
+pub const FRACAO_CHAVES_SUJAS_PERCENT: i64 = 40;
+
+/// Limite de chaves sujas acima do qual a reconstrução é completa: o maior entre
+/// [`PISO_CHAVES_SUJAS`] e [`FRACAO_CHAVES_SUJAS_PERCENT`] % dos `grupos` existentes (contagem
+/// simples de `grupos_duplicados`, feita uma vez por reconstrução).
+#[must_use]
+pub fn limite_chaves_sujas(grupos: i64) -> i64 {
+    PISO_CHAVES_SUJAS.max(grupos.saturating_mul(FRACAO_CHAVES_SUJAS_PERCENT) / 100)
+}
+
+/// Aviso periódico (a cada [`INTERVALO_LOG`]) enquanto a fase de preparação roda: ela é feita de
+/// poucas instruções SQL longas, sem lotes, e ficaria minutos sem dar sinal. Uma thread só
+/// imprime; some quando o valor é descartado.
+struct Preparacao {
+    envio: Option<std::sync::mpsc::Sender<&'static str>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Preparacao {
+    fn iniciar(fase: &'static str) -> Self {
+        let (envio, recebe) = std::sync::mpsc::channel::<&'static str>();
+        let inicio = Instant::now();
+        let thread = std::thread::spawn(move || {
+            let mut fase = fase;
+            loop {
+                match recebe.recv_timeout(INTERVALO_LOG) {
+                    Ok(nova) => fase = nova,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => eprintln!(
+                        "grupos: preparando ({fase}), {:.0} s",
+                        inicio.elapsed().as_secs_f64()
+                    ),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            }
+        });
+        Self {
+            envio: Some(envio),
+            thread: Some(thread),
+        }
+    }
+
+    fn fase(&self, fase: &'static str) {
+        if let Some(e) = &self.envio {
+            let _ = e.send(fase);
+        }
+    }
+}
+
+impl Drop for Preparacao {
+    fn drop(&mut self) {
+        self.envio = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
 
 /// Tamanho do próximo lote, ajustado pelo tempo do anterior: a transação mira [`ALVO_LOTE`] e
 /// nunca fica muito acima disso, em Catálogos pequenos ou de dezenas de milhões de linhas.
@@ -190,7 +248,10 @@ pub fn reconstruir_grupos(
         [],
         |l| l.get(0),
     )?;
-    preparar_alvo(cat.armazem().conexao(), escopo)?;
+    {
+        let preparacao = Preparacao::iniciar("início");
+        preparar_alvo(cat.armazem().conexao(), escopo, &preparacao)?;
+    }
     let mut lote = Lote::novo();
 
     // 2a. Cópias que saem (ou mudam de chave): Marcações de grupo viram de arquivo e o membro sai.
@@ -355,18 +416,24 @@ pub fn reconstruir_grupos(
             }
         }
         Escopo::Hashes(_) => {
-            let ids: Vec<i64> = {
-                let conn = cat.armazem().conexao();
-                let mut st = conn.prepare(
-                    "SELECT g.id FROM _escopo e
-                     CROSS JOIN grupos_duplicados g ON g.logical_bytes = e.logical_bytes AND g.hash = e.hash",
-                )?;
-                st.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?
-            };
-            for parte in ids.chunks(1_000) {
-                let (mudou, _) = lote_tx(cat, |tx| recalcular_principais_de(tx, parte, agora))?;
+            // Os mesmos grupos do passo 4 (`_gids`), em lotes de duração-alvo com pausa.
+            let total = maior_seq(cat.armazem().conexao(), "_gids")?;
+            let mut desde = 0;
+            while desde < total {
+                let ate = desde + lote.tamanho;
+                let (mudou, gasto) = lote_tx(cat, |tx| {
+                    let ids: Vec<i64> = {
+                        let mut st =
+                            tx.prepare("SELECT grupo_id FROM _gids WHERE seq > ?1 AND seq <= ?2")?;
+                        st.query_map([desde, ate], |l| l.get(0))?
+                            .collect::<Result<_, _>>()?
+                    };
+                    recalcular_principais_de(tx, &ids, agora)
+                })?;
                 r.principais_alteradas += mudou;
                 r.lotes += 1;
+                lote.depois(gasto, ate >= total, (ate.min(total) - desde).unsigned_abs());
+                desde = ate;
             }
         }
     }
@@ -418,7 +485,8 @@ pub enum ModoReconstrucao {
 /// A reconstrução é **completa** (`Escopo::Tudo`) quando `completa` é verdadeiro (ação explícita
 /// "Reconstruir"), quando os grupos nunca foram construídos, quando uma reconstrução completa
 /// anterior foi interrompida (marcador `grupos_andamento`) ou quando há mais de
-/// [`LIMITE_CHAVES_SUJAS`] chaves sujas. Sem nenhuma chave suja não faz nada.
+/// [`limite_chaves_sujas`] chaves sujas (o maior entre [`PISO_CHAVES_SUJAS`] e
+/// [`FRACAO_CHAVES_SUJAS_PERCENT`] % dos grupos). Sem nenhuma chave suja não faz nada.
 ///
 /// # Errors
 /// Falha do SQLite.
@@ -447,18 +515,29 @@ pub fn reconstruir_grupos_pendentes(
     let em = contador(conn, "grupos_em")?;
     let mudancas = contador(conn, "hashes_mudancas")?;
     if completa || rastreio != 1 || andamento != 0 || em < 0 {
+        let sujas: i64 = conn.query_row("SELECT COUNT(*) FROM grupos_sujos", [], |l| l.get(0))?;
+        eprintln!("grupos: modo Tudo, {sujas} chaves sujas");
         return tudo(cat);
     }
     let (geracao, _) = lote_tx(cat, nova_geracao)?;
     let conn = cat.armazem().conexao();
+    let grupos: i64 = conn.query_row("SELECT COUNT(*) FROM grupos_duplicados", [], |l| l.get(0))?;
+    let limite = limite_chaves_sujas(grupos);
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM (SELECT 1 FROM grupos_sujos WHERE gen <= ?1 LIMIT ?2)",
-        [geracao, LIMITE_CHAVES_SUJAS + 1],
+        [geracao, limite + 1],
         |l| l.get(0),
     )?;
-    if n > LIMITE_CHAVES_SUJAS {
+    if n > limite {
+        eprintln!(
+            "grupos: modo Tudo, mais de {limite} chaves sujas (limite sobre {grupos} grupos)"
+        );
         return tudo(cat);
     }
+    eprintln!(
+        "grupos: modo {}, {n} chaves sujas",
+        if n == 0 { "Nenhuma" } else { "Alvo" }
+    );
     let chaves: Vec<(u64, [u8; 32])> = {
         let mut st = conn.prepare(
             "SELECT logical_bytes, hash FROM grupos_sujos WHERE gen <= ?1 ORDER BY 1, 2",
@@ -555,7 +634,8 @@ fn membros_de_conteiner(tx: &rusqlite::Transaction<'_>, cond: &str) -> Resultado
 
 /// Passo 1 de [`reconstruir_grupos`]: preenche as tabelas temporárias (nenhum lock de escrita
 /// do Catálogo). Com `Escopo::Hashes` nada varre o Catálogo: tudo parte das chaves pedidas.
-fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<()> {
+fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>, prep: &Preparacao) -> Resultado<()> {
+    prep.fase("tabelas temporárias");
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS _alvo (
              file_id INTEGER PRIMARY KEY, logical_bytes INTEGER NOT NULL, hash BLOB NOT NULL);
@@ -585,12 +665,14 @@ fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<()> {
             //  2. chaves com 1 hash e ao menos 1 Membro de contêiner (o Membro conta como cópia);
             //  3. só então lê `hashes` e `files` dessas chaves, na ordem delas (`CROSS JOIN` fixa
             //     a ordem: o SQLite não troca a varredura de `files` por acessos aleatórios).
+            prep.fase("chaves com 2+ hashes");
             conn.execute(
                 "INSERT INTO _cand (k, x)
                  SELECT size_bytes, hash FROM hashes INDEXED BY idx_hashes_dup
                  GROUP BY size_bytes, hash HAVING COUNT(*) >= 2",
                 [],
             )?;
+            prep.fase("chaves com Membros de contêiner");
             conn.execute(
                 "INSERT OR IGNORE INTO _cand (k, x)
                  SELECT DISTINCT m0.tamanho, m0.hash FROM membros m0
@@ -601,6 +683,7 @@ fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<()> {
                                WHERE h2.size_bytes = m0.tamanho AND h2.hash = m0.hash)",
                 [],
             )?;
+            prep.fase("alvo");
             conn.execute(
                 &format!(
                     "INSERT INTO _alvo (file_id, logical_bytes, hash)
@@ -617,10 +700,12 @@ fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<()> {
             )?;
         }
         Escopo::Hashes(chaves) => {
+            prep.fase("chaves do escopo");
             let mut ins = conn.prepare("INSERT OR IGNORE INTO _escopo VALUES (?1, ?2)")?;
             for (t, h) in chaves {
                 ins.execute(params![*t as i64, h.as_slice()])?;
             }
+            prep.fase("alvo");
             // Alvo só das chaves pedidas: parte de `_escopo` e entra em `hashes` pelo índice
             // `idx_hashes_dup`, sem varrer o Catálogo. Chaves com 1 só cópia saem logo abaixo.
             conn.execute(
@@ -638,6 +723,7 @@ fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<()> {
             )?;
         }
     }
+    prep.fase("filtro de grupos com 2+ cópias");
     // Grupo precisa de 2+ cópias, contando os Membros de Contêineres (e ao menos um arquivo
     // comum: a Cópia Principal é sempre um arquivo comum).
     conn.execute(
@@ -653,6 +739,7 @@ fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<()> {
     )?;
     // Membros que saem: não estão no alvo, ou o alvo os põe em outra chave. Grupos cuja chave
     // não está mais no alvo somem.
+    prep.fase("cópias que saem e grupos que somem");
     match escopo {
         Escopo::Tudo => {
             conn.execute(
@@ -690,6 +777,7 @@ fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<()> {
             )?;
         }
     }
+    prep.fase("chaves de grupo");
     conn.execute(
         "INSERT INTO _chaves (logical_bytes, hash)
          SELECT DISTINCT logical_bytes, hash FROM _alvo",

@@ -101,7 +101,7 @@ impl Ambiente {
             .app
             .notificacoes_pendentes
             .iter()
-            .map(|n| (n.assunto.clone(), n.texto.clone()))
+            .map(|(n, _)| (n.assunto.clone(), n.texto.clone()))
             .collect();
         for pilha in self.casca.estado.notificacoes.pilhas() {
             for f in &pilha.folhas {

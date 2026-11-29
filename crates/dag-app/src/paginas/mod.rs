@@ -45,14 +45,38 @@ pub struct DefGrupo {
 /// precisa delas para rodar), mas não ocupam lugar no grupo do Ribbon.
 pub const SO_NO_MENU_DIVIDIDO: &[&str] = &["varredura.full_scan_sem_hash", "varredura.fast_scan"];
 
+/// Lançadores de grupo (o ↘ ao lado do rótulo), como `(grupo, ação)`: ajuda e detalhes que antes
+/// ocupavam um grupo de uma Ação só. A Ação continua na lista única (e no `acoes` do grupo da
+/// página), mas o Ribbon a desenha como lançador, não como botão do grupo.
+pub const LANCADORES: &[(&str, &str)] = &[
+    ("lixeira.itens", "lixeira.sobre"),
+    ("monitoramento.observador", "monitoramento.logs"),
+];
+
+/// A Ação lançadora do grupo, se ele tem uma.
+#[must_use]
+pub fn lancador_do_grupo(grupo: &str) -> Option<&'static str> {
+    LANCADORES
+        .iter()
+        .find(|(g, _)| *g == grupo)
+        .map(|(_, a)| *a)
+}
+
+/// A Ação é o lançador de algum grupo (não ocupa lugar entre os botões dele)?
+#[must_use]
+pub fn e_lancador(acao: &str) -> bool {
+    LANCADORES.iter().any(|(_, a)| *a == acao)
+}
+
 impl DefGrupo {
-    /// O grupo do Ribbon da casca, com o tamanho de cada Ação, o ícone e a prioridade.
-    /// Ações de `SO_NO_MENU_DIVIDIDO` ficam de fora.
+    /// O grupo do Ribbon da casca, com o tamanho de cada Ação, o ícone, a prioridade e o
+    /// lançador. Ações de `SO_NO_MENU_DIVIDIDO` e o lançador ficam fora dos botões do grupo.
     #[must_use]
     pub fn grupo_do_ribbon(&self) -> Grupo {
-        self.acoes
+        let grupo = self
+            .acoes
             .iter()
-            .filter(|a| !SO_NO_MENU_DIVIDIDO.contains(&a.id))
+            .filter(|a| !SO_NO_MENU_DIVIDIDO.contains(&a.id) && !e_lancador(a.id))
             .fold(Grupo::novo(self.id, self.rotulo, &[]), |g, a| {
                 match a.tamanho {
                     TamanhoAcao::Grande => g.grande(a.id),
@@ -61,7 +85,18 @@ impl DefGrupo {
                 }
             })
             .icone(self.icone)
-            .prioridade(self.prioridade)
+            .prioridade(self.prioridade);
+        match lancador_do_grupo(self.id) {
+            Some(a) => grupo.lancador(a),
+            None => grupo,
+        }
+    }
+
+    /// As Ações que ocupam botões do grupo no Ribbon (sem o menu dividido nem o lançador).
+    pub fn acoes_do_ribbon(&self) -> impl Iterator<Item = &'static DefAcao> {
+        self.acoes
+            .iter()
+            .filter(|a| !SO_NO_MENU_DIVIDIDO.contains(&a.id) && !e_lancador(a.id))
     }
 }
 

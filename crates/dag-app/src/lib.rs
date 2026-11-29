@@ -19,6 +19,7 @@ pub mod icones;
 pub mod janela;
 pub mod leitor;
 pub mod lixeira;
+pub mod mensagens;
 pub mod paginas;
 pub mod parametros;
 pub mod progresso;

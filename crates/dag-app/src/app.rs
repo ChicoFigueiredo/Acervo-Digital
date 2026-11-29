@@ -281,7 +281,11 @@ pub struct AppDag {
     /// Sobe a cada mudança no Catálogo; as páginas recarregam quando ela muda.
     pub geracao: u64,
     /// Notificações emitidas sem `egui::Context` à mão; a casca as recebe no quadro seguinte.
-    pub notificacoes_pendentes: Vec<Notificacao>,
+    pub notificacoes_pendentes: Vec<(Notificacao, Option<String>)>,
+    /// Texto completo (técnico) das Notificações emitidas com Botão "Detalhes", por id da casca.
+    detalhes_das_notificacoes: HashMap<u64, (String, String)>,
+    /// Diálogo "Detalhes" aberto: assunto e texto completo.
+    pub detalhes_abertos: Option<(String, String)>,
     pub pedidos: HashMap<u64, Proposito>,
     pub scan: Option<ScanAtivo>,
     /// Trabalho do agente em foco (o que o progresso recebido descreve).
@@ -369,6 +373,8 @@ impl AppDag {
             acordador,
             geracao: 1,
             notificacoes_pendentes: Vec::new(),
+            detalhes_das_notificacoes: HashMap::new(),
+            detalhes_abertos: None,
             pedidos: HashMap::new(),
             scan: None,
             foco: None,
@@ -457,15 +463,68 @@ impl AppDag {
     // ------------------------------------------------------------------ ações sobre o worker
 
     /// Enfileira uma Notificação da casca (despachada no próximo quadro, onde há `egui::Context`).
+    /// O texto visível fica com até 80 caracteres; o que passar disso, ou que for técnico, vai
+    /// para o Botão "Detalhes".
     pub fn notificar(&mut self, assunto: &str, tom: Tom, texto: impl Into<String>) {
+        self.notificar_erro(assunto, tom, "", texto);
+    }
+
+    /// Como [`Self::notificar`], com o código estável do erro do agente (traduz erros conhecidos).
+    pub fn notificar_erro(
+        &mut self,
+        assunto: &str,
+        tom: Tom,
+        codigo: &str,
+        texto: impl Into<String>,
+    ) {
+        let r = crate::mensagens::resumir(codigo, &texto.into());
         self.notificacoes_pendentes
-            .push(Notificacao::nova(assunto, tom, texto));
+            .push((Notificacao::nova(assunto, tom, r.curto), r.detalhes));
+    }
+
+    /// Notificação com a frase curta visível e o texto completo em "Detalhes".
+    pub fn notificar_com_detalhes(
+        &mut self,
+        assunto: &str,
+        tom: Tom,
+        curto: impl Into<String>,
+        detalhes: impl Into<String>,
+    ) {
+        let curto = curto.into();
+        let detalhes = detalhes.into();
+        let detalhes = (detalhes != curto).then_some(detalhes);
+        self.notificacoes_pendentes
+            .push((Notificacao::nova(assunto, tom, curto), detalhes));
     }
 
     /// Entrega à casca as Notificações enfileiradas.
     pub fn despachar_notificacoes(&mut self, ctx: &egui::Context) {
-        for n in self.notificacoes_pendentes.drain(..) {
-            bancada_casca::notificar(ctx, n);
+        for (mut n, detalhes) in self.notificacoes_pendentes.drain(..) {
+            let assunto = n.assunto.clone();
+            if detalhes.is_some() {
+                n = n.botao(crate::mensagens::BOTAO_DETALHES, "Detalhes");
+            }
+            let id = bancada_casca::notificar(ctx, n);
+            if let Some(d) = detalhes {
+                self.detalhes_das_notificacoes.insert(id, (assunto, d));
+            }
+        }
+    }
+
+    /// Resposta a uma Notificação do app: o Botão "Detalhes" abre o texto completo.
+    pub fn responder_notificacao(&mut self, resposta: &bancada_casca::notificacoes::Resposta) {
+        use bancada_casca::notificacoes::TipoResposta;
+        match &resposta.tipo {
+            TipoResposta::Botao(b) if b == crate::mensagens::BOTAO_DETALHES => {
+                self.detalhes_abertos = self
+                    .detalhes_das_notificacoes
+                    .get(&resposta.notificacao)
+                    .cloned();
+            }
+            TipoResposta::Dispensada | TipoResposta::Expirou => {
+                self.detalhes_das_notificacoes.remove(&resposta.notificacao);
+            }
+            TipoResposta::Botao(_) => {}
         }
     }
 
@@ -597,13 +656,23 @@ impl AppDag {
             match e {
                 Evento::Modo(m) => {
                     match &m {
-                        ModoWorker::SomenteLeitura { motivo } => self.notificar(
+                        ModoWorker::SomenteLeitura { motivo } => self.notificar_com_detalhes(
                             "Catálogo",
                             Tom::Aviso,
-                            format!("Somente leitura: {motivo}. Varreduras e marcações ficam desabilitadas."),
+                            "Catálogo só para leitura: varreduras e marcações desabilitadas.",
+                            format!(
+                                "Somente leitura: {motivo}. Varreduras e marcações ficam desabilitadas."
+                            ),
                         ),
                         ModoWorker::Falhou { motivo } => {
-                            self.notificar("Catálogo", Tom::Perigo, format!("O worker não abriu o Catálogo: {motivo}"));
+                            let curto = crate::mensagens::frase_do_erro("", motivo)
+                                .unwrap_or("Não consegui abrir o catálogo.");
+                            self.notificar_com_detalhes(
+                                "Catálogo",
+                                Tom::Perigo,
+                                curto,
+                                format!("O worker não abriu o Catálogo: {motivo}"),
+                            );
                         }
                         ModoWorker::Reconectando { .. } => {
                             self.reconectando = true;
@@ -671,9 +740,10 @@ impl AppDag {
                     self.invalidar();
                 }
                 Evento::AgenteReiniciando { de, para } => {
-                    self.notificar(
+                    self.notificar_com_detalhes(
                         "Agente",
                         Tom::Info,
+                        "Reiniciando o agente; o trabalho em curso continua sozinho.",
                         format!(
                             "Reiniciando ({de} → {para}); o trabalho em curso continua sozinho."
                         ),
@@ -818,7 +888,7 @@ impl AppDag {
         }
         match resposta {
             Resposta::Erro { codigo, mensagem } => {
-                self.notificar("Agente", Tom::Perigo, format!("{mensagem} [{codigo}]"));
+                self.notificar_erro("Agente", Tom::Perigo, &codigo, mensagem.clone());
                 if let Some(Proposito::Biblioteca(p)) = proposito {
                     for (tom, t) in self.biblioteca.falhou(p, &codigo, &mensagem) {
                         self.notificar("Biblioteca", tom, t);
@@ -838,9 +908,10 @@ impl AppDag {
             }
             Resposta::Volumes { volumes, ocultos } => {
                 let on = volumes.iter().filter(|v| v.conectado).count();
-                self.notificar(
+                self.notificar_com_detalhes(
                     "Discos",
                     Tom::Sucesso,
+                    format!("{} volume(s) real(is), {on} conectado(s).", volumes.len()),
                     format!(
                         "{} volume(s) real(is), {on} conectado(s); {} de imagem/virtuais ocultos.",
                         volumes.len(),
@@ -879,7 +950,7 @@ impl AppDag {
                         )
                     }
                     "concluida_com_avisos" => format!(
-                        "Varredura #{} concluída com avisos (esperados ou de acesso); nenhum erro real.",
+                        "Varredura #{} concluída com avisos; nenhum erro real.",
                         execucao.0
                     ),
                     _ => format!("Varredura #{} concluída.", execucao.0),
@@ -905,6 +976,15 @@ impl AppDag {
                     resultado.marcacoes.len(),
                     resultado.ja_marcadas
                 );
+                let curto = if resultado.unicas_copias_total > 0 {
+                    format!(
+                        "{} marcação(ões); atenção: {} arquivo(s) sem outra cópia.",
+                        resultado.marcacoes.len(),
+                        resultado.unicas_copias_total
+                    )
+                } else {
+                    t.clone()
+                };
                 if resultado.unicas_copias_total > 0 {
                     t.push_str(&format!(
                         " ⚠ Única Cópia: {} arquivo(s) sem outra cópia no Catálogo (ex.: {}).",
@@ -924,7 +1004,7 @@ impl AppDag {
                 } else {
                     Tom::Sucesso
                 };
-                self.notificar("Duplicados", tom, t);
+                self.notificar_com_detalhes("Duplicados", tom, curto, t);
                 self.biblioteca
                     .atualizar(&[paginas::biblioteca::Consulta::Duplicatas]);
                 self.invalidar();
@@ -946,9 +1026,14 @@ impl AppDag {
             Resposta::ErrosRegras {
                 aceitas, exclusoes, ..
             } => {
-                self.notificar(
+                self.notificar_com_detalhes(
                     "Varredura",
                     Tom::Sucesso,
+                    format!(
+                        "Regras atualizadas: {} erro(s) aceito(s), {} exclusão(ões).",
+                        aceitas.len(),
+                        exclusoes.len()
+                    ),
                     format!(
                         "Regras atualizadas: {} erro(s) aceito(s), {} exclusão(ões) (as exclusões valem nas próximas varreduras).",
                         aceitas.len(),
@@ -961,9 +1046,12 @@ impl AppDag {
                 threads_por_disco,
                 max_discos,
             } => {
-                self.notificar(
+                self.notificar_com_detalhes(
                     "Configurações",
                     Tom::Sucesso,
+                    format!(
+                        "Hash: {threads_por_disco} thread(s) por disco, {max_discos} disco(s) em paralelo."
+                    ),
                     format!(
                         "Hash: {threads_por_disco} thread(s) por disco, {max_discos} disco(s) em paralelo. Discos em paralelo valem na hora; threads por disco, a partir do próximo trabalho."
                     ),
@@ -973,9 +1061,10 @@ impl AppDag {
             Resposta::RelatorioExportado {
                 caminho, linhas, ..
             } => {
-                self.notificar(
+                self.notificar_com_detalhes(
                     "Relatório",
                     Tom::Sucesso,
+                    format!("Relatório gravado ({} linha(s)).", inteiro_pt_br(linhas)),
                     format!(
                         "Relatório gravado em {caminho} ({} linha(s)).",
                         inteiro_pt_br(linhas)
@@ -1106,7 +1195,7 @@ impl AppDag {
                 .discos
                 .marcados
                 .is_empty()
-                .then(|| "Marque ao menos um volume (caixa \"Varrer\")".to_string()),
+                .then(|| "Marque ao menos um volume na coluna Varrer".to_string()),
             "discos.incluir" => self
                 .discos
                 .montagem_selecionada()
@@ -1210,9 +1299,10 @@ impl AppDag {
                 );
             }
             "lixeira.atualizar" => self.invalidar(),
-            "lixeira.sobre" => self.notificar(
+            "lixeira.sobre" => self.notificar_com_detalhes(
                 "Lixeira",
                 Tom::Info,
+                "O DAG nunca apaga: esvazie a DAG-Lixeira pelo gerenciador de arquivos.",
                 "O DAG nunca apaga arquivos: para liberar espaço, esvazie a pasta DAG-Lixeira de \
                  cada Volume pelo gerenciador de arquivos.",
             ),
@@ -1558,6 +1648,7 @@ impl AppCasca for AppDag {
             }
         }
         duplicados::dialogo_de_confirmacao(ui.ctx(), self);
+        crate::mensagens::dialogo_de_detalhes(ui.ctx(), self);
         paginas::lixeira::dialogos(ui.ctx(), self);
         paginas::lixeira::dialogo_marca(ui.ctx(), self);
         // Avisos emitidos durante o desenho (cliques) seguem no mesmo quadro.
@@ -1572,6 +1663,15 @@ impl AppCasca for AppDag {
         self.acordador.definir(ctx);
         self.executar_acao(ctx, id);
         self.despachar_notificacoes(ctx);
+    }
+
+    fn ao_responder_notificacao(
+        &mut self,
+        ctx: &egui::Context,
+        resposta: bancada_casca::notificacoes::Resposta,
+    ) {
+        self.responder_notificacao(&resposta);
+        ctx.request_repaint();
     }
 }
 
@@ -1705,12 +1805,7 @@ mod testes {
         {
             for dg in p.grupos {
                 let g = dg.grupo_do_ribbon();
-                let esperado: Vec<_> = dg
-                    .acoes
-                    .iter()
-                    .filter(|a| !paginas::SO_NO_MENU_DIVIDIDO.contains(&a.id))
-                    .map(|a| a.tamanho)
-                    .collect();
+                let esperado: Vec<_> = dg.acoes_do_ribbon().map(|a| a.tamanho).collect();
                 assert_eq!(g.tamanhos, esperado, "grupo {}", dg.id);
                 assert_eq!(g.prioridade, dg.prioridade);
             }
@@ -1957,6 +2052,48 @@ mod testes {
         assert!(!habilitada(&app, "discos.detectar"));
         assert_eq!(app.motivo_sem_escrita(), Some(MOTIVO_SEM_ESCRITA));
         drop(dono);
+    }
+
+    #[test]
+    fn ajuda_da_lixeira_e_lancador_do_grupo_itens() {
+        let (_tmp, app) = app();
+        let abas = AppDag::lista_de_abas();
+        let grupos: Vec<_> = abas.iter().flat_map(|a| &a.grupos).collect();
+        assert!(grupos.iter().all(|g| g.id != "lixeira.ajuda"));
+        let itens = grupos.iter().find(|g| g.id == "lixeira.itens").unwrap();
+        assert_eq!(itens.lancador.as_deref(), Some("lixeira.sobre"));
+        assert_eq!(itens.acoes, ["lixeira.restaurar", "lixeira.atualizar"]);
+        assert_eq!(itens.tamanhos.len(), 2);
+        // A Ação segue na lista única e roda a mesma coisa.
+        assert!(app.lista_de_acoes().iter().any(|a| a.id == "lixeira.sobre"));
+        let obs = grupos
+            .iter()
+            .find(|g| g.id == "monitoramento.observador")
+            .unwrap();
+        assert_eq!(obs.lancador.as_deref(), Some("monitoramento.logs"));
+    }
+
+    #[test]
+    fn texto_longo_vira_frase_curta_com_botao_detalhes() {
+        use bancada_casca::notificacoes::{Resposta, TipoResposta};
+        let (_tmp, mut app) = app();
+        let bruto = "erro: catálogo: erro do SQLite: database is locked em /home/u/dados/c.sqlite";
+        app.notificar("Agente", Tom::Perigo, bruto);
+        app.notificar("Agente", Tom::Info, "Reconectado.");
+        let (n, detalhes) = &app.notificacoes_pendentes[0];
+        assert!(n.texto.chars().count() <= crate::mensagens::LIMITE);
+        assert!(!n.texto.contains("SQLite"));
+        assert!(detalhes.as_deref().unwrap().contains(bruto));
+        assert_eq!(app.notificacoes_pendentes[1].1, None);
+        // O clique em "Detalhes" abre o diálogo com o texto completo.
+        let ctx = egui::Context::default();
+        app.despachar_notificacoes(&ctx);
+        let id = *app.detalhes_das_notificacoes.keys().next().unwrap();
+        app.responder_notificacao(&Resposta {
+            notificacao: id,
+            tipo: TipoResposta::Botao(crate::mensagens::BOTAO_DETALHES.into()),
+        });
+        assert!(app.detalhes_abertos.as_ref().unwrap().1.contains(bruto));
     }
 
     #[test]

@@ -13,50 +13,43 @@ pub static PAGINA: DefPagina = DefPagina {
     rotulo: "Monitoramento",
     keytip: "M",
     icone: "monitoramento",
-    grupos: &[
-        DefGrupo {
-            id: "monitoramento.observador",
-            rotulo: "Observador",
-            icone: "monitoramento",
-            prioridade: 6,
-            acoes: &[
-                DefAcao {
-                    id: "monitoramento.iniciar",
-                    tamanho: TamanhoAcao::Grande,
-                    icone: "iniciar",
-                    rotulo: "Iniciar monitor",
-                    dica: "Liga o monitor de eventos",
-                },
-                DefAcao {
-                    id: "monitoramento.parar",
-                    tamanho: TamanhoAcao::Medio,
-                    icone: "parar",
-                    rotulo: "Parar monitor",
-                    dica: "Desliga o monitor de eventos",
-                },
-                DefAcao {
-                    id: "monitoramento.reconciliar",
-                    tamanho: TamanhoAcao::Medio,
-                    icone: "reconciliar",
-                    rotulo: "Reconciliar",
-                    dica: "Revarre o escopo após lacuna de eventos",
-                },
-            ],
-        },
-        DefGrupo {
-            id: "monitoramento.registros",
-            rotulo: "Registros",
-            icone: "logs",
-            prioridade: 1,
-            acoes: &[DefAcao {
-                id: "monitoramento.logs",
+    grupos: &[DefGrupo {
+        id: "monitoramento.observador",
+        rotulo: "Observador",
+        icone: "monitoramento",
+        prioridade: 6,
+        acoes: &[
+            DefAcao {
+                id: "monitoramento.iniciar",
+                tamanho: TamanhoAcao::Grande,
+                icone: "iniciar",
+                rotulo: "Iniciar monitor",
+                dica: "Liga o monitor de eventos",
+            },
+            DefAcao {
+                id: "monitoramento.parar",
                 tamanho: TamanhoAcao::Medio,
+                icone: "parar",
+                rotulo: "Parar monitor",
+                dica: "Desliga o monitor de eventos",
+            },
+            DefAcao {
+                id: "monitoramento.reconciliar",
+                tamanho: TamanhoAcao::Medio,
+                icone: "reconciliar",
+                rotulo: "Reconciliar",
+                dica: "Revarre o escopo após lacuna de eventos",
+            },
+            // Lançador do grupo (ver `LANCADORES`): não ocupa lugar entre as ações.
+            DefAcao {
+                id: "monitoramento.logs",
+                tamanho: TamanhoAcao::Pequeno,
                 icone: "logs",
                 rotulo: "Logs e falhas",
                 dica: "Mostra logs e falhas do monitor",
-            }],
-        },
-    ],
+            },
+        ],
+    }],
     resumo: "Taxa de eventos, backlog, latência, raízes cobertas, logs e falhas.",
     desenhar,
 };

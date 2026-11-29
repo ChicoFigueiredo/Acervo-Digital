@@ -1,10 +1,11 @@
 //! O agente em segundo plano (spec §6, §7 modos 2–3, §11): único escritor do Catálogo, serve
 //! um socket Unix protegido e, opcionalmente, monitora as raízes catalogadas.
 //!
-//! * Três **faixas** de trabalho (ADR 0009, incremento 4), cada uma com thread, fila e conexão
+//! * Quatro **faixas** de trabalho (ADR 0009, incremento 4), cada uma com thread, fila e conexão
 //!   própria ao Catálogo: **Varredura** (varreduras, hash, verificação, contêineres, Abertura,
-//!   lixeira e o monitor), **Leitura de Livros** (curadoria) e **Geral** (o que não é de nenhuma
-//!   Chave: marcações, decisões, backup). Dentro de uma faixa a fila é serial e em ordem; faixas
+//!   lixeira e o monitor), **Leitura de Livros** (curadoria), **Geral** (o que não é de nenhuma
+//!   Chave: marcações, decisões, backup) e **Calibre** (cadastrar e homologar via `calibredb`,
+//!   sem Chave, para não esperar a curadoria nem travar o Geral). Dentro de uma faixa a fila é serial e em ordem; faixas
 //!   diferentes rodam ao mesmo tempo. O processo continua sendo o único escritor: a trava é uma
 //!   só, e os pares da faixa gravam por conexões próprias (WAL, `busy_timeout`).
 //!   O monitor roda quando a fila da Varredura está vazia e cede o lugar a qualquer pedido dela.
@@ -142,11 +143,20 @@ enum Faixa {
     Leitura,
     /// Sem Chave: marcações, decisões, backup, regras. Serial entre si.
     Geral,
+    /// Sem Chave: cadastro e homologação no Calibre (`calibredb`, processo externo, segundos por
+    /// livro). Fica fora da Leitura (a curadoria ocupa semanas) e fora do Geral (decisões e
+    /// leituras rápidas). Serial entre si.
+    Calibre,
 }
 
 impl Faixa {
     /// Em ordem de preferência para o controle sem id (a varredura primeiro).
-    const TODAS: [Faixa; 3] = [Faixa::Varredura, Faixa::Leitura, Faixa::Geral];
+    const TODAS: [Faixa; 4] = [
+        Faixa::Varredura,
+        Faixa::Leitura,
+        Faixa::Geral,
+        Faixa::Calibre,
+    ];
 
     const fn i(self) -> usize {
         self as usize
@@ -157,6 +167,7 @@ impl Faixa {
             Faixa::Varredura => "varredura",
             Faixa::Leitura => "leitura",
             Faixa::Geral => "geral",
+            Faixa::Calibre => "calibre",
         }
     }
 }
@@ -175,6 +186,8 @@ fn faixa_do(comando: &Comando) -> Faixa {
         | Comando::Monitorar { .. }
         | Comando::MoverParaLixeira { .. }
         | Comando::RestaurarDaLixeira { .. } => Faixa::Varredura,
+        // Cadastrar e Homologar chamam o `calibredb`: faixa própria, sem Chave.
+        Comando::BibliotecaCadastrar { .. } | Comando::BibliotecaHomologar { .. } => Faixa::Calibre,
         // Só os trabalhos longos da curadoria: o resto (decidir, priorizar...) é Geral.
         c if crate::biblioteca::e_trabalho_longo_biblioteca(c) => Faixa::Leitura,
         _ => Faixa::Geral,
@@ -220,7 +233,7 @@ struct Compartilhado {
     /// planejado no Catálogo.
     reexecutando: AtomicBool,
     /// Indexado por [`Faixa::i`].
-    faixas: [EstadoFaixa; 3],
+    faixas: [EstadoFaixa; 4],
     /// Threads de faixa ainda de pé.
     faixas_vivas: AtomicUsize,
     /// Chaves Varredura, Leitura de Livros e IA (ADR 0009): respostas imediatas, fora da fila.
@@ -320,6 +333,12 @@ impl Servidor {
             .abrir_par()?
             .silencioso()
             .com_espera_paciente("geral")?;
+        // Conexão e controle próprios para o Calibre: gravar cadastros espera o lock do
+        // Catálogo como as demais faixas (BEGIN IMMEDIATE com espera paciente), sem deadlock.
+        let par_calibre = agente
+            .abrir_par()?
+            .silencioso()
+            .com_espera_paciente("calibre")?;
         // Sessão de Curadoria aberta e nenhum `processar` rodando (o agente acabou de subir):
         // fica em pausa por reinício até o processamento voltar.
         par_geral.sessao_marcar_reinicio();
@@ -329,6 +348,7 @@ impl Servidor {
         let (tx_v, rx_v) = mpsc::channel();
         let (tx_l, rx_l) = mpsc::channel();
         let (tx_g, rx_g) = mpsc::channel();
+        let (tx_c, rx_c) = mpsc::channel();
         let faixa = |controle: ControleScan, tx| EstadoFaixa {
             controle,
             estado: Mutex::new(Estado {
@@ -348,11 +368,12 @@ impl Servidor {
             uid: cfg.uid_aceito.unwrap_or(uid_proprio),
             parar: AtomicBool::new(false),
             reexecutando: AtomicBool::new(false),
-            faixas_vivas: AtomicUsize::new(3),
+            faixas_vivas: AtomicUsize::new(Faixa::TODAS.len()),
             faixas: [
                 faixa(agente.controle(), tx_v),
                 faixa(par_leitura.controle(), tx_l),
                 faixa(par_geral.controle(), tx_g),
+                faixa(par_calibre.controle(), tx_c),
             ],
             chaves: agente.chaves(),
             autopausa: agente.autopausa(),
@@ -407,6 +428,7 @@ impl Servidor {
             (Faixa::Varredura, agente, rx_v, Some(job_abertura)),
             (Faixa::Leitura, par_leitura, rx_l, None),
             (Faixa::Geral, par_geral, rx_g, None),
+            (Faixa::Calibre, par_calibre, rx_c, None),
         ] {
             let comp = Arc::clone(&comp);
             trabalhadores.push(
@@ -1654,6 +1676,30 @@ impl Limitador {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn cadastrar_e_homologar_vao_para_a_faixa_calibre() {
+        let cad = Comando::BibliotecaCadastrar { itens: vec![1] };
+        let hom = Comando::BibliotecaHomologar {
+            item: 1,
+            aprovacao: None,
+        };
+        assert_eq!(faixa_do(&cad), Faixa::Calibre);
+        assert_eq!(faixa_do(&hom), Faixa::Calibre);
+        assert_eq!(
+            faixa_do(&Comando::BibliotecaProcessar {
+                limite: None,
+                ia: false
+            }),
+            Faixa::Leitura
+        );
+        // Ambos continuam registrados como trabalho longo (job `Biblioteca`).
+        let pedido = Pedido {
+            autor: dag_core::Autor::Gui,
+            comando: cad,
+        };
+        assert!(tipo_do_job(&pedido).is_some());
+    }
 
     #[test]
     fn limitador_nunca_descarta_o_quadro_final_do_hash() {

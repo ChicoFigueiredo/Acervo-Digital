@@ -483,6 +483,47 @@ fn faixa_geral_responde_com_as_duas_faixas_ocupadas() {
 }
 
 #[test]
+fn cadastrar_na_faixa_calibre_roda_com_a_leitura_ocupada() {
+    let c = cenario(3, 5);
+    let ext = ExtratorPortao::novo(false);
+    let srv = servidor_com_fila(&c, &ext);
+    let proc = enviar_em_thread(&c.socket, processar());
+    esperar("extração em voo", || {
+        ext.iniciadas.load(Ordering::SeqCst) >= 1
+    });
+    // Sem Biblioteca Homologada o cadastro falha na hora, mas só se a faixa dele estiver livre:
+    // a resposta chega com o `processar` da Leitura ainda preso.
+    let ini = Instant::now();
+    let r = enviar(&c.socket, Comando::BibliotecaCadastrar { itens: vec![1] });
+    assert!(
+        matches!(&r, Resposta::Erro { codigo, .. } if codigo == "sem_homologada"),
+        "{r:?}"
+    );
+    let r = enviar(
+        &c.socket,
+        Comando::BibliotecaHomologar {
+            item: 1,
+            aprovacao: None,
+        },
+    );
+    assert!(matches!(r, Resposta::Erro { .. }), "{r:?}");
+    assert!(
+        ini.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        ini.elapsed()
+    );
+    assert!(!proc.is_finished(), "o processar seguia preso");
+    assert_eq!(
+        estado_do(&c.socket, TipoJob::Biblioteca),
+        Some(EstadoJob::Executando),
+        "o processar não foi tocado"
+    );
+    ext.abrir();
+    assert_eq!(resumo(proc.join().unwrap()).extraidos, 3);
+    srv.encerrar();
+}
+
+#[test]
 fn escritas_concorrentes_das_faixas_nao_dao_sqlite_busy() {
     const LIVROS: usize = 120;
     let c = cenario(LIVROS, 150);

@@ -244,6 +244,9 @@ impl Agente {
         let mut resultados = Vec::new();
         let mut bloqueado = None;
         for &fid in itens {
+            // Roda na faixa Calibre (sem Chave): `seguir_biblioteca` olha só o controle desta
+            // faixa (cancelar/pausar o job do cadastro). Pausar a Chave Leitura de Livros NÃO
+            // bloqueia o cadastro de propósito: é ação pontual do usuário.
             if !self.seguir_biblioteca() {
                 break;
             }

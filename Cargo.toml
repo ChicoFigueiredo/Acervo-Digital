@@ -20,8 +20,8 @@ dag-platform-linux = { path = "crates/dag-platform-linux" }
 dag-scanner = { path = "crates/dag-scanner" }
 dag-store = { path = "crates/dag-store" }
 # Bancada fixada em commit (decisão do grilling de 23/11/2026). Atualizar = trocar o rev.
-bancada-armazem = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "6fe53e2" }
-bancada-casca = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "6fe53e2" }
+bancada-armazem = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "ae735f9" }
+bancada-casca = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "ae735f9" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -40,7 +40,7 @@ bzip2 = "0.6.1"
 lzma-rust2 = "0.25.0"
 ruzstd = "0.9.1"
 rars = { version = "0.13.0", default-features = false, features = ["encryption"] }
-bancada-segredos = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "6fe53e2" }
+bancada-segredos = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "ae735f9" }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "getrandom"] }
 getrandom = "0.4"
 

@@ -32,6 +32,8 @@ use crate::worker::{ConfigWorker, Evento, ModoWorker, Worker};
 
 const TOKENS: &str = include_str!("../dados/tokens.json");
 const TEMAS: &str = include_str!("../dados/temas.json");
+/// Tema da primeira execução; depois vale o gravado nas Preferências da casca.
+const TEMA_PADRAO: &str = "salvia";
 
 /// Motivo mostrado nas dicas das ações que ainda não existem.
 pub const MOTIVO_FUTURO: &str = "Chega em um incremento posterior";
@@ -53,6 +55,9 @@ pub struct ConfigApp {
     pub sem_agente: bool,
     /// Socket do agente; `None` = o padrão (`$DAG_SOCKET`, `$XDG_RUNTIME_DIR`).
     pub socket: Option<PathBuf>,
+    /// Arquivo de Preferências da casca (Tema, Densidade, Escala, Ribbon…); `None` não lê nem
+    /// grava nada (testes). `do_ambiente` usa `~/.config/dag-app/casca.json`.
+    pub preferencias: Option<PathBuf>,
 }
 
 impl ConfigApp {
@@ -64,6 +69,8 @@ impl ConfigApp {
     pub fn do_ambiente() -> Result<Self, ErroAgente> {
         let mut c = Self::com_caminho(caminho_catalogo_do_ambiente(None)?);
         c.sem_agente = std::env::args().any(|a| a == "--sem-agente");
+        c.preferencias =
+            bancada_casca::persistencia::caminho_padrao(dag_platform_linux::atalho::ID_APP);
         Ok(c)
     }
 
@@ -81,6 +88,7 @@ impl ConfigApp {
             volumes_fixos: None,
             sem_agente: dag_agent::sem_agente_do_ambiente(),
             socket: None,
+            preferencias: None,
         }
     }
 }
@@ -294,6 +302,8 @@ pub struct AppDag {
     reconectando: bool,
     /// Página aberta no centro (a aba contextual do Ribbon segue ela).
     pagina_atual: Option<String>,
+    /// Id do Tema em uso (lido do contexto a cada quadro), para marcar o seletor da aba Exibir.
+    tema_ativo: String,
     /// Aviso de versão do agente ("agente desatualizado ..."), com o botão Reiniciar agente.
     aviso_versao: Option<String>,
     /// Nota neutra (dica da barra de status) com as versões da Bancada e do agente.
@@ -382,6 +392,7 @@ impl AppDag {
             foco: None,
             reconectando: false,
             pagina_atual: None,
+            tema_ativo: TEMA_PADRAO.to_owned(),
             aviso_versao: None,
             versao_agente_dica: None,
             reiniciando_para: None,
@@ -1544,6 +1555,10 @@ impl AppDag {
                 let icone = paginas::por_id(pagina).map_or("sobre", |p| p.icone);
                 Acao::nova(*id, *rotulo).dica(*dica).icone(icone)
             }))
+            .chain(crate::temas::acoes(
+                &crate::temas::familias_embutidas(),
+                &self.tema_ativo,
+            ))
             .collect()
     }
 
@@ -1739,6 +1754,17 @@ fn aba_exibir() -> Aba {
                 .icone("notificacao")
                 .prioridade(1),
         )
+        .grupo(grupo_tema())
+}
+
+/// Grupo Tema: um botão com menu por família do catálogo, lido do `CatalogoDeTemas` da casca.
+fn grupo_tema() -> Grupo {
+    let familias = crate::temas::familias_embutidas();
+    let mut g = Grupo::novo("exibir.tema", "Tema", &[]);
+    for i in 0..familias.len() {
+        g = g.media(crate::temas::Familia::id_da_acao(i));
+    }
+    g.icone(crate::temas::ICONE).prioridade(4)
 }
 
 impl AppCasca for AppDag {
@@ -1797,6 +1823,11 @@ impl AppCasca for AppDag {
 
     fn desenhar_pagina(&mut self, ui: &mut egui::Ui, rota: &Rota, _local: Local) {
         self.acordador.definir(ui.ctx());
+        if let Some(t) = bancada_casca::TemaAtivo::do_contexto(ui.ctx())
+            && t.tema.id != self.tema_ativo
+        {
+            self.tema_ativo.clone_from(&t.tema.id);
+        }
         self.processar_eventos();
         self.despachar_notificacoes(ui.ctx());
         if self.scan_ativo() {
@@ -1825,6 +1856,10 @@ impl AppCasca for AppDag {
     }
 
     fn ao_executar(&mut self, ctx: &egui::Context, id: &str) {
+        if let Some(pedido) = crate::temas::pedido_da_acao(id) {
+            bancada_casca::pedir(ctx, pedido);
+            return;
+        }
         self.acordador.definir(ctx);
         self.executar_acao(ctx, id);
         self.despachar_notificacoes(ctx);
@@ -1848,7 +1883,7 @@ impl AppCasca for AppDag {
 #[must_use]
 pub fn config() -> ConfigCasca {
     let mut c = ConfigCasca::nova(crate::TITULO, TOKENS, TEMAS);
-    c.tema_inicial = "salvia".into();
+    c.tema_inicial = TEMA_PADRAO.into();
     c.icones = crate::icones::familia();
     c.id_app = Some(dag_platform_linux::atalho::ID_APP.to_string());
     c.icone_janela = crate::janela::icone_embutido();
@@ -1860,7 +1895,11 @@ pub fn config() -> ConfigCasca {
 /// # Errors
 /// Tokens ou temas embutidos inválidos.
 pub fn montar(cfg: ConfigApp) -> Result<Casca<AppDag>, Box<dyn std::error::Error>> {
-    Ok(Casca::nova(AppDag::novo(cfg), config())?)
+    let mut c = config();
+    if let Some(arquivo) = cfg.preferencias.clone() {
+        c = c.arquivo_de_preferencias(arquivo);
+    }
+    Ok(Casca::nova(AppDag::novo(cfg), c)?)
 }
 
 /// Caminho do arquivo de trava do Catálogo (para mostrar nas páginas de Configurações).
@@ -1921,6 +1960,62 @@ mod testes {
             app.processar_eventos();
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn aba_exibir_lista_todo_tema_do_catalogo_e_escolher_pede_o_tema() {
+        let (_tmp, app) = app();
+        let acoes = ListaDeAcoes::nova(acoes_com_as_da_casca(&app)).unwrap();
+        let exibir = AppDag::lista_de_abas(None)
+            .into_iter()
+            .find(|a| a.id == "exibir")
+            .unwrap();
+        let grupo = exibir
+            .grupos
+            .iter()
+            .find(|g| g.id == "exibir.tema")
+            .expect("grupo Tema na aba Exibir");
+        // Os Temas alcançáveis pelos botões de família do grupo.
+        let alcancaveis: Vec<&str> = grupo
+            .acoes
+            .iter()
+            .filter_map(|id| acoes.get(id))
+            .flat_map(|f| f.itens_do_menu().iter().map(String::as_str))
+            .collect();
+        let catalogo = crate::temas::catalogo().unwrap();
+        assert!(catalogo.descricoes().len() >= 20);
+        for d in catalogo.descricoes() {
+            let id = crate::temas::id_da_acao_do_tema(&d.id);
+            assert!(
+                alcancaveis.contains(&id.as_str()),
+                "Tema {} fora da aba",
+                d.id
+            );
+            let acao = acoes.get(&id).expect("Ação do Tema na lista única");
+            assert!(acao.rotulo.starts_with(&d.nome));
+            assert_eq!(
+                acao.rotulo.ends_with("AAA"),
+                d.nivel_de_contraste() == bancada_casca::tema::NivelDeContraste::Aaa
+            );
+            assert_eq!(
+                crate::temas::pedido_da_acao(&acao.id),
+                Some(bancada_casca::Pedido::Tema(d.id.clone()))
+            );
+        }
+        assert_eq!(alcancaveis.len(), catalogo.descricoes().len());
+        assert!(validar_abas(&AppDag::lista_de_abas(None), &acoes).is_ok());
+    }
+
+    #[test]
+    fn tema_padrao_e_salvia_e_preferencias_so_com_arquivo() {
+        assert_eq!(config().tema_inicial, "salvia");
+        let (_tmp, app) = app();
+        assert_eq!(app.tema_ativo, "salvia");
+        assert!(
+            ConfigApp::com_caminho(PathBuf::from("x"))
+                .preferencias
+                .is_none()
+        );
     }
 
     #[test]

@@ -94,9 +94,9 @@ fn metadados_do_arquivo(
             .filter_map(|d| d.valor_novo.map(|v| (d.campo, v)))
             .collect();
     let melhor = |c: Campo| {
+        // `decisoes_do_alvo` devolve da mais nova para a mais antiga: vale a primeira.
         corrigidos
             .iter()
-            .rev()
             .find(|(k, _)| *k == c)
             .map(|(_, v)| (vec![v.clone()], 1.0_f32))
             .or_else(|| {

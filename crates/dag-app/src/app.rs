@@ -1697,14 +1697,20 @@ mod testes {
                 assert!(g.prioridade > 0, "grupo {} sem prioridade", g.id);
             }
         }
-        // Cada DefAcao declara o tamanho que o grupo do Ribbon usa.
+        // Cada DefAcao declara o tamanho que o grupo do Ribbon usa. Ações só do menu dividido
+        // não ocupam lugar no grupo, então não entram na conta.
         for p in paginas::todas()
             .into_iter()
             .chain(paginas::biblioteca::todas())
         {
             for dg in p.grupos {
                 let g = dg.grupo_do_ribbon();
-                let esperado: Vec<_> = dg.acoes.iter().map(|a| a.tamanho).collect();
+                let esperado: Vec<_> = dg
+                    .acoes
+                    .iter()
+                    .filter(|a| !paginas::SO_NO_MENU_DIVIDIDO.contains(&a.id))
+                    .map(|a| a.tamanho)
+                    .collect();
                 assert_eq!(g.tamanhos, esperado, "grupo {}", dg.id);
                 assert_eq!(g.prioridade, dg.prioridade);
             }
@@ -1741,6 +1747,30 @@ mod testes {
             scan.itens_do_menu(),
             ["varredura.full_scan_sem_hash", "varredura.fast_scan"]
         );
+    }
+
+    #[test]
+    fn acoes_do_menu_dividido_nao_ocupam_grupo_do_ribbon() {
+        let (_tmp, app) = app();
+        let acoes = app.lista_de_acoes();
+        let scan = acoes
+            .iter()
+            .find(|a| a.id == "varredura.full_scan")
+            .unwrap();
+        for id in ["varredura.full_scan_sem_hash", "varredura.fast_scan"] {
+            // Fora de todo grupo do Ribbon...
+            for aba in AppDag::lista_de_abas() {
+                for g in &aba.grupos {
+                    assert!(!g.acoes.iter().any(|a| a == id), "{id} no grupo {}", g.id);
+                }
+            }
+            // ...mas alcançável pelo menu do botão dividido.
+            assert!(
+                scan.itens_do_menu().iter().any(|m| m == id),
+                "{id} fora do menu"
+            );
+            assert!(acoes.iter().any(|a| a.id == id), "{id} fora da lista");
+        }
     }
 
     fn habilitada(app: &AppDag, id: &str) -> bool {

@@ -41,12 +41,18 @@ pub struct DefGrupo {
     pub acoes: &'static [DefAcao],
 }
 
+/// Ações que só aparecem no menu de um botão dividido: continuam na lista de Ações (o menu
+/// precisa delas para rodar), mas não ocupam lugar no grupo do Ribbon.
+pub const SO_NO_MENU_DIVIDIDO: &[&str] = &["varredura.full_scan_sem_hash", "varredura.fast_scan"];
+
 impl DefGrupo {
     /// O grupo do Ribbon da casca, com o tamanho de cada Ação, o ícone e a prioridade.
+    /// Ações de `SO_NO_MENU_DIVIDIDO` ficam de fora.
     #[must_use]
     pub fn grupo_do_ribbon(&self) -> Grupo {
         self.acoes
             .iter()
+            .filter(|a| !SO_NO_MENU_DIVIDIDO.contains(&a.id))
             .fold(Grupo::novo(self.id, self.rotulo, &[]), |g, a| {
                 match a.tamanho {
                     TamanhoAcao::Grande => g.grande(a.id),

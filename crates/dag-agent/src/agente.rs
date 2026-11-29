@@ -128,6 +128,9 @@ pub struct Agente {
     pub(crate) catalogo: Catalogo,
     caminho: PathBuf,
     guarda: Option<GuardaEscritor>,
+    /// Agente-par de uma faixa do servidor (ADR 0009, incremento 4): grava no mesmo processo que
+    /// já tem a trava de escritor, por conexão própria.
+    par_do_escritor: bool,
     pub(crate) controle: ControleScan,
     /// Chaves Varredura, Leitura de Livros e IA (ADR 0009), lidas do Catálogo ao abrir.
     pub(crate) chaves: Arc<Chaves>,
@@ -152,7 +155,7 @@ impl fmt::Debug for Agente {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Agente")
             .field("caminho", &self.caminho)
-            .field("escritor", &self.guarda.is_some())
+            .field("escritor", &self.eh_escritor())
             .finish_non_exhaustive()
     }
 }
@@ -216,6 +219,7 @@ impl Agente {
             catalogo,
             caminho,
             guarda,
+            par_do_escritor: false,
             controle: ControleScan::novo(),
             chaves,
             autopausa,
@@ -228,6 +232,40 @@ impl Agente {
             cofre,
             biblio: crate::biblioteca::ContextoBiblioteca::default(),
         }
+    }
+
+    /// Agente-par para outra faixa de trabalho do mesmo servidor (ADR 0009, incremento 4): conexão
+    /// própria ao Catálogo (WAL, `busy_timeout`) e **controle próprio** (pausa e cancelamento
+    /// valem por trabalho), compartilhando Chaves, Autopausa, parâmetros, Cofre, Dispositivos e
+    /// os pontos de encaixe da curadoria. Só o escritor original pode gerar pares: a trava de
+    /// escritor único é do processo, não da conexão.
+    ///
+    /// # Errors
+    /// Esta instância não é a escritora, ou falha do Catálogo.
+    pub fn abrir_par(&self) -> Result<Self, ErroAgente> {
+        if self.guarda.is_none() {
+            return Err(ErroAgente::Invalido(
+                "só o escritor gera agentes-par".to_string(),
+            ));
+        }
+        let catalogo = Catalogo::abrir(&self.caminho)?;
+        Ok(Self {
+            catalogo,
+            caminho: self.caminho.clone(),
+            guarda: None,
+            par_do_escritor: true,
+            controle: ControleScan::novo(),
+            chaves: Arc::clone(&self.chaves),
+            autopausa: Arc::clone(&self.autopausa),
+            parametros: Arc::clone(&self.parametros),
+            progresso: None,
+            volumes_fixos: self.volumes_fixos.clone(),
+            autor: self.autor,
+            dispositivos: Arc::clone(&self.dispositivos),
+            opcoes_hash: self.opcoes_hash,
+            cofre: Arc::clone(&self.cofre),
+            biblio: self.biblio.par(),
+        })
     }
 
     /// Usa outro chaveiro do sistema no Cofre de Senhas (testes passam um falso em memória).
@@ -391,7 +429,7 @@ impl Agente {
     /// Esta instância é a escritora?
     #[must_use]
     pub fn eh_escritor(&self) -> bool {
-        self.guarda.is_some()
+        self.guarda.is_some() || self.par_do_escritor
     }
 
     /// Executa um [`Pedido`] com o autor dele (GUI, CLI ou MCP).
@@ -410,15 +448,14 @@ impl Agente {
     fn tentar(&mut self, comando: Comando) -> Result<Resposta, ErroAgente> {
         if let Comando::Servico { acao } = &comando {
             let con = self
-                .guarda
-                .is_some()
+                .eh_escritor()
                 .then(|| self.catalogo.armazem().conexao());
             return Ok(crate::servico::executar(*acao, &self.caminho, con));
         }
         if let Some(n) = incremento_pendente(&comando) {
             return Err(ErroAgente::NaoImplementado(n));
         }
-        if self.guarda.is_none() && !somente_leitura(&comando) {
+        if !self.eh_escritor() && !somente_leitura(&comando) {
             return Err(ErroAgente::Invalido(
                 "agente aberto só para leitura não executa este comando".into(),
             ));

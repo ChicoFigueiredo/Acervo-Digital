@@ -365,12 +365,16 @@ impl VisaoJobs {
 }
 
 /// O trabalho que a interface acompanha: o primeiro que não é o monitor, com preferência pelo que
-/// já saiu da fila (o agente executa um por vez).
+/// já saiu da fila. O agente roda um trabalho por Chave ao mesmo tempo (ADR 0009): com vários em
+/// curso, o de varredura vem antes (é o que os controles da página de varredura pausam e
+/// cancelam), depois os demais por ordem de criação.
 #[must_use]
 pub fn job_em_foco(jobs: &[JobInfo]) -> Option<&JobInfo> {
     let candidatos = || jobs.iter().filter(|j| j.tipo != TipoJob::Monitor);
-    candidatos()
-        .find(|j| j.estado != EstadoJob::Enfileirado)
+    let em_curso = || candidatos().filter(|j| j.estado != EstadoJob::Enfileirado);
+    em_curso()
+        .find(|j| j.tipo != TipoJob::Biblioteca)
+        .or_else(|| em_curso().next())
         .or_else(|| candidatos().next())
 }
 
@@ -568,5 +572,19 @@ mod tests {
         assert_eq!(v["evento"], "job_iniciado");
         assert_eq!(v["job"]["origem"], "cli");
         assert_eq!(serde_json::from_value::<EventoAgente>(v).unwrap(), e);
+    }
+
+    #[test]
+    fn foco_prefere_a_varredura_em_curso_a_curadoria_em_curso() {
+        let mut leitura = job(1, EstadoJob::Executando);
+        leitura.tipo = TipoJob::Biblioteca;
+        let mut abertura = job(2, EstadoJob::Executando);
+        abertura.tipo = TipoJob::Abertura;
+        let fila = job(3, EstadoJob::Enfileirado);
+        let todos = [leitura.clone(), abertura, fila];
+        assert_eq!(job_em_foco(&todos).unwrap().id, 2);
+        // Sem varredura em curso, a curadoria em curso vem antes do que espera na fila.
+        let so_leitura = [job(3, EstadoJob::Enfileirado), leitura];
+        assert_eq!(job_em_foco(&so_leitura).unwrap().id, 1);
     }
 }

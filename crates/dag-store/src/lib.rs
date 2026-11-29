@@ -152,7 +152,9 @@ pub const LIMITE_WAL_BYTES: i64 = 256 * 1024 * 1024;
 
 fn pragmas() -> Pragmas {
     Pragmas {
-        espera_ocupado: Duration::from_secs(30),
+        // 5 min: com duas faixas gravando, a Leitura de Livros espera em vez de falhar enquanto a
+        // Varredura reconstrói os Grupos de Duplicados (uma transação longa; ADR 0009, inc. 4).
+        espera_ocupado: Duration::from_secs(300),
         ..Pragmas::default()
     }
 }

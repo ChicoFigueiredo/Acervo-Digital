@@ -77,6 +77,22 @@ pub(crate) struct ContextoBiblioteca {
     pub vocab: Option<Arc<vocab::CacheVocab>>,
 }
 
+impl ContextoBiblioteca {
+    /// Cópia para um agente-par: os mesmos pontos de encaixe (extrator, IA, executor, relógio),
+    /// sem o estado de cadência de mensagens.
+    pub(crate) fn par(&self) -> Self {
+        Self {
+            extrator: Arc::clone(&self.extrator),
+            ia: self.ia.clone(),
+            executor: self.executor.clone(),
+            processos: self.processos.clone(),
+            relogio: self.relogio.clone(),
+            ultima_mensagem: None,
+            vocab: self.vocab.clone(),
+        }
+    }
+}
+
 impl Default for ContextoBiblioteca {
     fn default() -> Self {
         Self {

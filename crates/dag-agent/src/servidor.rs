@@ -1,11 +1,17 @@
 //! O agente em segundo plano (spec §6, §7 modos 2–3, §11): único escritor do Catálogo, serve
 //! um socket Unix protegido e, opcionalmente, monitora as raízes catalogadas.
 //!
-//! * Um thread **trabalhador** é o dono do [`Agente`] escritor e executa a fila de pedidos em
-//!   série; o monitor roda quando a fila está vazia e cede o lugar a qualquer pedido novo.
+//! * Três **faixas** de trabalho (ADR 0009, incremento 4), cada uma com thread, fila e conexão
+//!   própria ao Catálogo: **Varredura** (varreduras, hash, verificação, contêineres, Abertura,
+//!   lixeira e o monitor), **Leitura de Livros** (curadoria) e **Geral** (o que não é de nenhuma
+//!   Chave: marcações, decisões, backup). Dentro de uma faixa a fila é serial e em ordem; faixas
+//!   diferentes rodam ao mesmo tempo. O processo continua sendo o único escritor: a trava é uma
+//!   só, e os pares da faixa gravam por conexões próprias (WAL, `busy_timeout`).
+//!   O monitor roda quando a fila da Varredura está vazia e cede o lugar a qualquer pedido dela.
 //! * O **caminho de controle** não passa pela fila: `Pausar`, `Retomar`, `Cancelar` agem na
-//!   alça atômica do trabalho em curso, e `Status`, `SaudeMonitor` e as demais leituras vão para
-//!   uma segunda conexão somente-leitura. Respondem na hora mesmo durante uma varredura.
+//!   alça atômica do trabalho em curso (cada faixa tem a sua), e `Status`, `SaudeMonitor` e as
+//!   demais leituras vão para uma conexão somente-leitura. Respondem na hora mesmo durante uma
+//!   varredura.
 //! * Cada conexão é aceita só se o uid do par (`SO_PEERCRED`) for o do dono do processo.
 
 use std::collections::{HashMap, HashSet};
@@ -126,6 +132,55 @@ enum Ocupacao {
     Monitor,
 }
 
+/// Faixa de trabalho (ADR 0009, incremento 4): uma fila serial, uma thread, uma conexão.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Faixa {
+    /// Chave Varredura: Full e Fast Scan, hash, verificação, contêineres, Abertura, monitor e
+    /// movimentos de lixeira (mexem na árvore que a varredura lê).
+    Varredura,
+    /// Chave Leitura de Livros: processar, extração e o restante da curadoria longa.
+    Leitura,
+    /// Sem Chave: marcações, decisões, backup, regras. Serial entre si.
+    Geral,
+}
+
+impl Faixa {
+    /// Em ordem de preferência para o controle sem id (a varredura primeiro).
+    const TODAS: [Faixa; 3] = [Faixa::Varredura, Faixa::Leitura, Faixa::Geral];
+
+    const fn i(self) -> usize {
+        self as usize
+    }
+
+    const fn nome(self) -> &'static str {
+        match self {
+            Faixa::Varredura => "varredura",
+            Faixa::Leitura => "leitura",
+            Faixa::Geral => "geral",
+        }
+    }
+}
+
+/// A faixa que governa o pedido.
+fn faixa_do(comando: &Comando) -> Faixa {
+    match comando {
+        Comando::IniciarScan { .. }
+        | Comando::Retomar { .. }
+        | Comando::VerificarIntegridade { .. }
+        | Comando::ReconstruirDuplicados
+        | Comando::LerConteineres
+        | Comando::ResolverPedido { .. }
+        | Comando::TentarDeNovo { .. }
+        | Comando::CofreAdicionar { .. }
+        | Comando::Monitorar { .. }
+        | Comando::MoverParaLixeira { .. }
+        | Comando::RestaurarDaLixeira { .. } => Faixa::Varredura,
+        // Só os trabalhos longos da curadoria: o resto (decidir, priorizar...) é Geral.
+        c if crate::biblioteca::e_trabalho_longo_biblioteca(c) => Faixa::Leitura,
+        _ => Faixa::Geral,
+    }
+}
+
 #[derive(Debug)]
 struct Estado {
     ocupacao: Ocupacao,
@@ -147,13 +202,24 @@ struct Trabalho {
     job: Option<u64>,
 }
 
+/// O que é de uma faixa: controle do trabalho em curso, estado e fila.
+struct EstadoFaixa {
+    /// Pausa, retomada e cancelamento do trabalho desta faixa (o `controle` do agente dela).
+    controle: ControleScan,
+    estado: Mutex<Estado>,
+    fila: Mutex<Option<Sender<Trabalho>>>,
+}
+
 struct Compartilhado {
     catalogo: PathBuf,
     monitor: bool,
     abertura: PoliticaAbertura,
     uid: u32,
     parar: AtomicBool,
-    controle: ControleScan,
+    /// Indexado por [`Faixa::i`].
+    faixas: [EstadoFaixa; 3],
+    /// Threads de faixa ainda de pé.
+    faixas_vivas: AtomicUsize,
     /// Chaves Varredura, Leitura de Livros e IA (ADR 0009): respostas imediatas, fora da fila.
     chaves: Arc<Chaves>,
     /// Regra de Autopausa da IA: limites editáveis, respondidos na hora.
@@ -163,13 +229,11 @@ struct Compartilhado {
     parametros: Arc<Parametros>,
     /// Cofre de Senhas (a senha do servidor Calibre entra por `BibliotecaConfigDefinir`).
     cofre: Arc<CofreLazy>,
-    estado: Mutex<Estado>,
-    fila: Mutex<Option<Sender<Trabalho>>>,
     leitor: Mutex<Option<Agente>>,
     conexoes: AtomicUsize,
     registro: Registro,
     /// Quem espera na fila de cada trabalho ainda não iniciado (para cancelá-lo na fila).
-    pendentes: Mutex<HashMap<u64, Sender<Saida>>>,
+    pendentes: Mutex<HashMap<u64, (Faixa, Sender<Saida>)>>,
     /// Trabalhos cancelados na fila: o trabalhador os pula.
     cancelados: Mutex<HashSet<u64>>,
     /// O que o agente sabe do monitor agora (situação, motivo): a verdade viva que se sobrepõe ao
@@ -194,7 +258,7 @@ pub struct Servidor {
     comp: Arc<Compartilhado>,
     socket: PathBuf,
     aceitador: Option<JoinHandle<()>>,
-    trabalhador: Option<JoinHandle<()>>,
+    trabalhadores: Vec<JoinHandle<()>>,
     vigia: Option<JoinHandle<()>>,
     vigia_exe: Option<JoinHandle<()>>,
 }
@@ -214,16 +278,44 @@ impl Servidor {
     /// [`ErroAgente::EscritorOcupado`] se outro processo já escreve; E/S do socket; se já há um
     /// agente respondendo no socket.
     pub fn iniciar(cfg: ConfigServidor) -> Result<Servidor, ErroAgente> {
+        Self::iniciar_com(cfg, |a| a)
+    }
+
+    /// Como [`iniciar`](Self::iniciar), deixando `ajustar` configurar o agente escritor (extrator
+    /// de livros, IA, executor do Calibre...) antes de as faixas derivarem os pares dele.
+    ///
+    /// # Errors
+    /// As de [`iniciar`](Self::iniciar).
+    pub fn iniciar_com(
+        cfg: ConfigServidor,
+        ajustar: impl FnOnce(Agente) -> Agente,
+    ) -> Result<Servidor, ErroAgente> {
         let mut agente = Agente::abrir(&cfg.catalogo)?
             .silencioso()
             .com_opcoes_hash(cfg.opcoes_hash)?;
         if let Some(v) = &cfg.volumes_fixos {
             agente = agente.com_volumes_fixos(v.clone());
         }
+        let agente = ajustar(agente);
+        // Um agente por faixa: o escritor atende a Varredura; os pares (conexão e controle
+        // próprios) atendem a Leitura de Livros e o Geral.
+        let par_leitura = agente.abrir_par()?.silencioso();
+        let par_geral = agente.abrir_par()?.silencioso();
         let listener = preparar_socket(&cfg.socket)?;
         let catalogo = fs::canonicalize(&cfg.catalogo).unwrap_or_else(|_| cfg.catalogo.clone());
         let uid_proprio = rustix::process::getuid().as_raw();
-        let (tx, rx) = mpsc::channel();
+        let (tx_v, rx_v) = mpsc::channel();
+        let (tx_l, rx_l) = mpsc::channel();
+        let (tx_g, rx_g) = mpsc::channel();
+        let faixa = |controle: ControleScan, tx| EstadoFaixa {
+            controle,
+            estado: Mutex::new(Estado {
+                ocupacao: Ocupacao::Ocioso,
+                execucao: None,
+                job: None,
+            }),
+            fila: Mutex::new(Some(tx)),
+        };
         let comp = Arc::new(Compartilhado {
             catalogo,
             monitor: cfg.monitor,
@@ -233,17 +325,16 @@ impl Servidor {
             },
             uid: cfg.uid_aceito.unwrap_or(uid_proprio),
             parar: AtomicBool::new(false),
-            controle: agente.controle(),
+            faixas_vivas: AtomicUsize::new(3),
+            faixas: [
+                faixa(agente.controle(), tx_v),
+                faixa(par_leitura.controle(), tx_l),
+                faixa(par_geral.controle(), tx_g),
+            ],
             chaves: agente.chaves(),
             autopausa: agente.autopausa(),
             parametros: agente.parametros(),
             cofre: agente.cofre(),
-            estado: Mutex::new(Estado {
-                ocupacao: Ocupacao::Ocioso,
-                execucao: None,
-                job: None,
-            }),
-            fila: Mutex::new(Some(tx)),
             leitor: Mutex::new(
                 Agente::abrir_leitura(&cfg.catalogo)
                     .ok()
@@ -287,13 +378,20 @@ impl Servidor {
             None,
             EstadoJob::Executando,
         );
-        let trabalhador = {
+        let mut trabalhadores = Vec::new();
+        for (faixa, agente, rx, abertura) in [
+            (Faixa::Varredura, agente, rx_v, Some(job_abertura)),
+            (Faixa::Leitura, par_leitura, rx_l, None),
+            (Faixa::Geral, par_geral, rx_g, None),
+        ] {
             let comp = Arc::clone(&comp);
-            std::thread::Builder::new()
-                .name("dag-agente-trabalho".into())
-                .spawn(move || trabalhar(agente, &rx, &comp, job_abertura))
-                .map_err(|e| ErroAgente::es("iniciar thread de trabalho", e))?
-        };
+            trabalhadores.push(
+                std::thread::Builder::new()
+                    .name(format!("dag-agente-{}", faixa.nome()))
+                    .spawn(move || trabalhar(agente, &rx, &comp, faixa, abertura))
+                    .map_err(|e| ErroAgente::es("iniciar thread de trabalho", e))?,
+            );
+        }
         let vigia = {
             let comp = Arc::clone(&comp);
             std::thread::Builder::new()
@@ -330,7 +428,7 @@ impl Servidor {
             comp,
             socket: cfg.socket,
             aceitador: Some(aceitador),
-            trabalhador: Some(trabalhador),
+            trabalhadores,
             vigia: Some(vigia),
             vigia_exe,
         })
@@ -344,7 +442,7 @@ impl Servidor {
     /// As threads principais ainda estão de pé?
     #[must_use]
     pub fn ativo(&self) -> bool {
-        self.trabalhador.as_ref().is_some_and(|t| !t.is_finished())
+        self.trabalhadores.iter().all(|t| !t.is_finished())
             && self.aceitador.as_ref().is_some_and(|t| !t.is_finished())
     }
 
@@ -379,17 +477,17 @@ impl Servidor {
             return;
         }
         // Fecha a fila e cancela com o mesmo critério do enfileiramento (sob a trava).
-        {
-            let _e = travar(&self.comp.estado);
-            travar(&self.comp.fila).take();
+        for f in &self.comp.faixas {
+            let _e = travar(&f.estado);
+            travar(&f.fila).take();
             // Encerramento, não decisão do usuário: o que estava rodando fica `interrompida` e
             // continua sozinho na próxima abertura.
-            self.comp.controle.encerrar();
+            f.controle.encerrar();
         }
         if let Some(t) = self.aceitador.take() {
             let _ = t.join();
         }
-        if let Some(t) = self.trabalhador.take() {
+        for t in self.trabalhadores.drain(..) {
             let _ = t.join();
         }
         if let Some(t) = self.vigia.take() {
@@ -700,9 +798,11 @@ impl Compartilhado {
             Comando::Retomar {
                 execucao: Some(id), ..
             } => {
-                let e = travar(&self.estado);
+                // Execuções são da Varredura.
+                let f = &self.faixas[Faixa::Varredura.i()];
+                let e = travar(&f.estado);
                 let pausado = e.ocupacao == Ocupacao::Trabalho
-                    && self.controle.estado() == EstadoControle::Pausado
+                    && f.controle.estado() == EstadoControle::Pausado
                     && e.execucao.is_none_or(|a| a == id.0);
                 drop(e);
                 pausado.then(|| self.controlar(Controle::Continuar, Some(*id), None))
@@ -880,19 +980,30 @@ impl Compartilhado {
     }
 
     /// Pausa, retoma ou cancela o trabalho em curso (`execucao` e `job` só conferem que é o
-    /// esperado).
+    /// esperado). Com mais de um trabalho rodando (uma faixa cada), `execucao` aponta a
+    /// Varredura (só ela tem execuções); sem ela, vale o primeiro em curso, a varredura antes
+    /// da curadoria. Para escolher um trabalho com precisão, use o id (`PausarJob` etc.).
     fn controlar(
         &self,
         acao: Controle,
         execucao: Option<dag_core::ExecucaoId>,
         job: Option<u64>,
     ) -> Resposta {
-        let e = travar(&self.estado);
-        self.controlar_em_curso(&e, acao, execucao, job)
+        let faixa = if execucao.is_some() {
+            Faixa::Varredura
+        } else {
+            Faixa::TODAS
+                .into_iter()
+                .find(|f| travar(&self.faixas[f.i()].estado).ocupacao == Ocupacao::Trabalho)
+                .unwrap_or(Faixa::Varredura)
+        };
+        let e = travar(&self.faixas[faixa.i()].estado);
+        self.controlar_em_curso(faixa, &e, acao, execucao, job)
     }
 
     fn controlar_em_curso(
         &self,
+        faixa: Faixa,
         e: &Estado,
         acao: Controle,
         execucao: Option<dag_core::ExecucaoId>,
@@ -918,20 +1029,21 @@ impl Compartilhado {
             ))
             .para_resposta();
         }
+        let controle = &self.faixas[faixa.i()].controle;
         let (mensagem, estado) = match acao {
             Controle::Pausar => {
-                self.controle.pausar();
+                controle.pausar();
                 (
                     "varredura pausando (checkpoint no próximo ponto seguro)",
                     EstadoJob::Pausado,
                 )
             }
             Controle::Continuar => {
-                self.controle.continuar();
+                controle.continuar();
                 ("varredura retomada", EstadoJob::Executando)
             }
             Controle::Cancelar => {
-                self.controle.cancelar();
+                controle.cancelar();
                 (
                     "varredura cancelando (o que já foi lido é gravado; dá para retomar)",
                     EstadoJob::Cancelando,
@@ -946,41 +1058,48 @@ impl Compartilhado {
         }
     }
 
-    /// Controle por id de trabalho (qualquer cliente age em qualquer trabalho).
+    /// Controle por id de trabalho (qualquer cliente age em qualquer trabalho, em qualquer
+    /// faixa).
     fn controlar_job(&self, acao: Controle, job: u64) -> Resposta {
-        // Segura a trava do estado: o trabalhador tira o trabalho da fila sob a mesma trava.
-        let e = travar(&self.estado);
-        let Some(info) = self.registro.job(job) else {
+        if self.registro.job(job).is_none() {
             return ErroAgente::NaoEncontrado(format!(
                 "o trabalho {job} não existe ou já terminou (veja `dag jobs`)"
             ))
             .para_resposta();
-        };
-        if e.job == Some(job) {
-            return self.controlar_em_curso(&e, acao, None, Some(job));
         }
-        if info.estado != EstadoJob::Enfileirado {
-            return ErroAgente::NaoEncontrado(format!("o trabalho {job} não está em andamento"))
+        // Cada faixa é conferida sob a trava do estado dela: o trabalhador tira o trabalho da
+        // fila (e passa a `e.job`) na mesma seção crítica.
+        for faixa in Faixa::TODAS {
+            let e = travar(&self.faixas[faixa.i()].estado);
+            if e.job == Some(job) {
+                return self.controlar_em_curso(faixa, &e, acao, None, Some(job));
+            }
+            if !travar(&self.pendentes)
+                .get(&job)
+                .is_some_and(|(f, _)| *f == faixa)
+            {
+                continue;
+            }
+            if !matches!(acao, Controle::Cancelar) {
+                return ErroAgente::Invalido(format!(
+                    "o trabalho {job} ainda está na fila; só dá para cancelá-lo"
+                ))
                 .para_resposta();
+            }
+            travar(&self.cancelados).insert(job);
+            let resposta = Resposta::Erro {
+                codigo: "cancelado".into(),
+                mensagem: format!("o trabalho {job} foi cancelado antes de começar"),
+            };
+            if let Some((_, tx)) = travar(&self.pendentes).remove(&job) {
+                let _ = tx.send(Saida::Resposta(Box::new(resposta.clone())));
+            }
+            self.registro.finalizar(job, &resposta);
+            return Resposta::Ok {
+                mensagem: Some(format!("trabalho {job} cancelado na fila")),
+            };
         }
-        if !matches!(acao, Controle::Cancelar) {
-            return ErroAgente::Invalido(format!(
-                "o trabalho {job} ainda está na fila; só dá para cancelá-lo"
-            ))
-            .para_resposta();
-        }
-        travar(&self.cancelados).insert(job);
-        let resposta = Resposta::Erro {
-            codigo: "cancelado".into(),
-            mensagem: format!("o trabalho {job} foi cancelado antes de começar"),
-        };
-        if let Some(tx) = travar(&self.pendentes).remove(&job) {
-            let _ = tx.send(Saida::Resposta(Box::new(resposta.clone())));
-        }
-        self.registro.finalizar(job, &resposta);
-        Resposta::Ok {
-            mensagem: Some(format!("trabalho {job} cancelado na fila")),
-        }
+        ErroAgente::NaoEncontrado(format!("o trabalho {job} não está em andamento")).para_resposta()
     }
 
     fn ler(&self, pedido: Pedido) -> Resposta {
@@ -1045,11 +1164,13 @@ impl Compartilhado {
         }
     }
 
-    /// Põe o pedido na fila (e no registro, se for um trabalho longo); o monitor interno cede o
-    /// lugar.
+    /// Põe o pedido na fila da faixa que o governa (e no registro, se for um trabalho longo);
+    /// o monitor interno cede o lugar a quem chega na fila da Varredura.
     fn enfileirar(&self, pedido: Pedido, saida: Sender<Saida>) -> Result<(), Box<Resposta>> {
-        let e = travar(&self.estado);
-        let fila = travar(&self.fila);
+        let faixa = faixa_do(&pedido.comando);
+        let f = &self.faixas[faixa.i()];
+        let e = travar(&f.estado);
+        let fila = travar(&f.fila);
         let Some(tx) = fila.as_ref() else {
             return Err(Box::new(encerrando()));
         };
@@ -1063,7 +1184,7 @@ impl Compartilhado {
             )
         });
         if let Some(j) = job {
-            travar(&self.pendentes).insert(j, saida.clone());
+            travar(&self.pendentes).insert(j, (faixa, saida.clone()));
         }
         if tx.send(Trabalho { pedido, saida, job }).is_err() {
             if let Some(j) = job {
@@ -1073,7 +1194,7 @@ impl Compartilhado {
             return Err(Box::new(encerrando()));
         }
         if e.ocupacao == Ocupacao::Monitor {
-            self.controle.cancelar();
+            f.controle.cancelar();
         }
         Ok(())
     }
@@ -1165,22 +1286,28 @@ enum Passo {
     Esperar,
 }
 
+/// Laço de uma faixa. Só a Varredura roda a Abertura (`job_abertura`) e o monitor.
 fn trabalhar(
     mut agente: Agente,
     rx: &Receiver<Trabalho>,
     comp: &Arc<Compartilhado>,
-    job_abertura: u64,
+    faixa: Faixa,
+    job_abertura: Option<u64>,
 ) {
-    let mut tentar_monitor = comp.monitor;
+    let f = &comp.faixas[faixa.i()];
+    let com_monitor = comp.monitor && faixa == Faixa::Varredura;
+    let mut tentar_monitor = com_monitor;
     let mut pendente: Option<Trabalho> = None;
     let mut ultimo_erro_monitor: Option<String> = None;
-    recuperar_ao_abrir(&mut agente, comp, job_abertura);
-    if comp.monitor {
+    if let Some(job) = job_abertura {
+        recuperar_ao_abrir(&mut agente, comp, job);
+    }
+    if com_monitor {
         comp.definir_monitor("iniciando", None);
     }
     loop {
         let passo = {
-            let mut e = travar(&comp.estado);
+            let mut e = travar(&f.estado);
             if comp.parar.load(Ordering::SeqCst) {
                 Passo::Sair
             } else {
@@ -1196,7 +1323,7 @@ fn trabalhar(
                             e.ocupacao = Ocupacao::Trabalho;
                             e.execucao = None;
                             e.job = t.job;
-                            comp.controle.reiniciar();
+                            f.controle.reiniciar();
                             if let Some(j) = t.job {
                                 comp.registro.iniciar(j);
                             }
@@ -1209,7 +1336,7 @@ fn trabalhar(
                         e.ocupacao = Ocupacao::Monitor;
                         e.execucao = None;
                         e.job = None;
-                        comp.controle.reiniciar();
+                        f.controle.reiniciar();
                         Passo::Monitor
                     }
                     Err(mpsc::TryRecvError::Empty) => Passo::Esperar,
@@ -1220,27 +1347,27 @@ fn trabalhar(
             Passo::Sair => break,
             Passo::Pular => {}
             Passo::Trabalho(t) => {
-                if comp.monitor {
+                if com_monitor {
                     comp.definir_monitor(
                         "pausado_por_trabalho",
                         Some("o escritor está ocupado com um trabalho do agente".into()),
                     );
                 }
-                rodar(&mut agente, comp, t);
-                tentar_monitor = comp.monitor;
-                if comp.monitor {
+                rodar(&mut agente, comp, faixa, t);
+                tentar_monitor = com_monitor;
+                if com_monitor {
                     comp.definir_monitor("iniciando", None);
                 }
             }
             Passo::Monitor => {
                 rodar_monitor(&mut agente, comp, &mut ultimo_erro_monitor);
-                let mut e = travar(&comp.estado);
+                let mut e = travar(&f.estado);
                 e.ocupacao = Ocupacao::Ocioso;
                 e.job = None;
             }
             Passo::Esperar => match rx.recv_timeout(REPETIR_MONITOR) {
                 Ok(t) => pendente = Some(t),
-                Err(RecvTimeoutError::Timeout) => tentar_monitor = comp.monitor,
+                Err(RecvTimeoutError::Timeout) => tentar_monitor = com_monitor,
                 Err(RecvTimeoutError::Disconnected) => break,
             },
         }
@@ -1259,13 +1386,17 @@ fn trabalhar(
         }
         let _ = t.saida.send(Saida::Resposta(Box::new(encerrando())));
     }
-    agente.checkpoint();
+    // A última faixa a sair consolida o WAL (com outra ainda gravando, o checkpoint só atrasaria).
+    if comp.faixas_vivas.fetch_sub(1, Ordering::SeqCst) == 1 {
+        agente.checkpoint();
+    }
 }
 
 /// Callback de progresso de um trabalho: guarda no registro (que avisa quem assina) e, se
 /// `saida` existir, repassa a quem pediu, ambos na mesma cadência limitada.
 fn progresso_do_job(
     comp: &Arc<Compartilhado>,
+    faixa: Faixa,
     job: Option<u64>,
     saida: Option<Sender<Saida>>,
     base: Option<crate::agente::CallbackProgresso>,
@@ -1274,7 +1405,7 @@ fn progresso_do_job(
     let c = Arc::clone(comp);
     Arc::new(move |p: &Progresso| {
         if let Progresso::Inventario(i) | Progresso::Reconciliacao(i) = p {
-            travar(&c.estado).execucao = Some(i.execucao.0);
+            travar(&c.faixas[faixa.i()].estado).execucao = Some(i.execucao.0);
             if let Some(j) = job {
                 c.registro.definir_execucao(j, i.execucao.0);
             }
@@ -1301,14 +1432,16 @@ fn recuperar_ao_abrir(agente: &mut Agente, comp: &Arc<Compartilhado>, job: u64) 
         return;
     }
     {
-        let mut e = travar(&comp.estado);
+        let f = &comp.faixas[Faixa::Varredura.i()];
+        let mut e = travar(&f.estado);
         e.ocupacao = Ocupacao::Trabalho;
         e.execucao = None;
         e.job = Some(job);
-        comp.controle.reiniciar();
+        f.controle.reiniciar();
     }
     agente.definir_progresso(Some(progresso_do_job(
         comp,
+        Faixa::Varredura,
         Some(job),
         None,
         Some(progresso_stderr()),
@@ -1331,7 +1464,7 @@ fn recuperar_ao_abrir(agente: &mut Agente, comp: &Arc<Compartilhado>, job: u64) 
     };
     agente.definir_progresso(None);
     {
-        let mut e = travar(&comp.estado);
+        let mut e = travar(&comp.faixas[Faixa::Varredura.i()].estado);
         e.ocupacao = Ocupacao::Ocioso;
         e.execucao = None;
         e.job = None;
@@ -1339,13 +1472,19 @@ fn recuperar_ao_abrir(agente: &mut Agente, comp: &Arc<Compartilhado>, job: u64) 
     comp.registro.finalizar(job, &resposta);
 }
 
-fn rodar(agente: &mut Agente, comp: &Arc<Compartilhado>, t: Trabalho) {
+fn rodar(agente: &mut Agente, comp: &Arc<Compartilhado>, faixa: Faixa, t: Trabalho) {
     let Trabalho { pedido, saida, job } = t;
-    agente.definir_progresso(Some(progresso_do_job(comp, job, Some(saida.clone()), None)));
+    agente.definir_progresso(Some(progresso_do_job(
+        comp,
+        faixa,
+        job,
+        Some(saida.clone()),
+        None,
+    )));
     let r = agente.executar_pedido(pedido);
     agente.definir_progresso(None);
     {
-        let mut e = travar(&comp.estado);
+        let mut e = travar(&comp.faixas[faixa.i()].estado);
         e.ocupacao = Ocupacao::Ocioso;
         e.execucao = None;
         e.job = None;
@@ -1367,7 +1506,7 @@ fn rodar_monitor(agente: &mut Agente, comp: &Arc<Compartilhado>, ultimo_erro: &m
             None,
             EstadoJob::Executando,
         );
-        travar(&comp.estado).job = Some(j);
+        travar(&comp.faixas[Faixa::Varredura.i()].estado).job = Some(j);
         j
     });
     comp.definir_monitor("iniciando", None);

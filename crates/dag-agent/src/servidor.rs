@@ -298,11 +298,25 @@ impl Servidor {
         if let Some(v) = &cfg.volumes_fixos {
             agente = agente.com_volumes_fixos(v.clone());
         }
-        let agente = ajustar(agente);
+        let agente = ajustar(agente).com_espera_paciente("varredura")?;
+        // Jobs `em_andamento` de um agente que morreu voltam à fila já na partida, antes de
+        // qualquer faixa existir (depois, só o `processar` da faixa Leitura os pega).
+        match agente.reclamar_orfaos() {
+            Ok(0) => {}
+            Ok(n) => eprintln!("agente: {n} job(s) bibliográfico(s) órfão(s) voltaram à fila"),
+            Err(e) => eprintln!("agente: não consegui devolver os jobs órfãos à fila: {e}"),
+        }
         // Um agente por faixa: o escritor atende a Varredura; os pares (conexão e controle
-        // próprios) atendem a Leitura de Livros e o Geral.
-        let par_leitura = agente.abrir_par()?.silencioso();
-        let par_geral = agente.abrir_par()?.silencioso();
+        // próprios) atendem a Leitura de Livros e o Geral. Todas esperam o lock do Catálogo sem
+        // desistir enquanto o trabalho não for cancelado.
+        let par_leitura = agente
+            .abrir_par()?
+            .silencioso()
+            .com_espera_paciente("leitura")?;
+        let par_geral = agente
+            .abrir_par()?
+            .silencioso()
+            .com_espera_paciente("geral")?;
         let listener = preparar_socket(&cfg.socket)?;
         let catalogo = fs::canonicalize(&cfg.catalogo).unwrap_or_else(|_| cfg.catalogo.clone());
         let uid_proprio = rustix::process::getuid().as_raw();

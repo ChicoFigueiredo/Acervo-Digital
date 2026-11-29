@@ -78,6 +78,12 @@ pub enum ErroDuplicados {
     },
 }
 
+impl crate::espera::Transitorio for ErroDuplicados {
+    fn transitorio(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if crate::espera::Transitorio::transitorio(e))
+    }
+}
+
 impl ErroDuplicados {
     /// Código estável para máquinas.
     #[must_use]

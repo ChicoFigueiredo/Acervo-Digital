@@ -3109,3 +3109,146 @@ fn autopausa_nunca_religa_pausa_do_usuario_e_a_config_persiste() {
     let a = e.agente(Autor::Gui);
     assert_eq!(a.autopausa().config(), config);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Faixas concorrentes: órfãos e espera por lock (ADR 0009, incremento 4)
+// ---------------------------------------------------------------------------------------------
+
+fn estados_dos_jobs(catalogo: &Path) -> Vec<String> {
+    let conn = Connection::open(catalogo).unwrap();
+    let mut st = conn
+        .prepare("SELECT estado FROM jobs_bibliograficos ORDER BY id")
+        .unwrap();
+    st.query_map([], |l| l.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Cria o Catálogo com `n` livros novos enfileirados e devolve o ambiente (agente fechado).
+fn ambiente_com_fila(n: u8) -> Ambiente {
+    let e = Ambiente::novo();
+    for i in 0..n {
+        fs::write(
+            e.m.downloads.join(format!("livro{i}.pdf")),
+            corpo(10 + i, 30_000),
+        )
+        .unwrap();
+    }
+    let mut a = e.agente(Autor::Gui);
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Novo);
+    drop(a);
+    e
+}
+
+#[test]
+fn orfaos_voltam_a_pendente_na_partida_do_servidor() {
+    let e = ambiente_com_fila(2);
+    {
+        let conn = Connection::open(&e.m.catalogo).unwrap();
+        conn.execute(
+            "UPDATE jobs_bibliograficos SET estado = 'em_andamento', etapa = 'extraindo', tentativas = 1",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(estados_dos_jobs(&e.m.catalogo), ["em_andamento"; 2]);
+    let socket = e.m.raiz.parent().unwrap().join("run/agente.sock");
+    let mut cfg = dag_agent::ConfigServidor::novo(&e.m.catalogo, &socket);
+    cfg.monitor = false;
+    cfg.volumes_fixos = Some(vec![volume(&e.m.raiz)]);
+    let srv = dag_agent::Servidor::iniciar(cfg).unwrap();
+    // Reclamados na partida, antes de qualquer processar.
+    assert_eq!(estados_dos_jobs(&e.m.catalogo), ["pendente"; 2]);
+    srv.encerrar();
+}
+
+#[test]
+fn processar_que_morre_no_meio_devolve_os_itens_pegos_a_fila() {
+    let e = ambiente_com_fila(2);
+    // Um gatilho impede concluir o job: o processar termina com erro depois de pegar o item.
+    {
+        let conn = Connection::open(&e.m.catalogo).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER impede_concluir BEFORE UPDATE OF estado ON jobs_bibliograficos
+             WHEN NEW.estado = 'concluido'
+             BEGIN SELECT RAISE(ABORT, 'falha simulada do Catálogo'); END;",
+        )
+        .unwrap();
+    }
+    let mut a = e.agente(Autor::Gui);
+    let r = a.executar(Comando::BibliotecaProcessar {
+        limite: None,
+        ia: false,
+    });
+    assert!(
+        !matches!(r, Resposta::Biblioteca { .. }),
+        "devia ter falhado: {r:?}"
+    );
+    // Nada ficou `em_andamento` esperando o próximo processo.
+    assert!(
+        !estados_dos_jobs(&e.m.catalogo)
+            .iter()
+            .any(|s| s == "em_andamento"),
+        "{:?}",
+        estados_dos_jobs(&e.m.catalogo)
+    );
+    // Sem a falha, o processar seguinte termina tudo.
+    Connection::open(&e.m.catalogo)
+        .unwrap()
+        .execute_batch("DROP TRIGGER impede_concluir")
+        .unwrap();
+    let r = processar(&mut a);
+    assert_eq!(r.pendentes_restantes, 0);
+    assert!(
+        estados_dos_jobs(&e.m.catalogo)
+            .iter()
+            .all(|s| s == "concluido")
+    );
+}
+
+#[test]
+fn processar_na_faixa_leitura_atravessa_um_lock_de_escrita_longo_sem_falhar() {
+    let e = ambiente_com_fila(3);
+    let escritor = e.agente(Autor::Gui);
+    // A faixa Leitura: agente-par, conexão própria (espera o lock sem desistir).
+    let mut leitura = escritor.abrir_par().unwrap().silencioso();
+    // Outra conexão (a Varredura reagrupando duplicados) segura o escritor por bem mais que
+    // qualquer espera curta de teste.
+    let (pronto_tx, pronto_rx) = std::sync::mpsc::channel();
+    let catalogo = e.m.catalogo.clone();
+    let dono = std::thread::spawn(move || {
+        let conn = Connection::open(&catalogo).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        pronto_tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2_500));
+        conn.execute_batch("COMMIT").unwrap();
+    });
+    pronto_rx.recv().unwrap();
+    let t = std::time::Instant::now();
+    let r = leitura.executar(Comando::BibliotecaProcessar {
+        limite: None,
+        ia: false,
+    });
+    let Resposta::Biblioteca {
+        dados: DadosBiblioteca::Processada { resumo },
+    } = r
+    else {
+        panic!("o processar falhou durante o lock: {r:?}")
+    };
+    dono.join().unwrap();
+    assert!(
+        t.elapsed() >= std::time::Duration::from_millis(2_000),
+        "gravou sem esperar o lock?"
+    );
+    assert_eq!((resumo.processados, resumo.pendentes_restantes), (3, 0));
+    assert!(
+        estados_dos_jobs(&e.m.catalogo)
+            .iter()
+            .all(|s| s == "concluido")
+    );
+    drop(escritor);
+}

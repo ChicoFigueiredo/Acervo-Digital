@@ -176,6 +176,37 @@ impl Agente {
         Ok(Self::montar(catalogo, caminho, Some(guarda)))
     }
 
+    /// Devolve à fila (`pendente`) os jobs bibliográficos que ficaram `em_andamento` porque o
+    /// processo, ou o processamento, morreu no meio. Só é seguro quando nenhum processamento
+    /// está rodando: na partida do servidor (antes das faixas) e dentro do próprio
+    /// `processar`, que é serial na faixa Leitura. A Abertura não chama (corre ao lado dela).
+    ///
+    /// # Errors
+    /// Falha do Catálogo.
+    pub fn reclamar_orfaos(&self) -> Result<u64, ErroAgente> {
+        Ok(dag_store::biblioteca::retomar_orfaos(
+            self.catalogo.armazem().conexao(),
+            self.agora_biblio(),
+        )?)
+    }
+
+    /// A conexão deste agente passa a **esperar o lock do Catálogo sem desistir** enquanto o
+    /// trabalho em curso não for cancelado (ADR 0009, incremento 4): com várias faixas gravando
+    /// em conexões próprias, `SQLITE_BUSY` é transitório. Usado nas faixas do servidor.
+    ///
+    /// # Errors
+    /// Falha do SQLite ao instalar a espera.
+    pub fn com_espera_paciente(mut self, faixa: &'static str) -> Result<Self, ErroAgente> {
+        let controle = self.controle.clone();
+        dag_store::espera::paciencia_ilimitada(
+            self.catalogo.armazem_mut().conexao_mut(),
+            faixa,
+            dag_store::espera::GRACA_APOS_CANCELAR,
+            move || controle.cancelado(),
+        )?;
+        Ok(self)
+    }
+
     /// Abre só para leitura (sem trava): serve `Status` e `Explorar` mesmo com um escritor
     /// ativo. Não cria nada e recusa Catálogo em versão diferente da desta build.
     ///
@@ -249,7 +280,7 @@ impl Agente {
             ));
         }
         let catalogo = Catalogo::abrir(&self.caminho)?;
-        Ok(Self {
+        let par = Self {
             catalogo,
             caminho: self.caminho.clone(),
             guarda: None,
@@ -265,7 +296,8 @@ impl Agente {
             opcoes_hash: self.opcoes_hash,
             cofre: Arc::clone(&self.cofre),
             biblio: self.biblio.par(),
-        })
+        };
+        par.com_espera_paciente("par")
     }
 
     /// Usa outro chaveiro do sistema no Cofre de Senhas (testes passam um falso em memória).

@@ -23,6 +23,7 @@ pub mod impressao;
 pub mod itens;
 pub mod jobs;
 pub mod obras;
+pub mod sessao;
 pub mod vocabulario;
 
 use rusqlite::Connection;
@@ -43,6 +44,7 @@ pub use impressao::*;
 pub use itens::*;
 pub use jobs::*;
 pub use obras::*;
+pub use sessao::*;
 pub use vocabulario::*;
 
 use crate::{Erro, Resultado};

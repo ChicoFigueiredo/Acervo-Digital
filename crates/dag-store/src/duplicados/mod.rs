@@ -41,9 +41,11 @@ pub use espaco::{
 };
 pub use exportar::{exportar_relatorio, formato_do_caminho};
 pub use grupos::{
-    Escopo, FiltroGrupos, PaginaGrupos, ResumoReconstrucao, definir_copia_principal,
-    detalhar_grupo, filtro_por_volume, grupo_do_arquivo, listar_grupos, listar_grupos_referencia,
-    reconstruir_grupos, resumo_duplicados, resumo_duplicados_referencia,
+    Escopo, FRACAO_CHAVES_SUJAS_PERCENT, FiltroGrupos, ModoReconstrucao, PISO_CHAVES_SUJAS,
+    PaginaGrupos, ResumoReconstrucao, definir_copia_principal, detalhar_grupo, filtro_por_volume,
+    grupo_do_arquivo, limite_chaves_sujas, listar_grupos, listar_grupos_referencia,
+    reconstruir_grupos, reconstruir_grupos_pendentes, resumo_duplicados,
+    resumo_duplicados_referencia,
 };
 pub use marcacoes::{
     HistoricoMarcacao, confirmar, desmarcar, fixar_delecao_individual, historico_da_marcacao,
@@ -76,6 +78,12 @@ pub enum ErroDuplicados {
         #[source]
         fonte: std::io::Error,
     },
+}
+
+impl crate::espera::Transitorio for ErroDuplicados {
+    fn transitorio(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if crate::espera::Transitorio::transitorio(e))
+    }
 }
 
 impl ErroDuplicados {

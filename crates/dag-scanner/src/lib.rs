@@ -44,7 +44,9 @@ mod scan;
 mod visita;
 
 pub use classificador::{Classificador, FonteEvidencia, SemClassificacao, TipoDetectado};
-pub use config::{Casamento, ConfigScan, Exclusao, FaseProgresso, Progresso};
+pub use config::{
+    CONCORRENCIA_VIVA_MAX, Casamento, ConfigScan, Exclusao, FaseProgresso, LimiteVivo, Progresso,
+};
 pub use conteineres::{Cofre, ConfigConteineres, EtapaConteineres, ResultadoConteineres, SemCofre};
 pub use controle::{ControleScan, EstadoControle};
 pub use elevado::{EntradaElevada, LeitorElevado, TipoElevado};

@@ -482,7 +482,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "bancada-armazem"
 version = "0.1.0"
-source = "git+https://github.com/ChicoFigueiredo/bancada?rev=94818fd95dc74b5a42a7757b1d258ed17822ed06#94818fd95dc74b5a42a7757b1d258ed17822ed06"
+source = "git+https://github.com/ChicoFigueiredo/bancada?rev=ae735f9#ae735f96a77745c7c9e1f790d29cf2ca2fab7358"
 dependencies = [
  "rusqlite",
  "serde",
@@ -492,12 +492,13 @@ dependencies = [
 [[package]]
 name = "bancada-casca"
 version = "0.1.0"
-source = "git+https://github.com/ChicoFigueiredo/bancada?rev=94818fd95dc74b5a42a7757b1d258ed17822ed06#94818fd95dc74b5a42a7757b1d258ed17822ed06"
+source = "git+https://github.com/ChicoFigueiredo/bancada?rev=ae735f9#ae735f96a77745c7c9e1f790d29cf2ca2fab7358"
 dependencies = [
  "eframe",
  "egui",
  "egui_tiles",
  "fluent-bundle",
+ "png",
  "serde",
  "serde_json",
  "unic-langid",
@@ -506,7 +507,7 @@ dependencies = [
 [[package]]
 name = "bancada-segredos"
 version = "0.1.0"
-source = "git+https://github.com/ChicoFigueiredo/bancada?rev=94818fd95dc74b5a42a7757b1d258ed17822ed06#94818fd95dc74b5a42a7757b1d258ed17822ed06"
+source = "git+https://github.com/ChicoFigueiredo/bancada?rev=ae735f9#ae735f96a77745c7c9e1f790d29cf2ca2fab7358"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1096,6 +1097,9 @@ version = "0.1.0"
 dependencies = [
  "bancada-casca",
  "dag-agent",
+ "dag-biblio",
+ "dag-biblio-ebook",
+ "dag-biblio-pdf",
  "dag-core",
  "dag-platform-linux",
  "dag-scanner",
@@ -1105,6 +1109,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "zip",
+ "zune-jpeg",
 ]
 
 [[package]]

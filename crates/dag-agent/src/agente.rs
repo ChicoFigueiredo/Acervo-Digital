@@ -27,20 +27,23 @@ use dag_scanner::{
 use dag_store::Catalogo;
 use dag_store::confianca;
 use dag_store::configuracao;
-use dag_store::duplicados::{self, Escopo, FiltroGrupos};
+use dag_store::duplicados::{self, FiltroGrupos, ModoReconstrucao};
 use dag_store::erros as erros_db;
 use dag_store::hashes;
 use dag_store::inventario::{self, EstadoScan, FaseScan};
 use dag_store::reconciliacao;
 use rusqlite::{Connection, OpenFlags, params};
 
+use crate::autopausa::Autopausa;
 use crate::caminho::preparar;
+use crate::chaves::Chaves;
 use crate::classificador::ClassificadorPorExtensao;
 use crate::cofre::CofreLazy;
 use crate::erro::ErroAgente;
 use crate::exibir::progresso_stderr;
 use crate::explorar::explorar;
 use crate::finalidade::classificar_execucao;
+use crate::parametros::Parametros;
 use crate::trava::GuardaEscritor;
 
 /// Destino dos eventos de progresso do agente.
@@ -80,6 +83,15 @@ pub fn somente_leitura(c: &Comando) -> bool {
                 | Comando::Eventos { .. }
                 | Comando::SaudeMonitor
                 | Comando::ListarJobs
+                | Comando::ChavesObter
+                | Comando::AutopausaConfig {
+                    ativa: None,
+                    min_tokens_por_seg: None,
+                    janela_min: None,
+                    verificar_retomada_min: None,
+                    vram_modelo_mib: None
+                }
+                | Comando::ParametrosObter
                 | Comando::ListarLixeira { .. }
                 | Comando::MoverParaLixeira { simular: true, .. }
                 | Comando::StatusConteineres
@@ -116,7 +128,16 @@ pub struct Agente {
     pub(crate) catalogo: Catalogo,
     caminho: PathBuf,
     guarda: Option<GuardaEscritor>,
+    /// Agente-par de uma faixa do servidor (ADR 0009, incremento 4): grava no mesmo processo que
+    /// já tem a trava de escritor, por conexão própria.
+    par_do_escritor: bool,
     pub(crate) controle: ControleScan,
+    /// Chaves Varredura, Leitura de Livros e IA (ADR 0009), lidas do Catálogo ao abrir.
+    pub(crate) chaves: Arc<Chaves>,
+    /// Regra de Autopausa da Chave IA: limites, medição de tokens/s e retomada por VRAM.
+    pub(crate) autopausa: Arc<Autopausa>,
+    /// Parâmetros vivos de paralelismo e lote, relidos a cada item (ADR 0009).
+    pub(crate) parametros: Arc<Parametros>,
     pub(crate) progresso: Option<CallbackProgresso>,
     volumes_fixos: Option<Vec<VolumeDescoberto>>,
     pub(crate) autor: Autor,
@@ -134,7 +155,7 @@ impl fmt::Debug for Agente {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Agente")
             .field("caminho", &self.caminho)
-            .field("escritor", &self.guarda.is_some())
+            .field("escritor", &self.eh_escritor())
             .finish_non_exhaustive()
     }
 }
@@ -151,7 +172,39 @@ impl Agente {
         preparar(&caminho)?;
         dag_scanner::proteger_catalogo(&caminho);
         let catalogo = Catalogo::abrir(&caminho)?;
+        erros_db::semear_exclusoes_padrao(catalogo.armazem().conexao())?;
         Ok(Self::montar(catalogo, caminho, Some(guarda)))
+    }
+
+    /// Devolve à fila (`pendente`) os jobs bibliográficos que ficaram `em_andamento` porque o
+    /// processo, ou o processamento, morreu no meio. Só é seguro quando nenhum processamento
+    /// está rodando: na partida do servidor (antes das faixas) e dentro do próprio
+    /// `processar`, que é serial na faixa Leitura. A Abertura não chama (corre ao lado dela).
+    ///
+    /// # Errors
+    /// Falha do Catálogo.
+    pub fn reclamar_orfaos(&self) -> Result<u64, ErroAgente> {
+        Ok(dag_store::biblioteca::retomar_orfaos(
+            self.catalogo.armazem().conexao(),
+            self.agora_biblio(),
+        )?)
+    }
+
+    /// A conexão deste agente passa a **esperar o lock do Catálogo sem desistir** enquanto o
+    /// trabalho em curso não for cancelado (ADR 0009, incremento 4): com várias faixas gravando
+    /// em conexões próprias, `SQLITE_BUSY` é transitório. Usado nas faixas do servidor.
+    ///
+    /// # Errors
+    /// Falha do SQLite ao instalar a espera.
+    pub fn com_espera_paciente(mut self, faixa: &'static str) -> Result<Self, ErroAgente> {
+        let controle = self.controle.clone();
+        dag_store::espera::paciencia_ilimitada(
+            self.catalogo.armazem_mut().conexao_mut(),
+            faixa,
+            dag_store::espera::GRACA_APOS_CANCELAR,
+            move || controle.cancelado(),
+        )?;
+        Ok(self)
     }
 
     /// Abre só para leitura (sem trava): serve `Status` e `Explorar` mesmo com um escritor
@@ -183,11 +236,25 @@ impl Agente {
 
     fn montar(catalogo: Catalogo, caminho: PathBuf, guarda: Option<GuardaEscritor>) -> Self {
         let cofre = Arc::new(CofreLazy::novo(dir_do_cofre(&caminho), None));
+        let chaves = Chaves::carregar(catalogo.armazem().conexao(), caminho.clone());
+        let autopausa = Autopausa::carregar(
+            catalogo.armazem().conexao(),
+            caminho.clone(),
+            Arc::clone(&chaves),
+        );
+        let parametros = Arc::new(Parametros::carregar(
+            catalogo.armazem().conexao(),
+            caminho.clone(),
+        ));
         Self {
             catalogo,
             caminho,
             guarda,
+            par_do_escritor: false,
             controle: ControleScan::novo(),
+            chaves,
+            autopausa,
+            parametros,
             progresso: Some(progresso_stderr()),
             volumes_fixos: None,
             autor: Autor::Cli,
@@ -196,6 +263,41 @@ impl Agente {
             cofre,
             biblio: crate::biblioteca::ContextoBiblioteca::default(),
         }
+    }
+
+    /// Agente-par para outra faixa de trabalho do mesmo servidor (ADR 0009, incremento 4): conexão
+    /// própria ao Catálogo (WAL, `busy_timeout`) e **controle próprio** (pausa e cancelamento
+    /// valem por trabalho), compartilhando Chaves, Autopausa, parâmetros, Cofre, Dispositivos e
+    /// os pontos de encaixe da curadoria. Só o escritor original pode gerar pares: a trava de
+    /// escritor único é do processo, não da conexão.
+    ///
+    /// # Errors
+    /// Esta instância não é a escritora, ou falha do Catálogo.
+    pub fn abrir_par(&self) -> Result<Self, ErroAgente> {
+        if self.guarda.is_none() {
+            return Err(ErroAgente::Invalido(
+                "só o escritor gera agentes-par".to_string(),
+            ));
+        }
+        let catalogo = Catalogo::abrir(&self.caminho)?;
+        let par = Self {
+            catalogo,
+            caminho: self.caminho.clone(),
+            guarda: None,
+            par_do_escritor: true,
+            controle: ControleScan::novo(),
+            chaves: Arc::clone(&self.chaves),
+            autopausa: Arc::clone(&self.autopausa),
+            parametros: Arc::clone(&self.parametros),
+            progresso: None,
+            volumes_fixos: self.volumes_fixos.clone(),
+            autor: self.autor,
+            dispositivos: Arc::clone(&self.dispositivos),
+            opcoes_hash: self.opcoes_hash,
+            cofre: Arc::clone(&self.cofre),
+            biblio: self.biblio.par(),
+        };
+        par.com_espera_paciente("par")
     }
 
     /// Usa outro chaveiro do sistema no Cofre de Senhas (testes passam um falso em memória).
@@ -218,7 +320,12 @@ impl Agente {
 
     /// Configuração efetiva do hash para uma execução: pedido > agente > persistido > padrão.
     fn config_hash(&self, pedido: OpcoesHash) -> Result<ConfigHash, ErroAgente> {
-        config_hash_efetiva(self.catalogo.armazem().conexao(), pedido, self.opcoes_hash)
+        config_hash_efetiva(
+            self.catalogo.armazem().conexao(),
+            pedido,
+            self.opcoes_hash,
+            &self.parametros,
+        )
     }
 
     /// Quem originou os pedidos (gravado no histórico de Marcações). Padrão: CLI.
@@ -298,6 +405,49 @@ impl Agente {
         self.controle.clone()
     }
 
+    /// As Chaves do agente (Varredura, Leitura de Livros, IA), compartilhadas.
+    #[must_use]
+    pub fn chaves(&self) -> Arc<Chaves> {
+        Arc::clone(&self.chaves)
+    }
+
+    /// A Regra de Autopausa da IA, compartilhada.
+    #[must_use]
+    pub fn autopausa(&self) -> Arc<Autopausa> {
+        Arc::clone(&self.autopausa)
+    }
+
+    /// Troca a sonda de VRAM da retomada da Autopausa (testes).
+    #[must_use]
+    pub fn com_sonda_vram(self, s: Arc<dyn crate::autopausa::SondaVram>) -> Self {
+        self.autopausa.usar_sonda(s);
+        self
+    }
+
+    /// Troca o relógio (ms) da Regra de Autopausa (testes).
+    #[must_use]
+    pub fn com_relogio_autopausa(self, r: crate::autopausa::Relogio) -> Self {
+        self.autopausa.usar_relogio(r);
+        self
+    }
+
+    /// Os parâmetros vivos (configuração da curadoria, hash e varredura), compartilhados.
+    #[must_use]
+    pub fn parametros(&self) -> Arc<Parametros> {
+        Arc::clone(&self.parametros)
+    }
+
+    /// O Cofre de Senhas deste agente (compartilhado com o caminho de controle).
+    pub(crate) fn cofre(&self) -> Arc<CofreLazy> {
+        Arc::clone(&self.cofre)
+    }
+
+    /// O controle que os trabalhos de varredura usam: o mesmo estado de pausa e cancelamento,
+    /// mais a Chave Varredura (pausada = o trabalho espera nos pontos de pausa de sempre).
+    pub(crate) fn controle_varredura(&self) -> ControleScan {
+        self.controle.com_porteira(self.chaves.porteira_varredura())
+    }
+
     #[must_use]
     pub fn caminho_catalogo(&self) -> &Path {
         &self.caminho
@@ -311,7 +461,7 @@ impl Agente {
     /// Esta instância é a escritora?
     #[must_use]
     pub fn eh_escritor(&self) -> bool {
-        self.guarda.is_some()
+        self.guarda.is_some() || self.par_do_escritor
     }
 
     /// Executa um [`Pedido`] com o autor dele (GUI, CLI ou MCP).
@@ -330,15 +480,14 @@ impl Agente {
     fn tentar(&mut self, comando: Comando) -> Result<Resposta, ErroAgente> {
         if let Comando::Servico { acao } = &comando {
             let con = self
-                .guarda
-                .is_some()
+                .eh_escritor()
                 .then(|| self.catalogo.armazem().conexao());
             return Ok(crate::servico::executar(*acao, &self.caminho, con));
         }
         if let Some(n) = incremento_pendente(&comando) {
             return Err(ErroAgente::NaoImplementado(n));
         }
-        if self.guarda.is_none() && !somente_leitura(&comando) {
+        if !self.eh_escritor() && !somente_leitura(&comando) {
             return Err(ErroAgente::Invalido(
                 "agente aberto só para leitura não executa este comando".into(),
             ));
@@ -347,6 +496,34 @@ impl Agente {
             return self.executar_biblioteca(comando);
         }
         match comando {
+            Comando::ChavesObter => Ok(Resposta::Chaves {
+                chaves: self.chaves.todas(),
+            }),
+            Comando::ChaveDefinir { chave, ligada } => Ok(Resposta::Chaves {
+                chaves: self.chaves.definir(chave, ligada)?,
+            }),
+            Comando::AutopausaConfig {
+                ativa,
+                min_tokens_por_seg,
+                janela_min,
+                verificar_retomada_min,
+                vram_modelo_mib,
+            } => Ok(Resposta::Autopausa {
+                config: self.autopausa.alterar(|c| {
+                    c.ativa = ativa.unwrap_or(c.ativa);
+                    c.min_tokens_por_seg = min_tokens_por_seg.unwrap_or(c.min_tokens_por_seg);
+                    c.janela_min = janela_min.unwrap_or(c.janela_min);
+                    c.verificar_retomada_min =
+                        verificar_retomada_min.unwrap_or(c.verificar_retomada_min);
+                    c.vram_modelo_mib = vram_modelo_mib.unwrap_or(c.vram_modelo_mib);
+                })?,
+            }),
+            Comando::ParametrosObter => Ok(Resposta::Parametros {
+                parametros: self.parametros.listar(),
+            }),
+            Comando::ParametroDefinir { nome, valor } => Ok(Resposta::Parametros {
+                parametros: self.parametros.definir(&nome, valor)?,
+            }),
             Comando::ListarVolumes => self.listar_volumes(),
             Comando::IniciarScan {
                 modo: ModoVarredura::FastScan,
@@ -504,7 +681,7 @@ impl Agente {
                 cursor,
             } => self.listar_duplicados(volume.as_deref(), tamanho_minimo, ordem, limite, cursor),
             Comando::ReconstruirDuplicados => {
-                let r = self.atualizar_duplicados()?;
+                let r = self.atualizar_duplicados(true)?;
                 Ok(Resposta::Ok {
                     mensagem: Some(format!(
                         "Grupos de Duplicados reconstruídos: {} grupo(s) com {} cópia(s) ({} recuperáveis); {} Marcação(ões) pendente(s)",
@@ -723,24 +900,40 @@ impl Agente {
 
     // ------------------------------------------------------------------ varredura
 
-    /// Configuração de varredura com as exclusões do usuário (`dag excluir`).
-    fn config_scan(&self) -> Result<ConfigScan, ErroAgente> {
+    /// Configuração de varredura com as exclusões do usuário (`dag excluir`), inclusive as
+    /// padrão de Pastas Voláteis. Uma Raiz pedida de propósito dentro de uma pasta volátil (p.
+    /// ex. `dag scan /tmp/x`) desliga só a exclusão padrão que a cobre.
+    fn config_scan(&self, raizes: &[PathBuf]) -> Result<ConfigScan, ErroAgente> {
         let home = erros_db::pasta_home();
         let exclusoes = erros_db::listar_exclusoes(self.catalogo.armazem().conexao())?
             .into_iter()
+            .filter(|e| {
+                e.motivo != erros_db::MOTIVO_PASTA_VOLATIL
+                    || !raizes.iter().any(|r| {
+                        dag_core::erros::casa_caminho(
+                            &e.padrao,
+                            &r.to_string_lossy(),
+                            home.as_deref(),
+                        )
+                    })
+            })
             .map(|e| Exclusao::glob(&e.padrao, e.motivo, home.as_deref()))
             .collect();
+        let viva = self.parametros.scan_concorrencia();
         Ok(ConfigScan {
             exclusoes,
+            concorrencia: viva.ler(),
+            concorrencia_viva: Some(viva),
             ..ConfigScan::default()
         })
     }
 
     fn novo_scan(&self, raizes: Vec<PathBuf>, elevar: bool) -> Result<FullScan, ErroAgente> {
         let elevado = crate::servico::leitor_elevado_se(&raizes, elevar);
+        let config = self.config_scan(&raizes)?;
         let mut scan = FullScan::novo(raizes, self.volumes_do_sistema()?)
-            .com_config(self.config_scan()?)
-            .com_controle(self.controle.clone())
+            .com_config(config)
+            .com_controle(self.controle_varredura())
             .com_classificador(Arc::new(ClassificadorPorExtensao));
         if let Some(l) = elevado {
             scan = scan.com_leitor_elevado(l);
@@ -787,9 +980,10 @@ impl Agente {
         };
         let raizes = self.raizes_com_lixeira(raizes)?;
         let elevado = crate::servico::leitor_elevado_se(&raizes, elevar);
+        let config = self.config_scan(&raizes)?;
         let mut scan = FastScan::novo(raizes, self.volumes_do_sistema()?)
-            .com_config(self.config_scan()?)
-            .com_controle(self.controle.clone())
+            .com_config(config)
+            .com_controle(self.controle_varredura())
             .com_classificador(Arc::new(ClassificadorPorExtensao));
         if let Some(l) = elevado {
             scan = scan.com_leitor_elevado(l);
@@ -870,7 +1064,7 @@ impl Agente {
         } else {
             raizes.iter().map(PathBuf::from).collect()
         };
-        let scan = self.config_scan()?;
+        let scan = self.config_scan(&raizes)?;
         let mut cfg = ConfigMonitor {
             exclusoes: scan.exclusoes.clone(),
             scan,
@@ -892,8 +1086,10 @@ impl Agente {
             let autor = self.autor;
             let agente = self.opcoes_hash;
             let cofre = Arc::clone(&self.cofre);
+            let parametros = Arc::clone(&self.parametros);
             monitor = monitor.com_pos_reconciliacao(move |cat, execucoes| {
-                pos_reconciliacao(cat, execucoes, autor, agente, &cofre).map_err(|e| e.to_string())
+                pos_reconciliacao(cat, execucoes, autor, agente, &cofre, &parametros)
+                    .map_err(|e| e.to_string())
             });
         }
         self.mensagem("monitorando (Ctrl-C para encerrar)...");
@@ -1048,7 +1244,16 @@ impl Agente {
         opcoes: OpcoesHash,
     ) -> Result<Resposta, ErroAgente> {
         self.config_hash(opcoes)?;
-        let scan = self.novo_scan(Vec::new(), false)?;
+        // Só as Raízes da execução servem para decidir que exclusão padrão não se aplica.
+        let raizes: Vec<PathBuf> =
+            inventario::obter_execucao(self.catalogo.armazem().conexao(), id.0)?
+                .and_then(|e| serde_json::from_str::<Vec<String>>(&e.raizes).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+        let config = self.config_scan(&raizes)?;
+        let scan = self.novo_scan(Vec::new(), false)?.com_config(config);
         let r = scan.retomar(&mut self.catalogo, id.0)?;
         self.concluir_scan(r, false, false, opcoes)
     }
@@ -1083,7 +1288,7 @@ impl Agente {
                 let cfg = self.config_hash(opcoes)?;
                 let mut etapa = EtapaHash::nova(ExecucaoId(r.execucao_id))
                     .com_config(cfg)
-                    .com_controle(self.controle.clone());
+                    .com_controle(self.controle_varredura());
                 if let Some(p) = &self.progresso {
                     etapa = etapa.com_progresso(sink_hash(Arc::clone(p), false));
                 }
@@ -1127,7 +1332,7 @@ impl Agente {
                     if !nada_mudou
                         || hashes::grupos_desatualizados(self.catalogo.armazem().conexao())?
                     {
-                        dup = Some(self.atualizar_duplicados()?);
+                        dup = Some(self.atualizar_duplicados(false)?);
                     }
                 }
             }
@@ -1148,15 +1353,33 @@ impl Agente {
         })
     }
 
-    /// Reconstrói os Grupos de Duplicados e reavalia as Marcações.
-    pub(crate) fn atualizar_duplicados(&mut self) -> Result<ResumoDuplicados, ErroAgente> {
+    /// Reconstrói os Grupos de Duplicados e reavalia as Marcações. `completa` (a ação explícita
+    /// "Reconstruir") refaz todos os grupos; sem ela só os das chaves que mudaram (nenhum, se
+    /// nada mudou), e a reconstrução é completa apenas quando os grupos nunca foram construídos
+    /// ou uma reconstrução completa anterior foi interrompida.
+    pub(crate) fn atualizar_duplicados(
+        &mut self,
+        completa: bool,
+    ) -> Result<ResumoDuplicados, ErroAgente> {
         self.mensagem(
             "[duplicados] Agrupando duplicados (pode levar minutos em Catálogos grandes)...",
         );
         let t = agora();
         // Hashes novos podem liberar Marcações de quem está Na Lixeira; a cópia lá não conta.
         self.reconciliar_lixeira()?;
-        duplicados::reconstruir_grupos(&mut self.catalogo, Escopo::Tudo, self.autor, t)?;
+        let (modo, _) =
+            duplicados::reconstruir_grupos_pendentes(&mut self.catalogo, self.autor, t, completa)?;
+        match modo {
+            ModoReconstrucao::Tudo => {}
+            ModoReconstrucao::Nenhuma => {
+                self.mensagem("[duplicados] nenhum grupo mudou; reconstrução dispensada");
+            }
+            ModoReconstrucao::Alvo { chaves } => {
+                self.mensagem(format!(
+                    "[duplicados] {chaves} chave(s) de grupo refeita(s)"
+                ));
+            }
+        }
         self.marcar_memoria("grupos de duplicados");
         self.mensagem("[marcações] reavaliando Marcações contra o hash atual...");
         let pendentes = duplicados::reavaliar_marcacoes(&mut self.catalogo, self.autor, t)?;
@@ -1258,14 +1481,7 @@ impl Agente {
     /// Consulta (sem campos) ou grava o paralelismo padrão do hash no Catálogo. Vale a partir
     /// da próxima execução ou retomada; a que está rodando mantém o valor com que começou.
     fn configurar_hash(&mut self, novas: OpcoesHash) -> Result<Resposta, ErroAgente> {
-        novas.validar().map_err(ErroAgente::Invalido)?;
-        let con = self.catalogo.armazem().conexao();
-        if !novas.vazia() {
-            configuracao::gravar_hash(con, &novas)?;
-        }
-        let p = configuracao::ler_hash(con)?
-            .resolver()
-            .map_err(ErroAgente::Invalido)?;
+        let p = self.parametros.definir_hash(novas)?;
         Ok(Resposta::ConfigHash {
             threads_por_disco: p.threads_por_disco,
             max_discos: p.max_discos,
@@ -1277,7 +1493,7 @@ impl Agente {
         let cfg = self.config_hash(opcoes)?;
         let mut v = VerificacaoIntegridade::nova()
             .com_config(cfg)
-            .com_controle(self.controle.clone());
+            .com_controle(self.controle_varredura());
         if !raizes.is_empty() {
             v = v.raizes(raizes.iter().map(PathBuf::from));
         }
@@ -1435,10 +1651,16 @@ fn pos_reconciliacao(
     autor: Autor,
     agente: OpcoesHash,
     cofre: &Arc<CofreLazy>,
+    parametros: &Parametros,
 ) -> Result<(), ErroAgente> {
     for id in execucoes {
         // Lê o persistido a cada passada: mudança de configuração vale na próxima.
-        let cfg = config_hash_efetiva(cat.armazem().conexao(), OpcoesHash::default(), agente)?;
+        let cfg = config_hash_efetiva(
+            cat.armazem().conexao(),
+            OpcoesHash::default(),
+            agente,
+            parametros,
+        )?;
         EtapaHash::nova(ExecucaoId(*id))
             .com_config(cfg)
             .executar(cat)?;
@@ -1451,7 +1673,8 @@ fn pos_reconciliacao(
     let t = agora();
     let lixeira = dag_store::lixeira::reconciliar(cat, autor, t)?;
     if lixeira.mudou_copias() || hashes::grupos_desatualizados(cat.armazem().conexao())? {
-        duplicados::reconstruir_grupos(cat, Escopo::Tudo, autor, t)?;
+        // Só os grupos das chaves que mudaram (completa se nunca construídos ou interrompida).
+        duplicados::reconstruir_grupos_pendentes(cat, autor, t, false)?;
     }
     duplicados::reavaliar_marcacoes(cat, autor, t)?;
     crate::biblioteca::watcher::vigiar_silencioso(cat.armazem().conexao(), t);
@@ -1463,13 +1686,19 @@ fn config_hash_efetiva(
     conn: &Connection,
     pedido: OpcoesHash,
     agente: OpcoesHash,
+    parametros: &Parametros,
 ) -> Result<ConfigHash, ErroAgente> {
     let persistido = configuracao::ler_hash(conn)?;
     let p =
         dag_core::resolver_precedencia(pedido, agente, persistido).map_err(ErroAgente::Invalido)?;
+    // `max_discos` vivo só vale quando ninguém o fixou (pedido ou flag do agente): quem fixa
+    // manda, como sempre.
+    let vivo = (pedido.max_discos.is_none() && agente.max_discos.is_none())
+        .then(|| parametros.hash_max_discos());
     Ok(ConfigHash {
         threads_por_disco: p.threads_por_disco as usize,
         max_discos: p.max_discos as usize,
+        max_discos_vivo: vivo,
         ..ConfigHash::default()
     })
 }

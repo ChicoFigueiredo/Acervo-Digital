@@ -14,8 +14,10 @@
 
 mod abertura;
 mod agente;
+pub mod autopausa;
 mod biblioteca;
 mod caminho;
+pub mod chaves;
 mod classificador;
 pub mod cliente;
 pub mod cofre;
@@ -27,6 +29,7 @@ mod finalidade;
 pub mod lancar;
 pub mod lixeira;
 pub mod observador;
+pub mod parametros;
 pub mod protocolo;
 mod registro;
 pub mod servico;
@@ -34,8 +37,12 @@ pub mod servidor;
 mod trava;
 pub mod versao;
 
-pub use abertura::{PassadaAbertura, PoliticaAbertura, RelatorioAbertura, VerificarAoAbrir};
+pub use abertura::{
+    PassadaAbertura, PoliticaAbertura, RelatorioAbertura, VerificarAoAbrir,
+    registrar_reinicio_planejado,
+};
 pub use agente::{Agente, executar_comando, incremento_pendente, somente_leitura};
+pub use autopausa::{Autopausa, NvidiaSmi, ReguladorIa, SondaVram, Vram};
 pub use biblioteca::{
     ClassificadorIa, ExtratorIndisponivel, ExtratorLivro, ExtratorPadrao, IaIndisponivel, IaLocal,
     ResumoVigia, SaidaExtracao, SaidaMembro,
@@ -43,6 +50,7 @@ pub use biblioteca::{
 pub use caminho::{
     VAR_CATALOGO, caminho_catalogo_do_ambiente, caminho_do_lock, resolver_caminho_catalogo,
 };
+pub use chaves::Chaves;
 pub use classificador::ClassificadorPorExtensao;
 pub use cliente::{
     Assinatura, Cancelador, Cliente, Conexao, OpcoesConexao, VAR_SOCKET, caminho_socket_padrao,
@@ -52,7 +60,11 @@ pub use erro::ErroAgente;
 pub use exibir::ExibidorStderr;
 pub use lancar::{OpcoesLancamento, garantir_agente, localizar_dag, sem_agente_do_ambiente};
 pub use observador::{EventoObservado, Observador, OpcoesObservador};
+pub use parametros::Parametros;
 pub use protocolo::InfoServidor;
 pub use servidor::{ConfigServidor, ReinicioPedido, Servidor, uid_autorizado};
 pub use trava::GuardaEscritor;
-pub use versao::{DetectorTroca, IdentidadeBinario, PoliticaAtualizacao, SituacaoVersao, comparar};
+pub use versao::{
+    DetectorTroca, IdentidadeBinario, PoliticaAtualizacao, SituacaoVersao, comparar,
+    comparar_instalado,
+};

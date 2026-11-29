@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod biblioteca;
+pub mod chaves;
 pub mod classificacao;
 pub mod comando;
 pub mod config_hash;
@@ -19,6 +20,7 @@ pub mod ids;
 pub mod jobs;
 pub mod lixeira;
 pub mod painel;
+pub mod parametros;
 pub mod plataforma;
 pub mod progresso;
 pub mod reconciliacao;
@@ -28,14 +30,16 @@ pub mod tipos;
 pub use biblioteca::{
     AcaoRevisao, AlertaInfo, AlvoRevisao, AprovacaoHumana, BibliotecaInfo, CampoInfo,
     CampoLadoALado, ConfigBiblioteca, ConfigHomologacao, ConfigIaBiblioteca, ConfigOcrBiblioteca,
-    ContagemFila, CopiaDuplicata, CriterioPrioridade, DadosBiblioteca, DecisaoDescarteInfo,
-    EspacoVolumeInfo, EstadoFilaInfo, FormatoHomologadoRef, FormatoSemCoberturaInfo,
-    GrupoDuplicata, GrupoEspacoInfo, HomologacaoInfo, ItemDecisao, ItemFilaInfo, ItemRevisaoInfo,
-    LivroRef, ModoHomologacao, MotivoFila, PapelCopiaInfo, PapelRegistro, ParecidoHomologado,
+    ContadoresSessao, ContagemFila, CopiaDuplicata, CriterioPrioridade, DadosBiblioteca,
+    DecisaoDescarteInfo, DesfechoSessao, EspacoVolumeInfo, EstadoFilaInfo, FormatoHomologadoRef,
+    FormatoSemCoberturaInfo, GrupoDuplicata, GrupoEspacoInfo, HomologacaoInfo, HoraSessao,
+    ItemDecisao, ItemFilaInfo, ItemRevisaoInfo, LivroRef, ModoHomologacao, MotivoFila,
+    MotivoPausaSessao, PapelCopiaInfo, PapelRegistro, ParecidoHomologado, PausaSessao,
     PerfilResumo, PoliticaTravaCalibre, ProgressoBiblioteca, RelatorioEspacoInfo,
     ResultadoCadastro, ResumoBiblioteca, ResumoCobertura, ResumoEnfileiramento,
-    ResumoProcessamento, ResumoSincronizacao,
+    ResumoProcessamento, ResumoSincronizacao, SessaoCuradoria,
 };
+pub use chaves::{Chave, ConfigAutopausa, EstadoChave, StatusChave};
 pub use classificacao::{
     BYTES_RECOMENDADOS, CategoriaFormato, ClassificacaoFinalidade, ConsolidacaoPasta, Divergencia,
     EvidenciaFormato, IdentificacaoFormato, ProporcaoFinalidade, TipoFormato,
@@ -71,6 +75,9 @@ pub use lixeira::{
     NOME_LIXEIRA, ResultadoLixeira,
 };
 pub use painel::{EntradaPainel, Onde, PainelJob};
+pub use parametros::{
+    DefParametro, PARAMETROS, ParametroVivo, Vigencia, def_parametro, validar_parametro,
+};
 pub use plataforma::{ErroPlataforma, Mecanismos, Plataforma, SistemaOperacional};
 pub use progresso::{
     FaseInventario, LeituraEmCurso, PassoAbertura, Progresso, ProgressoConteineres,

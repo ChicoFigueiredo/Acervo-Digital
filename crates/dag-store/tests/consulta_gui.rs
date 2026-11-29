@@ -303,3 +303,130 @@ fn ultimas_execucoes_mostram_contadores() {
     assert_eq!(e[0].modo, "full");
     assert_eq!(e[0].raizes, ["/r", "/s"]);
 }
+
+// ---------------------------------------------------------------- cópias de um arquivo
+
+fn sql_copias(c: &rusqlite::Connection) -> (i64, i64) {
+    let h = vec![7_u8; 32];
+    for (uuid, rot) in [("va", "Zeta"), ("vb", "Alfa")] {
+        c.execute(
+            "INSERT INTO volumes (platform_id, rotulo) VALUES (?1, ?2)",
+            rusqlite::params![uuid, rot],
+        )
+        .unwrap();
+    }
+    let (va, vb): (i64, i64) = (1, 2);
+    let mut pastas = Vec::new();
+    for v in [va, vb] {
+        c.execute(
+            "INSERT INTO folders (volume_id, parent_folder_id, path_raw, path_display, name_raw, name_display)
+             VALUES (?1, NULL, x'2f', '/', x'', '')",
+            [v],
+        )
+        .unwrap();
+        pastas.push(c.last_insert_rowid());
+    }
+    let arquivo = |v: i64, p: i64, caminho: &str, estado: &str, lixeira: i64, hash: &[u8]| {
+        c.execute(
+            "INSERT INTO files (volume_id, folder_id, path_raw, path_display, name_raw, name_display,
+                                logical_bytes, state, na_lixeira)
+             VALUES (?1, ?2, CAST(?3 AS BLOB), ?3, CAST(?3 AS BLOB), ?3, 100, ?4, ?5)",
+            rusqlite::params![v, p, caminho, estado, lixeira],
+        )
+        .unwrap();
+        let id = c.last_insert_rowid();
+        c.execute(
+            "INSERT INTO hashes (file_id, hash, hashed_at, size_bytes) VALUES (?1, ?2, 1, 100)",
+            rusqlite::params![id, hash],
+        )
+        .unwrap();
+        id
+    };
+    let a = arquivo(va, pastas[0], "/z/livro.pdf", "ativo", 0, &h);
+    let b = arquivo(vb, pastas[1], "/a/livro.pdf", "ativo", 0, &h);
+    let _c = arquivo(vb, pastas[1], "/a/outra.pdf", "ausente", 0, &h);
+    let _d = arquivo(vb, pastas[1], "/a/DAG-Lixeira/livro.pdf", "ativo", 1, &h);
+    let _outro = arquivo(vb, pastas[1], "/a/diferente.pdf", "ativo", 0, &[9_u8; 32]);
+    // Grupo com `b` como principal; `a` pertence a ele.
+    c.execute(
+        "INSERT INTO grupos_duplicados (logical_bytes, hash, copia_principal_file_id, atualizado_em)
+         VALUES (100, ?1, ?2, 1)",
+        rusqlite::params![h, b],
+    )
+    .unwrap();
+    let g = c.last_insert_rowid();
+    for f in [a, b] {
+        c.execute(
+            "INSERT INTO grupo_membros (file_id, grupo_id) VALUES (?1, ?2)",
+            [f, g],
+        )
+        .unwrap();
+    }
+    // Um Membro de contêiner com o mesmo conteúdo.
+    let z = arquivo(va, pastas[0], "/z/pacote.zip", "ativo", 0, &[3_u8; 32]);
+    c.execute(
+        "INSERT INTO membros (conteiner_file_id, ordem, caminho_raw, caminho_display, tipo, tamanho,
+                              hash, estado)
+         VALUES (?1, 0, CAST('in/livro.pdf' AS BLOB), 'in/livro.pdf', 'arquivo', 100, ?2, 'lido')",
+        rusqlite::params![z, h],
+    )
+    .unwrap();
+    // `b` está numa biblioteca A Classificar.
+    c.execute(
+        "INSERT INTO bibliotecas_calibre (caminho, papel, criado_em, atualizado_em)
+         VALUES ('/a', 'a_classificar', 1, 1)",
+        [],
+    )
+    .unwrap();
+    (b, z)
+}
+
+#[test]
+fn copias_listam_todas_em_ordem_e_so_leem() {
+    use dag_store::consulta_gui::{
+        EstadoDaCopia, LocalNaBiblioteca, PapelNoGrupo, copias_do_arquivo,
+    };
+    let tmp = TempDir::new().unwrap();
+    let caminho = tmp.path().join("c.sqlite");
+    let (b, z) = {
+        let c = Catalogo::abrir(&caminho).unwrap();
+        sql_copias(c.armazem().conexao())
+    };
+    let r = abrir_leitura(&caminho).unwrap();
+    let antes: i64 = r
+        .query_row("SELECT count(*) FROM files", [], |l| l.get(0))
+        .unwrap();
+    let copias = copias_do_arquivo(&r, b, None).unwrap();
+    let caminhos: Vec<&str> = copias.iter().map(|c| c.caminho.as_str()).collect();
+    // Volume "Alfa" antes de "Zeta"; dentro do Volume, por caminho; Membros por último.
+    assert_eq!(
+        caminhos,
+        [
+            "/a/DAG-Lixeira/livro.pdf",
+            "/a/livro.pdf",
+            "/a/outra.pdf",
+            "/z/livro.pdf",
+            "in/livro.pdf"
+        ]
+    );
+    assert_eq!(copias[0].estado, EstadoDaCopia::NaLixeira);
+    assert_eq!(copias[2].estado, EstadoDaCopia::Ausente);
+    assert_eq!(copias[1].papel_no_grupo, Some(PapelNoGrupo::Principal));
+    assert_eq!(copias[3].papel_no_grupo, Some(PapelNoGrupo::Copia));
+    assert_eq!(copias[0].papel_no_grupo, None);
+    assert_eq!(copias[1].biblioteca, Some(LocalNaBiblioteca::AClassificar));
+    assert_eq!(copias[3].biblioteca, None);
+    assert!(copias[1].e_este && copias.iter().filter(|c| c.e_este).count() == 1);
+    assert_eq!(copias[4].conteiner.as_deref(), Some("/z/pacote.zip"));
+    // Pelo Membro: as mesmas cópias, marcando o Membro como "este".
+    let pelo_membro = copias_do_arquivo(&r, z, Some("in/livro.pdf")).unwrap();
+    assert_eq!(pelo_membro.len(), 5);
+    assert!(pelo_membro[4].e_este && pelo_membro.iter().filter(|c| c.e_este).count() == 1);
+    // Somente leitura: nada mudou e a conexão recusa escrita.
+    let depois: i64 = r
+        .query_row("SELECT count(*) FROM files", [], |l| l.get(0))
+        .unwrap();
+    assert_eq!(antes, depois);
+    assert!(r.execute("DELETE FROM files", []).is_err());
+    assert!(copias_do_arquivo(&r, 999_999, None).unwrap().is_empty());
+}

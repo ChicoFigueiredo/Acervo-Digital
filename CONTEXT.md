@@ -198,6 +198,10 @@ _Avoid_: watchdog, gatilho
 Livro já lido (extração e OCR prontos) cuja análise pela IA espera a Chave **IA** voltar.
 _Avoid_: pendente (que é o estado de quem ainda não foi lido)
 
+**Sessão de Curadoria**:
+Período contínuo de trabalho da curadoria, do primeiro item processado até a fila ficar sem pendentes ou o usuário cancelar a curadoria. Pausa, Autopausa, reinício do agente e troca de binário não a encerram: ela continua quando o processamento volta. Guarda quando começou e terminou, quantos itens concluiu e o ritmo por hora.
+_Avoid_: lote, rodada, execução (que é da varredura)
+
 **Pasta Volátil**:
 Pasta cujo conteúdo muda o tempo todo e não interessa ao acervo (caches, `/tmp`, `/var`, logs). Fica fora da varredura por exclusão padrão editável, para que a Abertura convirja.
 _Avoid_: lixo, temporário (quando se quer dizer a pasta inteira)
@@ -227,6 +231,7 @@ _Avoid_: lixo, temporário (quando se quer dizer a pasta inteira)
 
 - Cada **Chave** tem um estado: rodando, **Pausada pelo Usuário**, **Autopausa** ou com erro; o estado fica no **Catálogo** e sobrevive a reinícios.
 - Com a **Chave** **IA** pausada, a **Leitura de Livros** continua: duplicatas exatas e exceções se resolvem, e os livros que precisam de IA ficam **Aguardando IA**.
+- Há no máximo uma **Sessão de Curadoria** aberta; ao processar a fila, o agente continua a aberta ou abre uma nova, e só a fila vazia ou o cancelamento explícito a fecham.
 - O agente roda ao mesmo tempo um trabalho por **Chave**: a curadoria não espera a **Abertura** nem uma varredura longa.
 
 ## Flagged ambiguities

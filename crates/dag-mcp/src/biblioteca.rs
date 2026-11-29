@@ -52,15 +52,18 @@ fn schema_alteracoes() -> Value {
                 "idiomas": {"type": "array", "items": {"type": "string"}},
                 "dpi": {"type": "integer", "minimum": 1},
                 "max_paginas": {"type": "integer", "minimum": 0},
-                "paginas_iniciais": {"type": "integer", "minimum": 0}}},
+                "paginas_iniciais": {"type": "integer", "minimum": 0},
+                "paralelo": {"type": "integer", "minimum": 0, "maximum": 32, "description": "Páginas em OCR ao mesmo tempo por arquivo (0 = automático). Vale a partir do próximo item"}}},
             "ia": {"type": "object", "additionalProperties": false, "properties": {
                 "ativa": {"type": "boolean"},
                 "endpoint": {"type": "string", "description": "Só loopback (127.0.0.1, localhost, ::1)"},
                 "modelo_primario": {"type": "string"},
                 "modelo_secundario": {"type": ["string", "null"]},
                 "usar_visao": {"type": "boolean"},
-                "timeout_s": {"type": "integer", "minimum": 1}}},
-            "extracoes_por_dispositivo": {"type": "integer", "minimum": 1},
+                "timeout_s": {"type": "integer", "minimum": 1},
+                "lote": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Livros por lote enviado à IA (1 = um por vez). Vale a partir do próximo lote"}}},
+            "extracoes_por_dispositivo": {"type": "integer", "minimum": 1, "maximum": 16, "description": "Extrações simultâneas por Dispositivo Físico. Vale a partir do próximo item"},
+            "max_discos_extracao": {"type": "integer", "minimum": 1, "maximum": 16, "description": "Dispositivos Físicos extraindo ao mesmo tempo. Vale a partir do próximo item"},
             "max_bytes_arquivo": {"type": "integer", "minimum": 1},
             "tentativas_max": {"type": "integer", "minimum": 1},
             "politica_trava": {"type": "string", "enum": ["estrita", "apenas_servidor"]},
@@ -132,7 +135,7 @@ pub fn ferramentas() -> Vec<Ferramenta> {
             "Fila de processamento bibliográfico: contagens e itens. Somente leitura.",
             objeto(
                 com(
-                    json!({"estado": {"type": "string", "enum": ["pendente", "em_andamento", "concluido", "falhou", "excecao"]}}),
+                    json!({"estado": {"type": "string", "enum": ["pendente", "em_andamento", "concluido", "falhou", "excecao", "aguardando_ia"]}}),
                     paginacao(),
                 ),
                 &[],
@@ -164,6 +167,15 @@ pub fn ferramentas() -> Vec<Ferramenta> {
             "Novidades da biblioteca desde um instante (padrão: 24 horas): alertas, fila, revisões, duplicidades e bytes recuperáveis. Somente leitura.",
             objeto(
                 json!({"desde": {"type": "integer", "description": "Segundos Unix (padrão: 24 h atrás)"}}),
+                &[],
+            ),
+        ),
+        f(
+            "biblioteca_sessao",
+            "biblioteca_sessao",
+            "Sessão de Curadoria aberta (ou a última fechada): quando começou, quantos itens concluiu, ritmo por hora, estimativa de término, pausas com motivo (pausa manual, autopausa, reinício do agente, chave desligada) e uma linha por hora recente. Responde na hora, sem esperar o processamento. Somente leitura.",
+            objeto(
+                json!({"horas": {"type": "integer", "minimum": 1, "description": "Quantas horas recentes de ritmo devolver (padrão: 24)"}}),
                 &[],
             ),
         ),

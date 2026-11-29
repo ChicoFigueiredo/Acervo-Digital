@@ -236,6 +236,31 @@ pub fn resumir(r: &Resposta) -> String {
         } => format!(
             "Hash Completo: {threads_por_disco} thread(s) por disco, até {max_discos} disco(s) em paralelo."
         ),
+        Resposta::Chaves { chaves } => {
+            let l: Vec<String> = chaves
+                .iter()
+                .map(|c| match c.estado.motivo() {
+                    Some(m) => format!("{}: {} ({m})", c.chave.nome(), c.estado.rotulo()),
+                    None => format!("{}: {}", c.chave.nome(), c.estado.rotulo()),
+                })
+                .collect();
+            format!("Chaves — {}.", l.join("; "))
+        }
+        Resposta::Autopausa { config: c } => format!(
+            "Autopausa da IA ({}): abaixo de {} tok/s por {} min; retomada testada a cada {} min (VRAM livre >= {} MiB).",
+            if c.ativa { "ativa" } else { "desligada" },
+            c.min_tokens_por_seg,
+            c.janela_min,
+            c.verificar_retomada_min,
+            c.vram_modelo_mib
+        ),
+        Resposta::Parametros { parametros } => {
+            let l: Vec<String> = parametros
+                .iter()
+                .map(|p| format!("{}: {} ({})", p.nome, p.valor, p.vigencia.rotulo()))
+                .collect();
+            format!("Parâmetros vivos — {}.", l.join("; "))
+        }
         Resposta::Verificacao { .. } => "Verificação de Integridade concluída.".into(),
         Resposta::Biblioteca { dados } => crate::resumo_biblioteca::resumir_biblioteca(dados),
         Resposta::Erro { codigo, .. } if codigo == "aprovacao_humana_exigida" => {

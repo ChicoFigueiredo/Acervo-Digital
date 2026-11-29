@@ -98,6 +98,11 @@ fn lista_todas_as_ferramentas_com_schema_valido() {
         "verificar_integridade",
         "eventos",
         "saude_monitor",
+        "controle_obter",
+        "controle_definir",
+        "controle_autopausa",
+        "controle_parametros_obter",
+        "controle_parametros_definir",
         "servico",
         "backup_catalogo",
         "mover_para_lixeira",
@@ -436,7 +441,7 @@ fn descricao_do_mover_avisa_das_confirmacoes_e_so_o_usuario_esvazia() {
 // Curadoria Bibliográfica
 // ---------------------------------------------------------------------------------------------
 
-const FERRAMENTAS_BIBLIOTECA: [&str; 20] = [
+const FERRAMENTAS_BIBLIOTECA: [&str; 21] = [
     "biblioteca_listar",
     "biblioteca_perfil",
     "biblioteca_duplicatas",
@@ -445,6 +450,7 @@ const FERRAMENTAS_BIBLIOTECA: [&str; 20] = [
     "biblioteca_revisao",
     "biblioteca_alertas",
     "biblioteca_resumo",
+    "biblioteca_sessao",
     "biblioteca_config_obter",
     "biblioteca_registrar",
     "biblioteca_sincronizar",
@@ -598,6 +604,8 @@ fn biblioteca_traduz_argumentos_para_comandos() {
             cursor: None
         }
     );
+    let (c, _) = comando_de("biblioteca_sessao", json!({"horas": 6}));
+    assert_eq!(c, Comando::BibliotecaSessao { horas: Some(6) });
     let (c, _) = comando_de("biblioteca_config_obter", json!({}));
     assert_eq!(c, Comando::BibliotecaConfigObter);
 }

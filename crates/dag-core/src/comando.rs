@@ -230,6 +230,38 @@ pub enum Comando {
         #[serde(default)]
         max_discos: Option<u32>,
     },
+    /// Parâmetros vivos de paralelismo e lote com seus valores. Resposta imediata (ADR 0009).
+    ParametrosObter,
+    /// Muda um parâmetro vivo (`nome` como em `ParametrosObter`). Resposta imediata; o trabalho em
+    /// curso passa a obedecer a partir do próximo item (ou do próximo trabalho, conforme a
+    /// vigência do parâmetro).
+    ParametroDefinir {
+        nome: String,
+        valor: u32,
+    },
+    /// Estado das três Chaves (Varredura, Leitura de Livros, IA). Resposta imediata, nunca
+    /// espera na fila de trabalhos (ADR 0009).
+    ChavesObter,
+    /// Liga (`ligada`) ou pausa pelo usuário a Chave. Resposta imediata; o estado persiste no
+    /// Catálogo e vale a partir do próximo ponto seguro do trabalho em curso.
+    ChaveDefinir {
+        chave: crate::Chave,
+        ligada: bool,
+    },
+    /// Regra de Autopausa da Chave IA (ADR 0009): sem campos só consulta; com campos grava os
+    /// limites no Catálogo e vale na hora. Resposta imediata.
+    AutopausaConfig {
+        #[serde(default)]
+        ativa: Option<bool>,
+        #[serde(default)]
+        min_tokens_por_seg: Option<u32>,
+        #[serde(default)]
+        janela_min: Option<u32>,
+        #[serde(default)]
+        verificar_retomada_min: Option<u32>,
+        #[serde(default)]
+        vram_modelo_mib: Option<u64>,
+    },
     /// Gerencia o serviço em segundo plano.
     Servico {
         acao: AcaoServico,
@@ -293,6 +325,17 @@ pub enum Comando {
     /// Arquivos do Catálogo fora da Homologada com mesmo hash+tamanho de um Formato homologado
     /// (WOW-01/02), por livro e por bytes, com a decisão de descarte (só exibida).
     BibliotecaDuplicatas {
+        #[serde(default)]
+        raiz: Option<String>,
+        #[serde(default)]
+        limite: Option<u32>,
+        #[serde(default)]
+        cursor: Option<String>,
+    },
+    /// Duplicatas exatas já gravadas no Catálogo (candidatos abertos), do maior grupo em bytes
+    /// para o menor, com cursor `bytes:id`. Só leitura: não recalcula nem emite alertas; abre na
+    /// hora, sem esperar o trabalho longo de `BibliotecaDuplicatas`.
+    BibliotecaDuplicatasGravadas {
         #[serde(default)]
         raiz: Option<String>,
         #[serde(default)]
@@ -384,6 +427,12 @@ pub enum Comando {
     BibliotecaResumo {
         #[serde(default)]
         desde: Option<i64>,
+    },
+    /// A Sessão de Curadoria aberta (ou a última fechada) com as últimas `horas` de ritmo
+    /// (padrão: 24). Responde na hora, sem esperar a curadoria.
+    BibliotecaSessao {
+        #[serde(default)]
+        horas: Option<u32>,
     },
     /// Espaço recuperável das duplicatas de livros, por Volume (B-15).
     BibliotecaRelatorioEspaco {
@@ -770,6 +819,18 @@ pub enum Resposta {
         threads_por_disco: u32,
         max_discos: u32,
     },
+    /// Parâmetros vivos (resposta de `ParametrosObter` e `ParametroDefinir`).
+    Parametros {
+        parametros: Vec<crate::ParametroVivo>,
+    },
+    /// Estado de todas as Chaves (resposta de `ChavesObter` e `ChaveDefinir`).
+    Chaves {
+        chaves: Vec<crate::StatusChave>,
+    },
+    /// Limites da Regra de Autopausa da IA (resposta de `AutopausaConfig`).
+    Autopausa {
+        config: crate::ConfigAutopausa,
+    },
     /// Resultado de mover ou restaurar (ou da simulação).
     Lixeira {
         resultado: crate::ResultadoLixeira,
@@ -883,6 +944,23 @@ mod tests {
                 saida: Some("/tmp/r.csv".into()),
             },
             Comando::Pausar { execucao: None },
+            Comando::ParametrosObter,
+            Comando::ParametroDefinir {
+                nome: "ia.lote".into(),
+                valor: 4,
+            },
+            Comando::ChavesObter,
+            Comando::ChaveDefinir {
+                chave: crate::Chave::Ia,
+                ligada: false,
+            },
+            Comando::AutopausaConfig {
+                ativa: Some(true),
+                min_tokens_por_seg: Some(15),
+                janela_min: None,
+                verificar_retomada_min: Some(5),
+                vram_modelo_mib: None,
+            },
             Comando::ErrosDaVarredura {
                 execucao: Some(ExecucaoId(7)),
                 agrupar: Some(crate::erros::AgruparErros::Pasta),
@@ -944,6 +1022,7 @@ mod tests {
             Comando::BibliotecaConfigDefinir {
                 alteracoes: serde_json::json!({"usar_unshare": true}),
             },
+            Comando::BibliotecaSessao { horas: Some(12) },
             Comando::BibliotecaPriorizar {
                 criterio: CriterioPrioridade::Tamanho,
             },

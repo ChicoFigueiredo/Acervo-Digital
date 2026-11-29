@@ -548,3 +548,100 @@ fn migracao_2_cria_o_que_o_inventario_precisa() {
         1
     );
 }
+
+fn grupos(c: &Catalogo) -> Vec<(Vec<u8>, Option<i64>)> {
+    let mut st = c
+        .armazem()
+        .conexao()
+        .prepare("SELECT name_raw, hardlink_group FROM files ORDER BY path_raw")
+        .unwrap();
+    st.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Registra toda mudança real de `hardlink_group` (o mesmo critério do gatilho de grupos sujos).
+fn espiar_mudancas_de_grupo(c: &Catalogo) {
+    c.armazem()
+        .conexao()
+        .execute_batch(
+            "CREATE TABLE espia_hl (nome BLOB);
+             CREATE TRIGGER espia_hl_t AFTER UPDATE OF hardlink_group ON files
+             WHEN OLD.hardlink_group IS NOT NEW.hardlink_group
+             BEGIN INSERT INTO espia_hl VALUES (NEW.name_raw); END;",
+        )
+        .unwrap();
+}
+
+fn passada(c: &Catalogo, vol: i64, links: &[(&[u8], u64, u64)]) {
+    let run = inventario::criar_execucao(c.armazem().conexao(), "fast", "[]", None, 1).unwrap();
+    let r = pasta(c, vol, None, b"/r", run);
+    for (caminho, ino, nlink) in links {
+        arq(c, vol, r, caminho, *ino, *nlink, 10, Some(4096), run);
+    }
+    marcar_grupos_hardlink(c.armazem().conexao(), run).unwrap();
+}
+
+#[test]
+fn hardlink_group_e_idempotente_entre_passadas() {
+    let c = Catalogo::em_memoria().unwrap();
+    let vol = registrar_volume(c.armazem().conexao(), &volume_desc(), 1).unwrap();
+    let base: &[(&[u8], u64, u64)] = &[
+        (b"/r/a", 100, 2),
+        (b"/r/b", 100, 2),
+        (b"/r/c", 101, 1),
+        (b"/r/d", 102, 2),
+        (b"/r/e", 102, 2),
+    ];
+    passada(&c, vol, base);
+    let antes = grupos(&c);
+    assert!(antes[0].1.is_some() && antes[0].1 == antes[1].1);
+    assert_eq!(antes[2].1, None);
+    espiar_mudancas_de_grupo(&c);
+
+    // Segunda passada sem mudanças: nenhum valor muda.
+    passada(&c, vol, base);
+    assert_eq!(grupos(&c), antes);
+    assert_eq!(n(&c, "SELECT COUNT(*) FROM espia_hl"), 0);
+
+    // Novo link no grupo 102 (nlink 3): só o link novo ganha grupo.
+    passada(
+        &c,
+        vol,
+        &[
+            (b"/r/a", 100, 2),
+            (b"/r/b", 100, 2),
+            (b"/r/c", 101, 1),
+            (b"/r/d", 102, 3),
+            (b"/r/e", 102, 3),
+            (b"/r/f", 102, 3),
+        ],
+    );
+    let depois = grupos(&c);
+    assert_eq!(depois[3].1, antes[3].1);
+    assert_eq!(depois[5].1, antes[3].1);
+    assert_eq!(&depois[..3], &antes[..3]);
+    assert_eq!(n(&c, "SELECT COUNT(*) FROM espia_hl"), 1);
+
+    // Link removido: /r/a volta a nlink 1 e sai do grupo; o grupo 102 não muda.
+    c.armazem()
+        .conexao()
+        .execute("DELETE FROM espia_hl", [])
+        .unwrap();
+    passada(
+        &c,
+        vol,
+        &[
+            (b"/r/a", 100, 1),
+            (b"/r/c", 101, 1),
+            (b"/r/d", 102, 3),
+            (b"/r/e", 102, 3),
+            (b"/r/f", 102, 3),
+        ],
+    );
+    let fim = grupos(&c);
+    assert_eq!(fim[0].1, None);
+    assert_eq!(&fim[3..], &depois[3..]);
+    assert_eq!(n(&c, "SELECT COUNT(*) FROM espia_hl"), 1);
+}

@@ -275,6 +275,67 @@ struct ArgsHash {
     max_discos: Option<u32>,
 }
 
+/// Chave do agente (ADR 0009).
+#[derive(ValueEnum, Debug, Clone, Copy)]
+enum ChaveArg {
+    /// Scan, hash, contêineres e a abertura
+    Varredura,
+    /// Extração e OCR da curadoria de livros
+    Leitura,
+    /// Análise dos livros pela IA local
+    Ia,
+}
+
+impl From<ChaveArg> for dag_core::Chave {
+    fn from(c: ChaveArg) -> Self {
+        match c {
+            ChaveArg::Varredura => Self::Varredura,
+            ChaveArg::Leitura => Self::LeituraDeLivros,
+            ChaveArg::Ia => Self::Ia,
+        }
+    }
+}
+
+/// Parâmetros vivos de paralelismo e lote (ADR 0009).
+#[derive(Subcommand, Debug)]
+enum ControleSub {
+    /// Lista os parâmetros com o valor atual, a faixa e quando a mudança passa a valer
+    Parametros,
+    /// Muda um parâmetro (`dag controle parametros` mostra os nomes). Responde na hora, mesmo com
+    /// um trabalho longo em curso; vale a partir do próximo item
+    Definir {
+        /// Nome do parâmetro (ex.: `max_discos_extracao`, `ia.lote`, `scan.concorrencia`)
+        parametro: String,
+        valor: u32,
+    },
+    /// Regra de Autopausa da IA: sem opções mostra os limites; com opções grava (vale na hora)
+    Autopausa {
+        /// Abaixo disso (tokens/s) a IA conta como lenta (padrão 20)
+        #[arg(long, value_name = "N")]
+        min_tokens: Option<u32>,
+        /// Minutos seguidos de lentidão até pausar (padrão 10)
+        #[arg(long, value_name = "MIN")]
+        janela_min: Option<u32>,
+        /// De quantos em quantos minutos testar a retomada pela VRAM livre (padrão 15)
+        #[arg(long, value_name = "MIN")]
+        verificar_min: Option<u32>,
+        /// VRAM que o modelo ocupa, em MiB, que a VRAM livre precisa comportar (padrão 9216, gemma3:12b com contexto de 8k)
+        #[arg(long, value_name = "MIB")]
+        vram_modelo_mib: Option<u64>,
+        /// Liga ou desliga a regra
+        #[arg(long, value_name = "true|false")]
+        ativa: Option<bool>,
+    },
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy)]
+enum AcaoChaveArg {
+    /// Volta a rodar
+    Ligar,
+    /// Pausa pelo usuário (nada é cancelado; o trabalho espera)
+    Pausar,
+}
+
 #[derive(Subcommand, Debug)]
 enum Config {
     /// Mostra ou define o paralelismo padrão do Hash Completo (persistido no Catálogo; vale a
@@ -475,6 +536,18 @@ enum Sub {
         raizes: Vec<String>,
         #[command(flatten)]
         hash: ArgsHash,
+    },
+    /// Chaves do agente (varredura, leitura de livros, IA): sem argumentos lista o estado; com
+    /// `<chave> <ligar|pausar>` liga ou pausa. O estado persiste e vale na hora. Também mostra
+    /// (`parametros`) e muda (`definir <param> <valor>`) o paralelismo e o lote, na hora
+    #[command(args_conflicts_with_subcommands = true)]
+    Controle {
+        #[arg(requires = "acao")]
+        chave: Option<ChaveArg>,
+        #[arg(requires = "chave")]
+        acao: Option<AcaoChaveArg>,
+        #[command(subcommand)]
+        sub: Option<ControleSub>,
     },
     /// Configurações persistidas no Catálogo
     #[command(subcommand)]
@@ -927,6 +1000,43 @@ fn montar(sub: Sub) -> Option<Comando> {
             threads_por_disco: hash.threads_por_disco,
             max_discos: hash.max_discos,
         },
+        Sub::Controle {
+            sub:
+                Some(ControleSub::Autopausa {
+                    min_tokens,
+                    janela_min,
+                    verificar_min,
+                    vram_modelo_mib,
+                    ativa,
+                }),
+            ..
+        } => Comando::AutopausaConfig {
+            ativa,
+            min_tokens_por_seg: min_tokens,
+            janela_min,
+            verificar_retomada_min: verificar_min,
+            vram_modelo_mib,
+        },
+        Sub::Controle {
+            sub: Some(ControleSub::Parametros),
+            ..
+        } => Comando::ParametrosObter,
+        Sub::Controle {
+            sub: Some(ControleSub::Definir { parametro, valor }),
+            ..
+        } => Comando::ParametroDefinir {
+            nome: parametro,
+            valor,
+        },
+        Sub::Controle {
+            chave: Some(chave),
+            acao: Some(acao),
+            ..
+        } => Comando::ChaveDefinir {
+            chave: chave.into(),
+            ligada: matches!(acao, AcaoChaveArg::Ligar),
+        },
+        Sub::Controle { .. } => Comando::ChavesObter,
         Sub::Config(Config::Hash(h)) => Comando::ConfigHash {
             threads_por_disco: h.threads_por_disco,
             max_discos: h.max_discos,
@@ -1328,6 +1438,7 @@ fn agente_json(info: Option<&dag_agent::InfoServidor>) -> serde_json::Value {
             "versao": i.versao,
             "binario": i.binario,
             "atualizacao_pendente": i.atualizacao_pendente,
+            "atualizacao_recusada": i.atualizacao_recusada,
             "politica_atualizacao": i.politica_atualizacao,
             "iniciado_em": i.iniciado_em,
             "aviso_versao": aviso_de_versao(i),
@@ -1411,6 +1522,14 @@ fn atalho_desktop(d: &Desktop) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Consulta barata e só de leitura do agente antes de reexecutar-se neste binário.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == dag_agent::versao::ARG_ESQUEMA_MAX)
+    {
+        println!("{}", dag_agent::versao::esquema_max_proprio());
+        return ExitCode::SUCCESS;
+    }
     let cli = Cli::parse();
     if matches!(cli.comando, Sub::Mcp) {
         return servir_mcp(cli.catalogo.as_deref(), cli.socket, cli.sem_agente);

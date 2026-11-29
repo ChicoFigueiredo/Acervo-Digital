@@ -1449,6 +1449,72 @@ pub fn membros(
     s
 }
 
+/// Estado de uma Chave em palavras (com o motivo da Autopausa ou do erro).
+pub fn estado_chave(e: &dag_core::EstadoChave) -> String {
+    match e.motivo() {
+        Some(m) => format!("{} ({m})", e.rotulo()),
+        None => e.rotulo().to_string(),
+    }
+}
+
+/// Tabela das Chaves.
+pub fn chaves(chaves: &[dag_core::StatusChave]) -> String {
+    let linhas: Vec<Vec<String>> = chaves
+        .iter()
+        .map(|c| {
+            vec![
+                c.chave.nome().to_string(),
+                c.chave.rotulo().to_string(),
+                estado_chave(&c.estado),
+            ]
+        })
+        .collect();
+    format!(
+        "Chaves do agente\n{}",
+        tabela(
+            &["CHAVE", "NOME", "ESTADO"],
+            &[false, false, false],
+            &linhas
+        )
+    )
+}
+
+/// Os limites da Regra de Autopausa da IA, numa linha.
+pub fn autopausa(c: &dag_core::ConfigAutopausa) -> String {
+    format!(
+        "Autopausa da IA ({}): abaixo de {} tok/s por {} min; testa a retomada a cada {} min (VRAM livre >= {} MiB)",
+        if c.ativa { "ativa" } else { "desligada" },
+        c.min_tokens_por_seg,
+        c.janela_min,
+        c.verificar_retomada_min,
+        c.vram_modelo_mib
+    )
+}
+
+/// Parâmetros vivos de paralelismo e lote (`dag controle parametros`).
+pub fn parametros(parametros: &[dag_core::ParametroVivo]) -> String {
+    let linhas: Vec<Vec<String>> = parametros
+        .iter()
+        .map(|p| {
+            vec![
+                p.nome.clone(),
+                p.valor.to_string(),
+                format!("{}..{}", p.minimo, p.maximo),
+                p.vigencia.rotulo().to_string(),
+                p.descricao.clone(),
+            ]
+        })
+        .collect();
+    format!(
+        "Parâmetros vivos (mudam sem reiniciar: `dag controle definir <parametro> <valor>`)\n{}",
+        tabela(
+            &["PARAMETRO", "VALOR", "FAIXA", "VALE", "DESCRICAO"],
+            &[false, true, false, false, false],
+            &linhas
+        )
+    )
+}
+
 pub fn jobs(jobs: &[dag_core::JobInfo]) -> String {
     jobs_com_catalogo(jobs, None, Some(agora_s()))
 }
@@ -1606,11 +1672,14 @@ pub fn imprimir(r: &Resposta, todos: bool) {
             linhas,
         } => print!("{}", exportado(*tipo, caminho, *formato, *linhas)),
         Resposta::Verificacao { resumo } => print!("{}", verificacao(resumo)),
+        Resposta::Chaves { chaves: c } => print!("{}", chaves(c)),
+        Resposta::Autopausa { config } => println!("{}", autopausa(config)),
+        Resposta::Parametros { parametros: p } => print!("{}", parametros(p)),
         Resposta::ConfigHash {
             threads_por_disco,
             max_discos,
         } => println!(
-            "Hash Completo: {threads_por_disco} thread(s) por disco, até {max_discos} disco(s) em paralelo (vale na próxima execução ou retomada)"
+            "Hash Completo: {threads_por_disco} thread(s) por disco, até {max_discos} disco(s) em paralelo (discos: vale na hora; threads: no próximo trabalho)"
         ),
         Resposta::Explorar {
             pasta,

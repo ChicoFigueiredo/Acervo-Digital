@@ -30,15 +30,19 @@ pub enum EstadoJob {
     Falhou,
     /// Precisa de gente (DRM, senha, ilegível): não volta sozinho para a fila.
     Excecao,
+    /// Extração gravada, mas a IA estava pausada (Chave IA): espera a Chave voltar. Conta como
+    /// job ativo (não se enfileira outro para o mesmo arquivo).
+    AguardandoIa,
 }
 
 impl EstadoJob {
-    pub const TODOS: [Self; 5] = [
+    pub const TODOS: [Self; 6] = [
         Self::Pendente,
         Self::EmAndamento,
         Self::Concluido,
         Self::Falhou,
         Self::Excecao,
+        Self::AguardandoIa,
     ];
 }
 
@@ -119,7 +123,7 @@ pub fn enfileirar_job(
         .prepare_cached(
             "INSERT INTO jobs_bibliograficos (file_id, motivo, prioridade, enfileirado_em, versao_regras, atualizado_em)
              VALUES (?1, ?2, ?3, ?4, ?5, ?4)
-             ON CONFLICT(file_id) WHERE estado IN ('pendente','em_andamento') DO NOTHING",
+             ON CONFLICT(file_id) WHERE estado IN ('pendente','em_andamento','aguardando_ia') DO NOTHING",
         )?
         .execute(params![
             file_id,
@@ -132,7 +136,7 @@ pub fn enfileirar_job(
         return Ok(Enfileirado::Criado(conn.last_insert_rowid()));
     }
     let id: i64 = conn.query_row(
-        "SELECT id FROM jobs_bibliograficos WHERE file_id = ?1 AND estado IN ('pendente','em_andamento')",
+        "SELECT id FROM jobs_bibliograficos WHERE file_id = ?1 AND estado IN ('pendente','em_andamento','aguardando_ia')",
         [file_id],
         |l| l.get(0),
     )?;
@@ -253,6 +257,35 @@ pub fn marcar_excecao(conn: &Connection, job_id: i64, motivo: &str, agora: i64) 
     Ok(())
 }
 
+/// Põe o job `em_andamento` em `aguardando_ia`: a extração já está gravada e a IA está pausada.
+/// Não consome tentativa. Devolve se mudou.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn aguardar_ia(conn: &Connection, job_id: i64, agora: i64) -> Resultado<bool> {
+    let n = conn.execute(
+        "UPDATE jobs_bibliograficos SET estado = 'aguardando_ia', etapa = 'aguardando_ia',
+                tentativas = max(tentativas - 1, 0), atualizado_em = ?2
+         WHERE id = ?1 AND estado = 'em_andamento'",
+        params![job_id, agora],
+    )?;
+    Ok(n == 1)
+}
+
+/// A Chave IA voltou: os jobs `aguardando_ia` voltam a `pendente` (mantendo a etapa e a
+/// extração gravada; na retomada a extração vigente é reaproveitada, nunca relida). Devolve
+/// quantos voltaram.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn liberar_aguardando_ia(conn: &Connection, agora: i64) -> Resultado<u64> {
+    Ok(conn.execute(
+        "UPDATE jobs_bibliograficos SET estado = 'pendente', atualizado_em = ?1
+         WHERE estado = 'aguardando_ia'",
+        [agora],
+    )? as u64)
+}
+
 /// Recuperação após queda: todo job `em_andamento` (órfão) volta a `pendente`, mantendo etapa e
 /// checkpoint. Devolve quantos voltaram. Chamar na abertura do agente.
 ///
@@ -333,6 +366,7 @@ pub struct ContagemJobs {
     pub concluidos: i64,
     pub falhos: i64,
     pub excecoes: i64,
+    pub aguardando_ia: i64,
 }
 
 /// Lê a contagem por estado.
@@ -347,6 +381,7 @@ pub fn contagem_jobs(conn: &Connection) -> Resultado<ContagemJobs> {
         concluidos: c(EstadoJob::Concluido)?,
         falhos: c(EstadoJob::Falhou)?,
         excecoes: c(EstadoJob::Excecao)?,
+        aguardando_ia: c(EstadoJob::AguardandoIa)?,
     })
 }
 

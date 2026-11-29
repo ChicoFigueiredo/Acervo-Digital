@@ -447,6 +447,99 @@ fn ca_b04_duplicata_exata_sem_extracao_nem_ocr() {
 }
 
 #[test]
+fn duplicatas_gravadas_so_leem_ordenam_e_paginam() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    let originais = [
+        "Machado de Assis/Dom Casmurro (1)/Dom Casmurro.pdf",
+        "Machado de Assis/Memórias Póstumas (2)/Memórias Póstumas.epub",
+        "Machado de Assis/O Alienista (3)/O Alienista.pdf",
+    ];
+    for (i, o) in originais.iter().enumerate() {
+        fs::copy(
+            e.m.homologada.join(o),
+            e.m.downloads.join(format!("c{i}.bin")),
+        )
+        .unwrap();
+    }
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    let gravadas = |a: &mut Agente, limite: Option<u32>, cursor: Option<String>| {
+        let DadosBiblioteca::Duplicatas {
+            grupos,
+            alertas_emitidos,
+            proximo_cursor,
+            ..
+        } = bib(a.executar(Comando::BibliotecaDuplicatasGravadas {
+            raiz: None,
+            limite,
+            cursor,
+        }))
+        else {
+            panic!()
+        };
+        assert_eq!(alertas_emitidos, 0);
+        (grupos, proximo_cursor)
+    };
+    // Antes da busca nada foi gravado: lista vazia, sem escrever.
+    assert!(gravadas(&mut a, None, None).0.is_empty());
+    // A busca longa grava os candidatos.
+    let DadosBiblioteca::Duplicatas { grupos: busca, .. } =
+        bib(a.executar(Comando::BibliotecaDuplicatas {
+            raiz: None,
+            limite: None,
+            cursor: None,
+        }))
+    else {
+        panic!()
+    };
+    assert_eq!(busca.len(), 3);
+    // Observador separado: `data_version` só muda quando OUTRA conexão grava.
+    let obs = Connection::open(&e.m.catalogo).unwrap();
+    let versao = |c: &Connection| -> i64 {
+        c.query_row("PRAGMA data_version", [], |l| l.get(0))
+            .unwrap()
+    };
+    let tabelas = |c: &Connection| -> (i64, i64) {
+        (
+            c.query_row("SELECT COUNT(*) FROM candidatos_duplicidade", [], |l| {
+                l.get(0)
+            })
+            .unwrap(),
+            c.query_row("SELECT COUNT(*) FROM alertas_biblio", [], |l| l.get(0))
+                .unwrap(),
+        )
+    };
+    let antes = (versao(&obs), tabelas(&obs));
+    let (todos, prox) = gravadas(&mut a, None, None);
+    assert_eq!(prox, None);
+    assert_eq!(todos.len(), 3);
+    assert!(todos.iter().all(|g| g.copias.len() == 1));
+    let bytes: Vec<u64> = todos.iter().map(|g| g.bytes_totais).collect();
+    assert!(bytes.windows(2).all(|w| w[0] >= w[1]), "{bytes:?}");
+    // Mesma lista da busca (como conjunto de livros).
+    let mut ids_busca: Vec<i64> = busca.iter().map(|g| g.livro.id).collect();
+    let mut ids_gravadas: Vec<i64> = todos.iter().map(|g| g.livro.id).collect();
+    ids_busca.sort_unstable();
+    ids_gravadas.sort_unstable();
+    assert_eq!(ids_busca, ids_gravadas);
+    // Paginação de 2 em 2 reproduz a ordem, sem repetir nem perder grupo.
+    let (p1, c1) = gravadas(&mut a, Some(2), None);
+    assert_eq!(p1.len(), 2);
+    let c1 = c1.expect("há próxima página");
+    assert!(c1.contains(':'));
+    let (p2, c2) = gravadas(&mut a, Some(2), Some(c1));
+    assert_eq!(p2.len(), 1);
+    assert_eq!(c2, None);
+    let paginado: Vec<i64> = p1.iter().chain(&p2).map(|g| g.livro.id).collect();
+    let inteiro: Vec<i64> = todos.iter().map(|g| g.livro.id).collect();
+    assert_eq!(paginado, inteiro);
+    // Nada foi escrito pelas leituras.
+    assert_eq!((versao(&obs), tabelas(&obs)), antes);
+}
+
+#[test]
 fn ca_b11_reprocessar_tres_vezes_reaproveita() {
     let e = Ambiente::novo();
     let mut a = e.agente(Autor::Gui);

@@ -13,7 +13,7 @@ use bancada_casca::egui;
 use dag_core::{Alvo, ArquivoId, CopiaDuplicata, GrupoDuplicata, PapelCopiaInfo};
 
 use super::texto::{self, rotulo_papel_copia, texto_puro};
-use super::{Consulta, acao, estado_da_consulta, quadro};
+use super::{AcaoBib, Consulta, acao, comandos, estado_da_consulta, quadro};
 use crate::app::{AppDag, Proposito};
 use crate::confirmacao::AcaoMarcacao;
 use crate::formato::{bytes_humanos, hash_curto, inteiro_pt_br};
@@ -34,7 +34,7 @@ pub static PAGINA: DefPagina = DefPagina {
         acoes: &[acao(
             "biblioteca.duplicatas_buscar",
             "Procurar duplicatas",
-            "Refaz a busca de cópias exatas de livros da Homologada (só índices, sem OCR)",
+            "Refaz em segundo plano a busca de cópias exatas de livros da Homologada (só índices, sem OCR)",
             "buscar",
             TamanhoAcao::Grande,
         )],
@@ -56,10 +56,13 @@ pub struct Ui {
     pub marcadas: BTreeSet<i64>,
 }
 
+/// "Procurar de novo": enfileira a busca longa em segundo plano. A lista continua na tela e é
+/// relida do Catálogo quando a busca termina.
 pub(super) fn buscar(app: &mut AppDag) {
-    app.biblioteca
-        .atualizar(&[Consulta::Espaco, Consulta::Resumo]);
-    app.bib_pedir(Consulta::Duplicatas, None);
+    app.bib_acao(
+        AcaoBib::ProcurarDuplicatas,
+        comandos::procurar_duplicatas(None),
+    );
 }
 
 /// A origem da cópia em palavras, com a Cobertura dita à parte.
@@ -234,10 +237,14 @@ fn resumo(ui: &mut egui::Ui, app: &mut AppDag) {
                 if mais { " (há mais páginas)" } else { "" }
             ));
         }
+        let procurando = app.biblioteca.acao_em_voo(AcaoBib::ProcurarDuplicatas);
         let b = ui.add_enabled(
-            sem_escrita.is_none() && !app.biblioteca.carregando(Consulta::Duplicatas),
+            sem_escrita.is_none() && !procurando,
             egui::Button::new("Procurar de novo"),
         );
+        if procurando {
+            ui.weak("Procurando em segundo plano… a lista se atualiza ao fim.");
+        }
         buscar_ = match sem_escrita {
             Some(m) => b.on_disabled_hover_text(m),
             None => b.on_hover_text("Refaz a busca; também registra alertas novos"),
@@ -256,66 +263,81 @@ fn resumo(ui: &mut egui::Ui, app: &mut AppDag) {
 fn corpo(ui: &mut egui::Ui, app: &mut AppDag, altura: f32) {
     let mut escolhido = None;
     let mut mais = false;
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui(egui::vec2(ui.available_width() * 0.40, altura), |ui| {
-            let Some(d) = app.biblioteca.duplicatas.as_ref() else {
-                return;
-            };
-            let sel = app.biblioteca.dup.grupo;
-            tabela(
-                ui,
-                "bib-dup-grupos",
-                &COLUNAS_GRUPOS,
-                d.grupos.len(),
-                altura - 60.0,
-                |c, i| {
-                    let g = &d.grupos[i];
-                    match c {
-                        0 => Chave::texto(&g.livro.titulo),
-                        1 => Chave::texto(&g.livro.autores.join(" & ")),
-                        2 => Chave::num(g.copias.len() as u64),
-                        3 => {
-                            Chave::num(g.copias.iter().filter(|x| x.decisao.sugerir).count() as u64)
-                        }
-                        4 => Chave::num(g.bytes_totais),
-                        _ => Chave::num(g.bytes_sugeridos),
-                    }
-                },
-                |l, i| {
-                    let g = &d.grupos[i];
-                    if l.selecionavel(sel == Some(g.livro.id), texto_puro(&g.livro.titulo, 90))
-                        .clicked()
-                    {
-                        escolhido = Some(g.livro.id);
-                    }
-                    l.texto(texto_puro(&g.livro.autores.join(" & "), 80));
-                    l.texto(g.copias.len().to_string());
-                    l.texto(
-                        g.copias
-                            .iter()
-                            .filter(|x| x.decisao.sugerir)
-                            .count()
-                            .to_string(),
+    // `horizontal_top` reservaria só a altura de uma linha de controle: a tabela (rolagem
+    // vertical limitada pelo espaço livre) ficaria sem altura e não desenharia linha alguma.
+    // Os contêineres recebem a altura inteira explicitamente.
+    let tamanho = egui::vec2(ui.available_width(), altura);
+    ui.allocate_ui_with_layout(
+        tamanho,
+        egui::Layout::left_to_right(egui::Align::Min),
+        |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width() * 0.40, altura),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    let Some(d) = app.biblioteca.duplicatas.as_ref() else {
+                        return;
+                    };
+                    let sel = app.biblioteca.dup.grupo;
+                    tabela(
+                        ui,
+                        "bib-dup-grupos",
+                        &COLUNAS_GRUPOS,
+                        d.grupos.len(),
+                        altura - 60.0,
+                        |c, i| {
+                            let g = &d.grupos[i];
+                            match c {
+                                0 => Chave::texto(&g.livro.titulo),
+                                1 => Chave::texto(&g.livro.autores.join(" & ")),
+                                2 => Chave::num(g.copias.len() as u64),
+                                3 => Chave::num(
+                                    g.copias.iter().filter(|x| x.decisao.sugerir).count() as u64,
+                                ),
+                                4 => Chave::num(g.bytes_totais),
+                                _ => Chave::num(g.bytes_sugeridos),
+                            }
+                        },
+                        |l, i| {
+                            let g = &d.grupos[i];
+                            if l.selecionavel(
+                                sel == Some(g.livro.id),
+                                texto_puro(&g.livro.titulo, 90),
+                            )
+                            .clicked()
+                            {
+                                escolhido = Some(g.livro.id);
+                            }
+                            l.texto(texto_puro(&g.livro.autores.join(" & "), 80));
+                            l.texto(g.copias.len().to_string());
+                            l.texto(
+                                g.copias
+                                    .iter()
+                                    .filter(|x| x.decisao.sugerir)
+                                    .count()
+                                    .to_string(),
+                            );
+                            l.texto(bytes_humanos(g.bytes_totais));
+                            l.texto(bytes_humanos(g.bytes_sugeridos));
+                        },
                     );
-                    l.texto(bytes_humanos(g.bytes_totais));
-                    l.texto(bytes_humanos(g.bytes_sugeridos));
+                    nota_ordem_local(ui, "bib-dup-grupos");
+                    if d.proximo.is_some()
+                        && ui
+                            .add_enabled(
+                                !app.biblioteca.carregando(Consulta::Duplicatas),
+                                egui::Button::new("Carregar mais"),
+                            )
+                            .clicked()
+                    {
+                        mais = true;
+                    }
                 },
             );
-            nota_ordem_local(ui, "bib-dup-grupos");
-            if d.proximo.is_some()
-                && ui
-                    .add_enabled(
-                        !app.biblioteca.carregando(Consulta::Duplicatas),
-                        egui::Button::new("Carregar mais"),
-                    )
-                    .clicked()
-            {
-                mais = true;
-            }
-        });
-        ui.separator();
-        ui.vertical(|ui| detalhe(ui, app, altura));
-    });
+            ui.separator();
+            ui.vertical(|ui| detalhe(ui, app, altura));
+        },
+    );
     if let Some(g) = escolhido
         && app.biblioteca.dup.grupo != Some(g)
     {
@@ -582,6 +604,78 @@ mod testes {
             bytes_totais: 2000,
             bytes_sugeridos: 1000,
         }
+    }
+
+    fn texto_do_quadro(ctx: &egui::Context, app: &mut AppDag) -> String {
+        fn coletar(f: &egui::Shape, t: &mut String) {
+            match f {
+                egui::Shape::Text(x) => {
+                    t.push_str(x.galley.text());
+                    t.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|x| coletar(x, t)),
+                _ => {}
+            }
+        }
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut texto = String::new();
+        let saida = ctx.run_ui(entrada, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::paginas::com_rolagem(ui, "dup", |ui| desenhar(ui, app));
+            });
+        });
+        for c in &saida.shapes {
+            coletar(&c.shape, &mut texto);
+        }
+        saida.drop_without_applying_deltas();
+        texto
+    }
+
+    #[test]
+    fn lista_de_grupos_desenha_as_linhas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = AppDag::novo(
+            crate::app::ConfigApp::com_caminho(tmp.path().join("dados/c.sqlite")).em_processo(),
+        );
+        app.biblioteca.bibliotecas = Some(vec![dag_core::BibliotecaInfo {
+            id: 1,
+            caminho: "/lib".into(),
+            papel: dag_core::PapelRegistro::Homologada,
+            nome: "h".into(),
+            estado: "ativa".into(),
+            versao_calibre: None,
+            library_uuid: None,
+            livros: 10,
+            formatos: 12,
+            ultima_sincronizacao: Some(5),
+            ultimo_resultado: None,
+        }]);
+        let grupos: Vec<GrupoDuplicata> = (1..=75)
+            .map(|n| {
+                let mut g = grupo();
+                g.livro.id = n;
+                g.livro.titulo = format!("Livro-{n:03}");
+                g
+            })
+            .collect();
+        app.biblioteca.pendentes.clear();
+        app.biblioteca.duplicatas = Some(super::super::DadosDuplicatas {
+            grupos,
+            alertas_emitidos: 0,
+            proximo: Some("1000:9".into()),
+        });
+        let ctx = egui::Context::default();
+        let mut t = String::new();
+        for _ in 0..3 {
+            t = texto_do_quadro(&ctx, &mut app);
+        }
+        assert!(t.contains("Livro-001"), "sem linhas:\n{t}");
     }
 
     #[test]

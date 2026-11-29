@@ -44,11 +44,23 @@ pub fn sincronizar(biblioteca: i64) -> Comando {
     }
 }
 
+/// A lista da página: o que já está gravado no Catálogo (só leitura, abre na hora).
 #[must_use]
 pub fn duplicatas(cursor: Option<String>) -> Comando {
-    Comando::BibliotecaDuplicatas {
+    Comando::BibliotecaDuplicatasGravadas {
         raiz: None,
         limite: Some(POR_PAGINA),
+        cursor,
+    }
+}
+
+/// "Procurar de novo": o trabalho longo que recalcula e registra candidatos e alertas, uma
+/// fatia de Formatos homologados por vez (a GUI encadeia pelo cursor até acabar).
+#[must_use]
+pub fn procurar_duplicatas(cursor: Option<String>) -> Comando {
+    Comando::BibliotecaDuplicatas {
+        raiz: None,
+        limite: Some(500),
         cursor,
     }
 }
@@ -350,13 +362,21 @@ mod testes {
             o => panic!("{o:?}"),
         }
         match duplicatas(Some("c1".into())) {
-            Comando::BibliotecaDuplicatas {
+            Comando::BibliotecaDuplicatasGravadas {
                 raiz: None,
                 limite: Some(POR_PAGINA),
                 cursor: Some(c),
             } => assert_eq!(c, "c1"),
             o => panic!("{o:?}"),
         }
+        assert!(matches!(
+            procurar_duplicatas(None),
+            Comando::BibliotecaDuplicatas {
+                raiz: None,
+                limite: Some(500),
+                cursor: None
+            }
+        ));
         match revisao(None) {
             Comando::BibliotecaRevisao {
                 limite: Some(POR_PAGINA_REVISAO),

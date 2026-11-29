@@ -907,6 +907,14 @@ impl AppDag {
                 for (tom, t) in self.biblioteca.receber(dados, prop) {
                     self.notificar("Biblioteca", tom, t);
                 }
+                if let Some(cursor) = self.biblioteca.tomar_proxima_busca() {
+                    self.enviar(
+                        paginas::biblioteca::comandos::procurar_duplicatas(Some(cursor)),
+                        Proposito::Biblioteca(paginas::biblioteca::PropBib::Acao(
+                            paginas::biblioteca::AcaoBib::ProcurarDuplicatas,
+                        )),
+                    );
+                }
                 self.invalidar();
             }
             Resposta::Volumes { volumes, ocultos } => {

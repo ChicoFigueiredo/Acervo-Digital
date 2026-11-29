@@ -332,6 +332,17 @@ pub enum Comando {
         #[serde(default)]
         cursor: Option<String>,
     },
+    /// Duplicatas exatas já gravadas no Catálogo (candidatos abertos), do maior grupo em bytes
+    /// para o menor, com cursor `bytes:id`. Só leitura: não recalcula nem emite alertas; abre na
+    /// hora, sem esperar o trabalho longo de `BibliotecaDuplicatas`.
+    BibliotecaDuplicatasGravadas {
+        #[serde(default)]
+        raiz: Option<String>,
+        #[serde(default)]
+        limite: Option<u32>,
+        #[serde(default)]
+        cursor: Option<String>,
+    },
     /// Enfileira os livros sob as Raízes (extensões bibliográficas) com prioridade por tamanho,
     /// suspeita de duplicidade e novidade.
     BibliotecaEnfileirar {

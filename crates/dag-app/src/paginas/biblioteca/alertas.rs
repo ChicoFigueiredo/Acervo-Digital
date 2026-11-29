@@ -1,6 +1,7 @@
 //! Biblioteca > Alertas e Resumo (WOW-01, WOW-10): "Você já tem este livro" com título, formato,
 //! hash e as localizações, marcar como visto, e o resumo do período (novidades da biblioteca).
 
+use bancada_casca::TamanhoAcao;
 use std::collections::{BTreeSet, HashMap};
 
 use bancada_casca::egui;
@@ -25,18 +26,22 @@ pub static PAGINA: DefPagina = DefPagina {
     grupos: &[DefGrupo {
         id: "biblioteca.alertas",
         rotulo: "Alertas",
+        icone: "alertas",
+        prioridade: 3,
         acoes: &[
             acao(
                 "biblioteca.alertas_marcar_todos",
                 "Marcar todos como vistos",
                 "Marca como vistos os alertas novos da lista carregada",
                 "marcar-vistos",
+                TamanhoAcao::Grande,
             ),
             acao(
                 "biblioteca.alertas_atualizar",
                 "Atualizar alertas",
                 "Relê os alertas e o resumo",
                 "atualizar",
+                TamanhoAcao::Pequeno,
             ),
         ],
     }],

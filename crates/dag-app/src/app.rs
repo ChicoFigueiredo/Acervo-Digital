@@ -14,8 +14,8 @@ use bancada_casca::{
 use dag_agent::{ErroAgente, caminho_catalogo_do_ambiente, caminho_do_lock};
 use dag_core::painel::{ContagemInventario, TotaisCatalogoPainel};
 use dag_core::{
-    Comando, EntradaPainel, EstadoChave, JobInfo, ModoVarredura, Onde, OrigemJob, PainelJob,
-    Resposta, StatusChave, TipoJob, VolumeDescoberto,
+    Comando, EntradaPainel, JobInfo, ModoVarredura, Onde, OrigemJob, PainelJob, Resposta,
+    StatusChave, TipoJob, VolumeDescoberto,
 };
 use dag_scanner::EstadoControle;
 use dag_store::consulta_gui::{self, TotaisCatalogo};
@@ -317,6 +317,8 @@ pub struct AppDag {
     pub biblioteca: paginas::biblioteca::Estado,
     /// Últimas Chaves vistas (para avisar só quando uma entra em Autopausa ou erro).
     pub chaves_vistas: Vec<dag_core::StatusChave>,
+    /// Cliques em `ChaveDefinir` ainda sem confirmação (a Chave mostra "Mudando").
+    pub chaves_pendentes: Vec<crate::chaves::Pendente>,
 }
 
 impl AppDag {
@@ -391,6 +393,7 @@ impl AppDag {
             configuracoes: configuracoes::Estado::default(),
             biblioteca: paginas::biblioteca::Estado::default(),
             chaves_vistas: Vec::new(),
+            chaves_pendentes: Vec::new(),
         }
     }
 
@@ -1417,11 +1420,14 @@ impl AppDag {
                         acao =
                             acao.alternancia(self.analise.modo == analise::ModoAnalise::Computador);
                     }
+                    "varredura.full_scan" => {
+                        acao =
+                            acao.dividida(&["varredura.full_scan_sem_hash", "varredura.fast_scan"]);
+                    }
                     id => {
                         if let Some(chave) = crate::chaves::chave_da_acao(id) {
-                            let estado = self.estado_da_chave(chave);
-                            acao = acao.alternancia(estado.is_some_and(EstadoChave::rodando));
-                            if let Some(e) = estado {
+                            acao = acao.chave(self.estado_da_chave_na_casca(chave));
+                            if let Some(e) = self.estado_da_chave(chave) {
                                 let s = StatusChave {
                                     chave,
                                     estado: e.clone(),
@@ -1448,22 +1454,20 @@ impl AppDag {
                 p.grupos
                     .iter()
                     .fold(Aba::nova(p.id, p.rotulo, p.keytip), |aba, g| {
-                        let ids: Vec<&str> = g.acoes.iter().map(|a| a.id).collect();
-                        aba.grupo(Grupo::novo(g.id, g.rotulo, &ids))
+                        aba.grupo(g.grupo_do_ribbon())
                     })
             })
             .map(|aba| {
                 if aba.id == "configuracoes" {
                     // Ações da casca: Âncora (Janela/Monitor) e Expiração das Notificações.
-                    aba.grupo(Grupo::novo(
-                        "configuracoes.notificacoes",
-                        "Notificações",
-                        &[
-                            ids::NOTIFICACOES_JANELA,
-                            ids::NOTIFICACOES_MONITOR,
-                            ids::NOTIFICACOES_EXPIRACAO,
-                        ],
-                    ))
+                    aba.grupo(
+                        Grupo::novo("configuracoes.notificacoes", "Notificações", &[])
+                            .media(ids::NOTIFICACOES_JANELA)
+                            .media(ids::NOTIFICACOES_MONITOR)
+                            .media(ids::NOTIFICACOES_EXPIRACAO)
+                            .icone("notificacao")
+                            .prioridade(2),
+                    )
                 } else {
                     aba
                 }
@@ -1476,10 +1480,7 @@ impl AppDag {
                 paginas::biblioteca::ROTULO_ABA,
                 paginas::biblioteca::KEYTIP_ABA,
             ),
-            |aba, g| {
-                let ids: Vec<&str> = g.acoes.iter().map(|a| a.id).collect();
-                aba.grupo(Grupo::novo(g.id, g.rotulo, &ids))
-            },
+            |aba, g| aba.grupo(g.grupo_do_ribbon()),
         ));
         abas
     }
@@ -1646,6 +1647,100 @@ mod testes {
         for a in app.lista_de_acoes() {
             assert!(!a.icone.is_empty(), "a Ação {} chega sem ícone", a.id);
         }
+    }
+
+    /// Ações da casca que o Ribbon do DAG usa (as da Notificações), para validar as abas.
+    fn acoes_com_as_da_casca(app: &AppDag) -> Vec<Acao> {
+        let mut todas = app.lista_de_acoes();
+        for id in [
+            ids::NOTIFICACOES_JANELA,
+            ids::NOTIFICACOES_MONITOR,
+            ids::NOTIFICACOES_EXPIRACAO,
+        ] {
+            todas.push(Acao::nova(id, id).icone("notificacao"));
+        }
+        todas
+    }
+
+    #[test]
+    fn toda_acao_do_ribbon_resolve_icone_na_casca() {
+        let (_tmp, app) = app();
+        let familia = crate::icones::familia().com_base();
+        let sem = bancada_casca::teste::acoes_sem_icone(
+            &acoes_com_as_da_casca(&app),
+            &AppDag::lista_de_abas(),
+            &familia,
+        );
+        assert!(sem.is_empty(), "Ações do Ribbon sem ícone: {sem:?}");
+    }
+
+    #[test]
+    fn todo_grupo_declara_tamanho_de_cada_acao_icone_e_prioridade() {
+        let (_tmp, app) = app();
+        let familia = crate::icones::familia().com_base();
+        let _ = &app;
+        for aba in AppDag::lista_de_abas() {
+            for g in &aba.grupos {
+                assert!(!g.acoes.is_empty(), "grupo {} vazio", g.id);
+                assert_eq!(
+                    g.tamanhos.len(),
+                    g.acoes.len(),
+                    "grupo {} sem tamanho para cada Ação",
+                    g.id
+                );
+                let icone = g.icone.as_deref().unwrap_or_default();
+                assert!(
+                    familia.glifo_e_familia(icone).is_some(),
+                    "grupo {} sem ícone resolvível ({icone:?})",
+                    g.id
+                );
+                assert!(g.prioridade > 0, "grupo {} sem prioridade", g.id);
+            }
+        }
+        // Cada DefAcao declara o tamanho que o grupo do Ribbon usa.
+        for p in paginas::todas()
+            .into_iter()
+            .chain(paginas::biblioteca::todas())
+        {
+            for dg in p.grupos {
+                let g = dg.grupo_do_ribbon();
+                let esperado: Vec<_> = dg.acoes.iter().map(|a| a.tamanho).collect();
+                assert_eq!(g.tamanhos, esperado, "grupo {}", dg.id);
+                assert_eq!(g.prioridade, dg.prioridade);
+            }
+        }
+    }
+
+    #[test]
+    fn chaves_do_inicio_sao_grandes_e_o_scan_e_dividido() {
+        let (_tmp, app) = app();
+        let abas = AppDag::lista_de_abas();
+        let controles = abas
+            .iter()
+            .flat_map(|a| &a.grupos)
+            .find(|g| g.id == "inicio.controles")
+            .unwrap();
+        assert_eq!(controles.acoes.len(), 3);
+        assert!(
+            controles
+                .tamanhos
+                .iter()
+                .all(|t| *t == bancada_casca::TamanhoAcao::Grande)
+        );
+        let acoes = app.lista_de_acoes();
+        for id in ["controle.varredura", "controle.leitura", "controle.ia"] {
+            let a = acoes.iter().find(|a| a.id == id).unwrap();
+            assert_eq!(a.tipo, bancada_casca::TipoAcao::Chave, "{id}");
+        }
+        let scan = acoes
+            .iter()
+            .find(|a| a.id == "varredura.full_scan")
+            .unwrap();
+        assert!(scan.e_dividida());
+        assert_eq!(
+            scan.itens_do_menu(),
+            ["varredura.full_scan_sem_hash", "varredura.fast_scan"]
+        );
     }
 
     fn habilitada(app: &AppDag, id: &str) -> bool {

@@ -9,6 +9,7 @@
 //! homologação pede); por isso a lista de cadastros vem do Catálogo, lido por conexão somente
 //! leitura, como nas páginas da Fase A. Toda escrita continua sendo um `Comando::Biblioteca*`.
 
+use bancada_casca::TamanhoAcao;
 use std::collections::{BTreeSet, HashSet};
 
 use bancada_casca::egui;
@@ -33,18 +34,22 @@ pub static PAGINA: DefPagina = DefPagina {
     grupos: &[DefGrupo {
         id: "biblioteca.a_classificar",
         rotulo: "A Classificar",
+        icone: "classificar",
+        prioridade: 4,
         acoes: &[
             acao(
                 "biblioteca.cadastrar_prontos",
                 "Cadastrar prontos",
                 "Cadastra na A Classificar todos os livros concluídos e revisados (o Calibre precisa estar fechado)",
                 "cadastrar",
+                TamanhoAcao::Grande,
             ),
             acao(
                 "biblioteca.classificar_atualizar",
                 "Atualizar cadastros",
                 "Relê a fila e a lista de cadastros",
                 "atualizar",
+                TamanhoAcao::Pequeno,
             ),
         ],
     }],

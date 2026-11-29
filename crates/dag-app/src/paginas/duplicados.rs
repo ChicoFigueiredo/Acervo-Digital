@@ -2,6 +2,7 @@
 //! cópias, ações de marcação com confirmação (⚠ Única Cópia) e exportação de relatório.
 //! A GUI só lê; toda escrita é um pedido ao worker.
 
+use bancada_casca::TamanhoAcao;
 use std::path::PathBuf;
 
 use super::tabela::{Chave, Coluna, nota_ordem_local, tabela};
@@ -29,15 +30,19 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "duplicados.grupos",
             rotulo: "Grupos",
+            icone: "duplicados",
+            prioridade: 6,
             acoes: &[
                 DefAcao {
                     id: "duplicados.grupos",
+                    tamanho: TamanhoAcao::Grande,
                     icone: "grupos",
                     rotulo: "Grupos",
                     dica: "Grupos de arquivos idênticos",
                 },
                 DefAcao {
                     id: "duplicados.reconstruir",
+                    tamanho: TamanhoAcao::Medio,
                     icone: "reconstruir",
                     rotulo: "Reconstruir grupos",
                     dica: "Refaz os Grupos de Duplicados a partir dos hashes atuais (minutos em Catálogos grandes)",
@@ -47,27 +52,33 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "duplicados.marcacao",
             rotulo: "Marcação",
+            icone: "marcar-delecao",
+            prioridade: 7,
             acoes: &[
                 DefAcao {
                     id: "duplicados.copia_principal",
+                    tamanho: TamanhoAcao::Grande,
                     icone: "copia-principal",
                     rotulo: "Cópia Principal",
                     dica: "Define a Cópia Principal do grupo",
                 },
                 DefAcao {
                     id: "duplicados.marcar_backup",
+                    tamanho: TamanhoAcao::Medio,
                     icone: "backup",
                     rotulo: "Marcar backup",
                     dica: "Marca a cópia como backup",
                 },
                 DefAcao {
                     id: "duplicados.desmarcar",
+                    tamanho: TamanhoAcao::Medio,
                     icone: "desmarcar",
                     rotulo: "Desmarcar",
                     dica: "Remove a marcação da cópia selecionada ou do grupo",
                 },
                 DefAcao {
                     id: "duplicados.marcar_delecao",
+                    tamanho: TamanhoAcao::Medio,
                     icone: "marcar-delecao",
                     rotulo: "Marcar para deleção",
                     dica: "Apenas marca no catálogo; o DAG nunca apaga arquivos",
@@ -77,8 +88,11 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "duplicados.saida",
             rotulo: "Saída",
+            icone: "relatorio",
+            prioridade: 1,
             acoes: &[DefAcao {
                 id: "duplicados.relatorio",
+                tamanho: TamanhoAcao::Medio,
                 icone: "relatorio",
                 rotulo: "Relatório",
                 dica: "Cobertura e espaço recuperável",

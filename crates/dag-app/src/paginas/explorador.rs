@@ -7,6 +7,7 @@ use crate::app::AppDag;
 use crate::cores::{rotulo_da_categoria, rotulo_da_finalidade};
 use crate::formato::{bytes_humanos, data_ns, inteiro_pt_br};
 use crate::leitor::{Carga, Leitor, Pendente, erro};
+use bancada_casca::TamanhoAcao;
 use bancada_casca::egui;
 use dag_store::consulta_gui::{
     CursorPasta, InfoPasta, LinhaArquivo, NoPasta, PaginaArquivos, PaginaPastas, arquivos_da_pasta,
@@ -26,21 +27,26 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "explorador.navegar",
             rotulo: "Navegar",
+            icone: "explorador",
+            prioridade: 6,
             acoes: &[
                 DefAcao {
                     id: "explorador.expandir",
+                    tamanho: TamanhoAcao::Medio,
                     icone: "expandir",
                     rotulo: "Expandir",
                     dica: "Expande a pasta selecionada",
                 },
                 DefAcao {
                     id: "explorador.recolher",
+                    tamanho: TamanhoAcao::Medio,
                     icone: "recolher",
                     rotulo: "Recolher",
                     dica: "Recolhe toda a árvore",
                 },
                 DefAcao {
                     id: "explorador.filtrar",
+                    tamanho: TamanhoAcao::Pequeno,
                     icone: "filtrar",
                     rotulo: "Filtrar",
                     dica: "Filtra a tabela de arquivos",
@@ -50,8 +56,11 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "explorador.item",
             rotulo: "Item",
+            icone: "propriedades",
+            prioridade: 2,
             acoes: &[DefAcao {
                 id: "explorador.propriedades",
+                tamanho: TamanhoAcao::Pequeno,
                 icone: "propriedades",
                 rotulo: "Propriedades",
                 dica: "Tamanho lógico e alocado, categoria, MIME, datas e atributos",
@@ -60,8 +69,11 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "explorador.saida",
             rotulo: "Saída",
+            icone: "exportar",
+            prioridade: 1,
             acoes: &[DefAcao {
                 id: "explorador.exportar",
+                tamanho: TamanhoAcao::Pequeno,
                 icone: "exportar",
                 rotulo: "Exportar relatório",
                 dica: "Exporta a visão atual",

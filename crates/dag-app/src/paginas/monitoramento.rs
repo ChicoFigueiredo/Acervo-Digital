@@ -5,6 +5,7 @@ use super::{DefAcao, DefGrupo, DefPagina, cabecalho};
 use crate::app::AppDag;
 use crate::formato::inteiro_pt_br;
 use crate::worker::ModoWorker;
+use bancada_casca::TamanhoAcao;
 use bancada_casca::egui;
 
 pub static PAGINA: DefPagina = DefPagina {
@@ -16,21 +17,26 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "monitoramento.observador",
             rotulo: "Observador",
+            icone: "monitoramento",
+            prioridade: 6,
             acoes: &[
                 DefAcao {
                     id: "monitoramento.iniciar",
+                    tamanho: TamanhoAcao::Grande,
                     icone: "iniciar",
                     rotulo: "Iniciar monitor",
                     dica: "Liga o monitor de eventos",
                 },
                 DefAcao {
                     id: "monitoramento.parar",
+                    tamanho: TamanhoAcao::Medio,
                     icone: "parar",
                     rotulo: "Parar monitor",
                     dica: "Desliga o monitor de eventos",
                 },
                 DefAcao {
                     id: "monitoramento.reconciliar",
+                    tamanho: TamanhoAcao::Medio,
                     icone: "reconciliar",
                     rotulo: "Reconciliar",
                     dica: "Revarre o escopo após lacuna de eventos",
@@ -40,8 +46,11 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "monitoramento.registros",
             rotulo: "Registros",
+            icone: "logs",
+            prioridade: 1,
             acoes: &[DefAcao {
                 id: "monitoramento.logs",
+                tamanho: TamanhoAcao::Medio,
                 icone: "logs",
                 rotulo: "Logs e falhas",
                 dica: "Mostra logs e falhas do monitor",

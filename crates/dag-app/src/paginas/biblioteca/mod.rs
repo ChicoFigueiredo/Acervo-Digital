@@ -26,7 +26,7 @@ pub mod visao_geral;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use bancada_casca::{Tom, egui};
+use bancada_casca::{TamanhoAcao, Tom, egui};
 use dag_core::{
     AlertaInfo, BibliotecaInfo, CampoInfo, Comando, ConfigBiblioteca, ContagemFila,
     DadosBiblioteca, EstadoFilaInfo, GrupoDuplicata, HomologacaoInfo, ItemFilaInfo,
@@ -1285,12 +1285,14 @@ pub(crate) const fn acao(
     rotulo: &'static str,
     dica: &'static str,
     icone: &'static str,
+    tamanho: TamanhoAcao,
 ) -> DefAcao {
     DefAcao {
         id,
         rotulo,
         dica,
         icone,
+        tamanho,
     }
 }
 

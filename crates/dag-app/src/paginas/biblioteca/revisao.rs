@@ -4,6 +4,7 @@
 //!
 //! Todo texto que vem dos livros (metadados, trechos, evidências) é exibido como texto puro.
 
+use bancada_casca::TamanhoAcao;
 use std::collections::BTreeSet;
 
 use bancada_casca::egui;
@@ -28,24 +29,29 @@ pub static PAGINA: DefPagina = DefPagina {
     grupos: &[DefGrupo {
         id: "biblioteca.revisao",
         rotulo: "Revisão",
+        icone: "revisao",
+        prioridade: 4,
         acoes: &[
             acao(
                 "biblioteca.revisao_aceitar_altas",
                 "Aceitar confiança alta",
                 "Aceita, em um lote, os campos pendentes de confiança alta da lista carregada",
                 "aceitar",
+                TamanhoAcao::Grande,
             ),
             acao(
                 "biblioteca.revisao_desfazer",
                 "Desfazer último lote",
                 "Devolve a pendente as decisões do último lote desta sessão",
                 "desfazer",
+                TamanhoAcao::Medio,
             ),
             acao(
                 "biblioteca.revisao_atualizar",
                 "Atualizar revisão",
                 "Relê a lista de pendentes",
                 "atualizar",
+                TamanhoAcao::Pequeno,
             ),
         ],
     }],

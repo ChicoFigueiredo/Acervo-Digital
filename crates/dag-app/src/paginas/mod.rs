@@ -15,7 +15,7 @@ pub mod tabela;
 pub mod varredura;
 
 use crate::app::AppDag;
-use bancada_casca::egui;
+use bancada_casca::{Grupo, TamanhoAcao, egui};
 
 /// Uma ação planejada do Ribbon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub struct DefAcao {
     pub dica: &'static str,
     /// Nome do glifo na família de ícones do DAG (`icones::familia`); nunca vazio.
     pub icone: &'static str,
+    /// Tamanho da Ação no Ribbon (declarado; a casca reduz se faltar largura).
+    pub tamanho: TamanhoAcao,
 }
 
 /// Um grupo do Ribbon dentro de uma aba.
@@ -32,7 +34,29 @@ pub struct DefAcao {
 pub struct DefGrupo {
     pub id: &'static str,
     pub rotulo: &'static str,
+    /// Ícone do botão em que o grupo se recolhe; nunca vazio.
+    pub icone: &'static str,
+    /// Quem reduz por último quando falta largura: maior número, mais tarde.
+    pub prioridade: i32,
     pub acoes: &'static [DefAcao],
+}
+
+impl DefGrupo {
+    /// O grupo do Ribbon da casca, com o tamanho de cada Ação, o ícone e a prioridade.
+    #[must_use]
+    pub fn grupo_do_ribbon(&self) -> Grupo {
+        self.acoes
+            .iter()
+            .fold(Grupo::novo(self.id, self.rotulo, &[]), |g, a| {
+                match a.tamanho {
+                    TamanhoAcao::Grande => g.grande(a.id),
+                    TamanhoAcao::Medio => g.media(a.id),
+                    TamanhoAcao::Pequeno => g.pequena(a.id),
+                }
+            })
+            .icone(self.icone)
+            .prioridade(self.prioridade)
+    }
 }
 
 /// Uma página: aba do Ribbon, item de navegação e corpo.

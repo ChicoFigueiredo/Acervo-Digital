@@ -1,6 +1,7 @@
 //! Biblioteca > Visão Geral: bibliotecas registradas, fila, alertas, espaço recuperável seguro,
 //! e os botões Sincronizar, Enfileirar e Processar (com a IA ligada ou desligada).
 
+use bancada_casca::TamanhoAcao;
 use bancada_casca::{Tom, egui};
 use dag_core::{MotivoFila, PapelRegistro, RelatorioEspacoInfo};
 
@@ -21,54 +22,65 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "biblioteca.trabalho",
             rotulo: "Trabalho",
+            icone: "biblioteca",
+            prioridade: 6,
             acoes: &[
                 acao(
                     "biblioteca.sincronizar",
                     "Sincronizar",
                     "Lê a Biblioteca Homologada (somente leitura) e confere que nada mudou",
                     "sincronizar",
+                    TamanhoAcao::Medio,
                 ),
                 acao(
                     "biblioteca.enfileirar",
                     "Enfileirar",
                     "Põe na fila os livros sob as raízes digitadas na Visão Geral",
                     "enfileirar",
+                    TamanhoAcao::Medio,
                 ),
                 acao(
                     "biblioteca.processar",
                     "Processar",
                     "Processa a fila (duplicata exata antes de qualquer extração)",
                     "processar",
+                    TamanhoAcao::Grande,
                 ),
                 acao(
                     "biblioteca.atualizar",
                     "Atualizar",
                     "Relê tudo o que a seção Biblioteca mostra",
                     "atualizar",
+                    TamanhoAcao::Pequeno,
                 ),
             ],
         },
         DefGrupo {
             id: "biblioteca.job",
             rotulo: "Trabalho em andamento",
+            icone: "pausar",
+            prioridade: 5,
             acoes: &[
                 acao(
                     "biblioteca.job_pausar",
                     "Pausar",
                     "Pausa o trabalho da Biblioteca entre dois itens",
                     "pausar",
+                    TamanhoAcao::Medio,
                 ),
                 acao(
                     "biblioteca.job_retomar",
                     "Retomar",
                     "Continua o trabalho pausado",
                     "retomar",
+                    TamanhoAcao::Medio,
                 ),
                 acao(
                     "biblioteca.job_cancelar",
                     "Cancelar",
                     "Termina no próximo item; o que já foi feito fica gravado",
                     "cancelar",
+                    TamanhoAcao::Medio,
                 ),
             ],
         },

@@ -2,6 +2,7 @@
 //! (drill-down por clique, breadcrumbs, cores por tipo, finalidade, idade ou profundidade).
 //! Cada nível consulta só os filhos diretos, limitados a 200 (+ "outros").
 
+use bancada_casca::TamanhoAcao;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::tabela::{Chave, Coluna, nota_ordem_local, tabela};
@@ -36,15 +37,19 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "analise.visoes",
             rotulo: "Visões",
+            icone: "arvore",
+            prioridade: 6,
             acoes: &[
                 DefAcao {
                     id: "analise.tree_view",
+                    tamanho: TamanhoAcao::Grande,
                     icone: "arvore",
                     rotulo: "Tree View",
                     dica: "Árvore com barras proporcionais ao consumo",
                 },
                 DefAcao {
                     id: "analise.treemap",
+                    tamanho: TamanhoAcao::Grande,
                     icone: "treemap",
                     rotulo: "Treemap",
                     dica: "Treemap interativo com drill-down",
@@ -54,21 +59,26 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "analise.modo",
             rotulo: "Modo",
+            icone: "computador",
+            prioridade: 5,
             acoes: &[
                 DefAcao {
                     id: "analise.por_volume",
+                    tamanho: TamanhoAcao::Medio,
                     icone: "discos",
                     rotulo: "Por volume",
                     dica: "Analisa o volume selecionado",
                 },
                 DefAcao {
                     id: "analise.por_computador",
+                    tamanho: TamanhoAcao::Medio,
                     icone: "computador",
                     rotulo: "Por computador",
                     dica: "Soma os volumes sem contar a mesma montagem duas vezes",
                 },
                 DefAcao {
                     id: "analise.filtros",
+                    tamanho: TamanhoAcao::Pequeno,
                     icone: "filtrar",
                     rotulo: "Filtros",
                     dica: "Volume, categoria, MIME, idade, tamanho e profundidade",

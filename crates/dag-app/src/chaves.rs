@@ -4,11 +4,39 @@
 //! Cores pelo Tom da casca: verde (Sucesso) rodando, cinza (Neutro) pausada pelo usuário, âmbar
 //! (Aviso) Autopausa e vermelho (Perigo) erro. O tom nunca é o único sinal: o texto diz o estado.
 
+use std::time::{Duration, Instant};
+
 use bancada_casca::egui;
-use bancada_casca::{SegmentoStatus, Tom};
+use bancada_casca::{EstadoChave as EstadoChaveCasca, SegmentoStatus, Tom};
 use dag_core::{Chave, EstadoChave, StatusChave};
 
 use crate::app::AppDag;
+
+/// Quanto tempo um clique em voo vale como "Mudando" sem a confirmação chegar.
+pub const TEMPO_MAXIMO_MUDANDO: Duration = Duration::from_secs(5);
+
+/// Clique em `ChaveDefinir` ainda não confirmado: a Chave, quando foi e o estado que ela tinha.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pendente {
+    pub chave: Chave,
+    pub desde: Instant,
+    pub estado_antes: EstadoChave,
+}
+
+/// O estado que a casca desenha na Chave: `Mudando` enquanto há clique em voo; sem estado
+/// conhecido, Desligada.
+#[must_use]
+pub fn estado_da_casca(estado: Option<&EstadoChave>, pendente: bool) -> EstadoChaveCasca {
+    if pendente {
+        return EstadoChaveCasca::Mudando;
+    }
+    match estado {
+        None | Some(EstadoChave::PausadaPeloUsuario) => EstadoChaveCasca::Desligada,
+        Some(EstadoChave::Rodando) => EstadoChaveCasca::Ligada,
+        Some(EstadoChave::Autopausa { motivo }) => EstadoChaveCasca::Atencao(motivo.clone()),
+        Some(EstadoChave::Erro { motivo }) => EstadoChaveCasca::Erro(motivo.clone()),
+    }
+}
 
 /// Id da Ação do Ribbon de cada Chave.
 #[must_use]
@@ -93,8 +121,37 @@ impl AppDag {
             self.notificar("Controles", Tom::Aviso, m);
             return;
         }
-        let ligada = self.estado_da_chave(chave).is_some_and(|e| !e.rodando());
+        let estado = self.estado_da_chave(chave).cloned();
+        let ligada = estado.as_ref().is_some_and(|e| !e.rodando());
+        if let Some(estado_antes) = estado {
+            self.chaves_pendentes.retain(|p| p.chave != chave);
+            self.chaves_pendentes.push(Pendente {
+                chave,
+                desde: Instant::now(),
+                estado_antes,
+            });
+        }
         self.worker.definir_chave(chave, ligada);
+    }
+
+    /// Há clique em voo nesta Chave em `agora`? Vale até a confirmação (o estado mudar ou o
+    /// evento chegar) ou o fim do [`TEMPO_MAXIMO_MUDANDO`].
+    #[must_use]
+    pub fn chave_mudando(&self, chave: Chave, agora: Instant) -> bool {
+        self.chaves_pendentes.iter().any(|p| {
+            p.chave == chave
+                && agora.saturating_duration_since(p.desde) < TEMPO_MAXIMO_MUDANDO
+                && self.estado_da_chave(chave) == Some(&p.estado_antes)
+        })
+    }
+
+    /// O estado da Chave para a casca neste quadro.
+    #[must_use]
+    pub fn estado_da_chave_na_casca(&self, chave: Chave) -> EstadoChaveCasca {
+        estado_da_casca(
+            self.estado_da_chave(chave),
+            self.chave_mudando(chave, Instant::now()),
+        )
     }
 
     /// Por que as alternâncias estão desabilitadas, se estão.
@@ -127,6 +184,9 @@ impl AppDag {
 
     /// O agente informou as Chaves: avisa quando uma entrou em Autopausa ou em erro.
     pub fn chaves_atualizadas(&mut self, novas: &[StatusChave]) {
+        // O evento (ChaveAlterada ou o instantâneo) confirma os cliques em voo.
+        self.chaves_pendentes
+            .retain(|p| !novas.iter().any(|n| n.chave == p.chave));
         let mut avisos = Vec::new();
         for n in novas {
             let antes = self.chaves_vistas.iter().find(|a| a.chave == n.chave);
@@ -197,6 +257,104 @@ mod tests {
             assert_eq!(chave_da_acao(id_da_acao(c)), Some(c));
         }
         assert_eq!(chave_da_acao("varredura.pausar"), None);
+    }
+
+    #[test]
+    fn estado_da_casca_mapeia_cada_estado() {
+        use EstadoChaveCasca as C;
+        assert_eq!(
+            estado_da_casca(Some(&EstadoChave::Rodando), false),
+            C::Ligada
+        );
+        assert_eq!(
+            estado_da_casca(Some(&EstadoChave::PausadaPeloUsuario), false),
+            C::Desligada
+        );
+        assert_eq!(estado_da_casca(None, false), C::Desligada);
+        assert_eq!(
+            estado_da_casca(
+                Some(&EstadoChave::Autopausa {
+                    motivo: "lenta".into()
+                }),
+                false
+            ),
+            C::Atencao("lenta".into())
+        );
+        assert_eq!(
+            estado_da_casca(
+                Some(&EstadoChave::Erro {
+                    motivo: "falhou".into()
+                }),
+                false
+            ),
+            C::Erro("falhou".into())
+        );
+        // Clique em voo vence qualquer estado.
+        for e in [
+            EstadoChave::Rodando,
+            EstadoChave::PausadaPeloUsuario,
+            EstadoChave::Erro { motivo: "x".into() },
+        ] {
+            assert_eq!(estado_da_casca(Some(&e), true), C::Mudando);
+        }
+    }
+
+    fn app_com_chaves(estado: EstadoChave) -> (tempfile::TempDir, AppDag) {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = AppDag::novo(
+            crate::app::ConfigApp::com_caminho(tmp.path().join("c.sqlite")).em_processo(),
+        );
+        app.worker.chaves_para_teste(
+            Chave::TODAS
+                .into_iter()
+                .map(|chave| StatusChave {
+                    chave,
+                    estado: estado.clone(),
+                })
+                .collect(),
+        );
+        (tmp, app)
+    }
+
+    #[test]
+    fn clique_em_voo_vira_mudando_ate_a_confirmacao_ou_o_prazo() {
+        let (_t, mut app) = app_com_chaves(EstadoChave::Rodando);
+        let agora = Instant::now();
+        assert!(!app.chave_mudando(Chave::Ia, agora));
+        app.chaves_pendentes.push(Pendente {
+            chave: Chave::Ia,
+            desde: agora,
+            estado_antes: EstadoChave::Rodando,
+        });
+        assert!(app.chave_mudando(Chave::Ia, agora));
+        assert!(
+            !app.chave_mudando(Chave::Varredura, agora),
+            "só a Chave clicada"
+        );
+        assert_eq!(
+            app.estado_da_chave_na_casca(Chave::Ia),
+            EstadoChaveCasca::Mudando
+        );
+        // Passado o prazo, volta ao estado real.
+        assert!(!app.chave_mudando(Chave::Ia, agora + TEMPO_MAXIMO_MUDANDO));
+        // O estado mudou (confirmação em processo): deixa de ser Mudando.
+        app.worker.chaves_para_teste(vec![StatusChave {
+            chave: Chave::Ia,
+            estado: EstadoChave::PausadaPeloUsuario,
+        }]);
+        assert!(!app.chave_mudando(Chave::Ia, agora));
+        // O evento (ChaveAlterada ou o instantâneo) limpa a marca.
+        app.worker.chaves_para_teste(vec![StatusChave {
+            chave: Chave::Ia,
+            estado: EstadoChave::Rodando,
+        }]);
+        assert!(app.chave_mudando(Chave::Ia, agora));
+        app.chaves_atualizadas(&[StatusChave {
+            chave: Chave::Ia,
+            estado: EstadoChave::Rodando,
+        }]);
+        assert!(app.chaves_pendentes.is_empty());
+        assert!(!app.chave_mudando(Chave::Ia, agora));
     }
 
     #[test]

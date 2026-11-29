@@ -2,6 +2,7 @@
 //! a parte `ia` e `ocr` da configuração da Curadoria. A IA começa desligada; um endpoint fora do
 //! loopback é recusado (aqui e pelo agente).
 
+use bancada_casca::TamanhoAcao;
 use bancada_casca::egui;
 use dag_core::ConfigBiblioteca;
 
@@ -18,11 +19,14 @@ pub static PAGINA: DefPagina = DefPagina {
     grupos: &[DefGrupo {
         id: "biblioteca.modelos_ia",
         rotulo: "Modelos IA",
+        icone: "modelos",
+        prioridade: 1,
         acoes: &[acao(
             "biblioteca.ia_recarregar",
             "Recarregar modelos",
             "Descarta o que você digitou e relê a configuração da IA e do OCR",
             "atualizar",
+            TamanhoAcao::Pequeno,
         )],
     }],
     resumo: "IA local (desligada por padrão, só em loopback), modelos primário e secundário e OCR.",

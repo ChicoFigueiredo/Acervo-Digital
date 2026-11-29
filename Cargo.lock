@@ -482,7 +482,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "bancada-armazem"
 version = "0.1.0"
-source = "git+https://github.com/ChicoFigueiredo/bancada?rev=dc5e4aa5b5d3e732ba447355036fb0b9ccfe8177#dc5e4aa5b5d3e732ba447355036fb0b9ccfe8177"
+source = "git+https://github.com/ChicoFigueiredo/bancada?rev=741d054#741d05462933542d5edbb24689d16ba2dbfac443"
 dependencies = [
  "rusqlite",
  "serde",
@@ -492,7 +492,7 @@ dependencies = [
 [[package]]
 name = "bancada-casca"
 version = "0.1.0"
-source = "git+https://github.com/ChicoFigueiredo/bancada?rev=dc5e4aa5b5d3e732ba447355036fb0b9ccfe8177#dc5e4aa5b5d3e732ba447355036fb0b9ccfe8177"
+source = "git+https://github.com/ChicoFigueiredo/bancada?rev=741d054#741d05462933542d5edbb24689d16ba2dbfac443"
 dependencies = [
  "eframe",
  "egui",
@@ -506,7 +506,7 @@ dependencies = [
 [[package]]
 name = "bancada-segredos"
 version = "0.1.0"
-source = "git+https://github.com/ChicoFigueiredo/bancada?rev=dc5e4aa5b5d3e732ba447355036fb0b9ccfe8177#dc5e4aa5b5d3e732ba447355036fb0b9ccfe8177"
+source = "git+https://github.com/ChicoFigueiredo/bancada?rev=741d054#741d05462933542d5edbb24689d16ba2dbfac443"
 dependencies = [
  "argon2",
  "chacha20poly1305",

@@ -3,6 +3,7 @@
 //! valida e grava. Só o que mudou vai no pedido (merge-patch). Senhas nunca aparecem: o
 //! servidor do Calibre só é lembrado pelo NOME da variável de ambiente que guarda a senha.
 
+use bancada_casca::TamanhoAcao;
 use bancada_casca::egui;
 use dag_core::{ConfigBiblioteca, ModoHomologacao, PoliticaTravaCalibre};
 use serde_json::Value;
@@ -20,11 +21,14 @@ pub static PAGINA: DefPagina = DefPagina {
     grupos: &[DefGrupo {
         id: "biblioteca.configuracoes",
         rotulo: "Configuração",
+        icone: "configuracoes",
+        prioridade: 1,
         acoes: &[acao(
             "biblioteca.config_recarregar",
             "Recarregar configuração",
             "Descarta o que você digitou e relê a configuração gravada no Catálogo",
             "atualizar",
+            TamanhoAcao::Pequeno,
         )],
     }],
     resumo: "Caminhos, limites, aging, regras e o modo do Calibre (a senha do servidor nunca passa por aqui).",

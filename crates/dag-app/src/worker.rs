@@ -304,6 +304,12 @@ impl Worker {
         &self.chaves
     }
 
+    /// Fixa o estado das Chaves (só nos testes, sem agente).
+    #[cfg(test)]
+    pub(crate) fn chaves_para_teste(&mut self, chaves: Vec<dag_core::StatusChave>) {
+        self.chaves = chaves;
+    }
+
     /// Liga ou pausa uma Chave. No agente em segundo plano o pedido vai por conexão própria
     /// (responde na hora, sem esperar o trabalho em curso) e a confirmação chega pelo fluxo de
     /// eventos; em processo, vale na hora.

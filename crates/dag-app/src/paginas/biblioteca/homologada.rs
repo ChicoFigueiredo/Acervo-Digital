@@ -2,6 +2,7 @@
 //! colunas, estantes candidatas (inclusive as `#pasta`), vocabulário de tags com contagens,
 //! tags de controle (`!Catalogar`) e a compatibilidade do que o DAG clona. Nada aqui escreve.
 
+use bancada_casca::TamanhoAcao;
 use bancada_casca::egui;
 use dag_core::CampoInfo;
 
@@ -20,11 +21,14 @@ pub static PAGINA: DefPagina = DefPagina {
     grupos: &[DefGrupo {
         id: "biblioteca.homologada",
         rotulo: "Homologada",
+        icone: "homologada",
+        prioridade: 1,
         acoes: &[acao(
             "biblioteca.perfil_atualizar",
             "Atualizar perfil",
             "Relê o perfil da Biblioteca Homologada (não escreve nada nela)",
             "atualizar",
+            TamanhoAcao::Pequeno,
         )],
     }],
     resumo: "O perfil da sua biblioteca Calibre, só leitura: colunas, estantes, tags e o que o DAG consegue clonar.",

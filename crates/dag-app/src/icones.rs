@@ -65,7 +65,39 @@ mod testes {
                     a.id
                 );
             }
+            for g in p.grupos {
+                assert!(
+                    familia.get(g.icone).is_some(),
+                    "falta o glifo {} do grupo {}",
+                    g.icone,
+                    g.id
+                );
+            }
         }
+    }
+
+    #[test]
+    fn nenhuma_acao_do_ribbon_fica_sem_icone_na_casca() {
+        use bancada_casca::{Aba, Acao, Grupo};
+        let familia = familia().com_base();
+        let acoes: Vec<Acao> = paginas::todas()
+            .into_iter()
+            .chain(paginas::biblioteca::todas())
+            .flat_map(|p| p.acoes())
+            .map(|a| Acao::nova(a.id, a.rotulo).icone(a.icone))
+            .collect();
+        let aba = paginas::todas()
+            .into_iter()
+            .chain(paginas::biblioteca::todas())
+            .flat_map(|p| p.grupos)
+            .fold(Aba::nova("t", "T", "T"), |aba, g| {
+                aba.grupo(Grupo::novo(
+                    g.id,
+                    g.rotulo,
+                    &g.acoes.iter().map(|a| a.id).collect::<Vec<_>>(),
+                ))
+            });
+        assert!(bancada_casca::teste::acoes_sem_icone(&acoes, &[aba], &familia).is_empty());
     }
 
     #[test]

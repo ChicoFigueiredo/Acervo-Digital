@@ -2,6 +2,7 @@
 //! Leitura. Nada de popup: o campo de senha fica na própria linha do item. A senha só vai ao
 //! agente (que a cifra no Cofre de Senhas); a página nunca a lê de volta.
 
+use bancada_casca::TamanhoAcao;
 use std::collections::HashMap;
 
 use super::tabela::{Chave, Coluna, tabela};
@@ -21,15 +22,19 @@ pub static PAGINA: DefPagina = DefPagina {
     grupos: &[DefGrupo {
         id: "fila.itens",
         rotulo: "Itens",
+        icone: "fila",
+        prioridade: 5,
         acoes: &[
             DefAcao {
                 id: "fila.atualizar",
+                tamanho: TamanhoAcao::Pequeno,
                 icone: "atualizar",
                 rotulo: "Atualizar",
                 dica: "Recarrega os itens abertos da Fila de Serviço",
             },
             DefAcao {
                 id: "fila.ler_conteineres",
+                tamanho: TamanhoAcao::Grande,
                 icone: "conteineres",
                 rotulo: "Ler contêineres",
                 dica: "Lê o conteúdo dos contêineres pendentes (retoma de onde parou)",

@@ -36,7 +36,7 @@ impl Agente {
     pub(crate) fn ler_conteineres(&mut self) -> Result<Resposta, ErroAgente> {
         let r = self.etapa_conteineres()?;
         if r.mudou_membros() && r.desfecho != DesfechoScan::Cancelada {
-            self.atualizar_duplicados()?;
+            self.atualizar_duplicados(false)?;
         }
         Ok(Resposta::Ok {
             mensagem: Some(format!(

@@ -81,6 +81,10 @@ pub const MIGRACOES: &[Migracao] = &[
         "Chave IA: estado aguardando_ia dos jobs bibliográficos (lidos que esperam a IA)",
         migrar_aguardando_ia,
     ),
+    Migracao::sql(
+        "Grupos de Duplicados incrementais: chaves sujas mantidas por gatilhos",
+        include_str!("../migrations/0015_grupos_sujos.sql"),
+    ),
 ];
 
 /// Migração 0014: amplia o `CHECK` de `jobs_bibliograficos.estado` com `aguardando_ia` (mesmo

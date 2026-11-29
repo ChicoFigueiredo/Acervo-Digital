@@ -191,7 +191,7 @@ impl Agente {
             && dag_store::hashes::grupos_desatualizados(self.catalogo.armazem().conexao())?
         {
             self.mensagem("abertura: Grupos de Duplicados desatualizados; reconstruindo...");
-            match self.atualizar_duplicados() {
+            match self.atualizar_duplicados(false) {
                 Ok(_) => rel.duplicados_reconstruidos = true,
                 Err(e) => rel
                     .avisos

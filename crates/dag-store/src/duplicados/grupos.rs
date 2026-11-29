@@ -45,31 +45,60 @@ pub struct ResumoReconstrucao {
     pub lotes: u64,
 }
 
-/// Pausa entre dois lotes de [`reconstruir_grupos`]: quem espera o lock (outra faixa) tem então
-/// uma chance real de entrar, em vez de perder para quem recomeça de imediato.
-const PAUSA_MINIMA: Duration = Duration::from_millis(10);
-const PAUSA_MAXIMA: Duration = Duration::from_millis(100);
+/// Pausa entre dois lotes de [`reconstruir_grupos`]. O SQLite não diz, de forma barata, se outra
+/// conexão espera o lock (o *busy handler* é dela), então a pausa é só um respiro curto: quem
+/// espera recua no máximo 100 ms e pega o lock em algum desses respiros.
+const PAUSA_MINIMA: Duration = Duration::from_millis(2);
+const PAUSA_MAXIMA: Duration = Duration::from_millis(5);
 /// Duração-alvo de um lote (o escritor fica preso por isso, no máximo, a cada vez).
-const ALVO_LOTE: Duration = Duration::from_millis(300);
+const ALVO_LOTE: Duration = Duration::from_millis(500);
+/// Intervalo entre duas linhas de progresso no log.
+const INTERVALO_LOG: Duration = Duration::from_secs(30);
 /// Nenhum lote espera mais que isto por um lock que não solta (a reconstrução falha e a próxima
 /// Abertura a refaz; é idempotente).
 const LIMITE_ESPERA_LOTE: Duration = Duration::from_secs(30 * 60);
+/// Acima deste número de chaves sujas a reconstrução é completa (o cálculo por chave deixa de
+/// compensar e a tabela de chaves não deve crescer sem limite).
+pub const LIMITE_CHAVES_SUJAS: i64 = 200_000;
 
 /// Tamanho do próximo lote, ajustado pelo tempo do anterior: a transação mira [`ALVO_LOTE`] e
 /// nunca fica muito acima disso, em Catálogos pequenos ou de dezenas de milhões de linhas.
 struct Lote {
     tamanho: i64,
+    numero: u64,
+    linhas: u64,
+    inicio: Instant,
+    ultimo_log: Instant,
 }
 
 impl Lote {
-    const fn novo() -> Self {
-        Self { tamanho: 1_000 }
+    fn novo() -> Self {
+        let agora = Instant::now();
+        Self {
+            tamanho: 1_000,
+            numero: 0,
+            linhas: 0,
+            inicio: agora,
+            ultimo_log: agora,
+        }
     }
 
-    /// Registra o tempo do lote que acabou, ajusta o tamanho e dá a pausa (omitida no último).
-    fn depois(&mut self, gasto: Duration, ultimo: bool) {
+    /// Registra o tempo do lote que acabou (com `linhas` tratadas), ajusta o tamanho, avisa o
+    /// progresso a cada [`INTERVALO_LOG`] e dá a pausa (omitida no último).
+    fn depois(&mut self, gasto: Duration, ultimo: bool, linhas: u64) {
+        self.numero += 1;
+        self.linhas += linhas;
+        if self.ultimo_log.elapsed() >= INTERVALO_LOG {
+            self.ultimo_log = Instant::now();
+            eprintln!(
+                "grupos: lote {}, {} linhas, {:.0} s",
+                self.numero,
+                self.linhas,
+                self.inicio.elapsed().as_secs_f64()
+            );
+        }
         if gasto < ALVO_LOTE / 3 {
-            self.tamanho = (self.tamanho * 2).min(50_000);
+            self.tamanho = (self.tamanho * 2).min(100_000);
         } else if gasto > ALVO_LOTE {
             self.tamanho = (self.tamanho / 2).max(50);
         }
@@ -142,12 +171,26 @@ pub fn reconstruir_grupos(
     agora: i64,
 ) -> Resultado<ResumoReconstrucao> {
     let mut r = ResumoReconstrucao::default();
+    // Reconstrução completa: liga o rastreio das chaves sujas e o marcador de "em andamento"
+    // (só desfeito no fim) e abre uma nova geração; as chaves anteriores a ela ficam cobertas.
+    let geracao_antiga = if matches!(escopo, Escopo::Tudo) {
+        let (g, _) = lote_tx(cat, |tx| {
+            tx.execute(
+                "UPDATE contadores SET valor = 1 WHERE chave IN ('grupos_andamento', 'grupos_rastreio')",
+                [],
+            )?;
+            nova_geracao(tx)
+        })?;
+        Some(g)
+    } else {
+        None
+    };
     let mudancas_ao_ler: i64 = cat.armazem().conexao().query_row(
         "SELECT valor FROM contadores WHERE chave = 'hashes_mudancas'",
         [],
         |l| l.get(0),
     )?;
-    let filtro_g = preparar_alvo(cat.armazem().conexao(), escopo)?;
+    preparar_alvo(cat.armazem().conexao(), escopo)?;
     let mut lote = Lote::novo();
 
     // 2a. Cópias que saem (ou mudam de chave): Marcações de grupo viram de arquivo e o membro sai.
@@ -174,7 +217,7 @@ pub fn reconstruir_grupos(
         r.marcacoes_convertidas += conv;
         r.membros_removidos += rem;
         r.lotes += 1;
-        lote.depois(gasto, ate >= total);
+        lote.depois(gasto, ate >= total, conv + rem);
         desde = ate;
     }
 
@@ -203,7 +246,7 @@ pub fn reconstruir_grupos(
         r.marcacoes_convertidas += conv;
         r.grupos_removidos += rem;
         r.lotes += 1;
-        lote.depois(gasto, ate >= total);
+        lote.depois(gasto, ate >= total, conv + rem);
         desde = ate;
     }
 
@@ -245,46 +288,55 @@ pub fn reconstruir_grupos(
         r.membros_adicionados += adicionados;
         r.principais_alteradas += principais;
         r.lotes += 1;
-        lote.depois(gasto, ate >= total);
+        lote.depois(gasto, ate >= total, criados + adicionados);
         desde = ate;
     }
 
-    // 4. Membros de Contêineres (nunca criam grupo sozinhos), por faixa de id de grupo.
-    let mut depois_de = i64::MIN;
-    loop {
-        let ate: Option<i64> = cat.armazem().conexao().query_row(
-            &format!(
+    // 4. Membros de Contêineres (nunca criam grupo sozinhos).
+    if let Escopo::Tudo = escopo {
+        // Por faixa de id de grupo.
+        let mut depois_de = i64::MIN;
+        loop {
+            let ate: Option<i64> = cat.armazem().conexao().query_row(
                 "SELECT MAX(id) FROM (SELECT g.id AS id FROM grupos_duplicados g
-                 WHERE g.id > ?1{filtro_g} ORDER BY g.id LIMIT ?2)"
-            ),
-            [depois_de, lote.tamanho],
-            |l| l.get(0),
+                 WHERE g.id > ?1 ORDER BY g.id LIMIT ?2)",
+                [depois_de, lote.tamanho],
+                |l| l.get(0),
+            )?;
+            let Some(ate) = ate else { break };
+            let (n, gasto) = lote_tx(cat, |tx| {
+                membros_de_conteiner(tx, &format!("g.id > {depois_de} AND g.id <= {ate}"))
+            })?;
+            r.lotes += 1;
+            depois_de = ate;
+            lote.depois(gasto, false, n);
+        }
+    } else {
+        // Só os grupos do escopo (existentes agora, inclusive os recém-criados).
+        let conn = cat.armazem().conexao();
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS _gids (seq INTEGER PRIMARY KEY, grupo_id INTEGER NOT NULL);
+             DELETE FROM _gids;
+             INSERT INTO _gids (grupo_id)
+                 SELECT g.id FROM _escopo e
+                 CROSS JOIN grupos_duplicados g ON g.logical_bytes = e.logical_bytes AND g.hash = e.hash;",
         )?;
-        let Some(ate) = ate else { break };
-        let (_, gasto) = lote_tx(cat, |tx| {
-            tx.execute(
-                &format!(
-                    "DELETE FROM grupo_membros_conteiner WHERE grupo_id IN (
-                         SELECT g.id FROM grupos_duplicados g WHERE g.id > ?1 AND g.id <= ?2{filtro_g})"
-                ),
-                [depois_de, ate],
-            )?;
-            tx.execute(
-                &format!(
-                    "INSERT OR REPLACE INTO grupo_membros_conteiner (membro_id, grupo_id)
-                     SELECT m.id, g.id FROM grupos_duplicados g
-                     JOIN membros m ON m.hash = g.hash AND m.tamanho = g.logical_bytes
-                     JOIN files c2 ON c2.id = m.conteiner_file_id AND c2.na_lixeira = 0
-                     WHERE m.hash IS NOT NULL AND m.tipo = 'arquivo' AND m.estado = 'lido'
-                       AND g.id > ?1 AND g.id <= ?2{filtro_g}"
-                ),
-                [depois_de, ate],
-            )?;
-            Ok(())
-        })?;
-        r.lotes += 1;
-        depois_de = ate;
-        lote.depois(gasto, false);
+        let total = maior_seq(conn, "_gids")?;
+        let mut desde = 0;
+        while desde < total {
+            let ate = desde + lote.tamanho;
+            let (n, gasto) = lote_tx(cat, |tx| {
+                membros_de_conteiner(
+                    tx,
+                    &format!(
+                        "g.id IN (SELECT grupo_id FROM _gids WHERE seq > {desde} AND seq <= {ate})"
+                    ),
+                )
+            })?;
+            r.lotes += 1;
+            desde = ate;
+            lote.depois(gasto, ate >= total, n);
+        }
     }
 
     // 5. Cópia Principal dos grupos que já existiam (os novos já saíram do passo 3).
@@ -299,7 +351,7 @@ pub fn reconstruir_grupos(
                 r.lotes += 1;
                 let Some(ultimo) = ultimo else { break };
                 depois_de = ultimo;
-                lote.depois(gasto, false);
+                lote.depois(gasto, false, lote.tamanho.unsigned_abs());
             }
         }
         Escopo::Hashes(_) => {
@@ -307,7 +359,7 @@ pub fn reconstruir_grupos(
                 let conn = cat.armazem().conexao();
                 let mut st = conn.prepare(
                     "SELECT g.id FROM _escopo e
-                     JOIN grupos_duplicados g ON g.logical_bytes = e.logical_bytes AND g.hash = e.hash",
+                     CROSS JOIN grupos_duplicados g ON g.logical_bytes = e.logical_bytes AND g.hash = e.hash",
                 )?;
                 st.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?
             };
@@ -320,27 +372,190 @@ pub fn reconstruir_grupos(
     }
 
     // 6. Os grupos refletem os hashes lidos no início: só agora o marcador de "em andamento"
-    // (`grupos_em` diferente de `hashes_mudancas`) é desfeito.
-    if matches!(escopo, Escopo::Tudo) {
+    // (`grupos_em` diferente de `hashes_mudancas`) é desfeito, e as chaves sujas anteriores à
+    // geração aberta no início (todas cobertas por esta reconstrução) são descartadas.
+    if let Some(geracao) = geracao_antiga {
         lote_tx(cat, |tx| {
             tx.execute(
                 "UPDATE contadores SET valor = ?1 WHERE chave = 'grupos_em'",
                 [mudancas_ao_ler],
             )?;
+            tx.execute(
+                "UPDATE contadores SET valor = 0 WHERE chave = 'grupos_andamento'",
+                [],
+            )?;
             Ok(())
         })?;
         r.lotes += 1;
+        descartar_sujas(cat, geracao)?;
     }
     cat.armazem().conexao().execute_batch(
         "DELETE FROM _alvo; DELETE FROM _escopo; DELETE FROM _saindo; DELETE FROM _somem;
-         DELETE FROM _chaves;",
+         DELETE FROM _chaves;
+         DELETE FROM _cand; DROP TABLE IF EXISTS _gids;",
     )?;
     Ok(r)
 }
 
+/// Como [`reconstruir_grupos_pendentes`] decidiu refazer os grupos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModoReconstrucao {
+    /// Nada mudou desde a última reconstrução: nenhum grupo foi tocado.
+    Nenhuma,
+    /// Só os grupos destas chaves `(tamanho, hash)` (antigas e novas dos arquivos que mudaram).
+    Alvo { chaves: u64 },
+    /// Todos os grupos (`Escopo::Tudo`).
+    Tudo,
+}
+
+/// Refaz os Grupos de Duplicados **só do que mudou** desde a última reconstrução.
+///
+/// As chaves `(tamanho, hash)` afetadas, a antiga e a nova de cada arquivo que mudou, são
+/// mantidas por gatilhos em `grupos_sujos` (migração 0015), então a Abertura, a passada de
+/// verificação do Fast Scan, o hash de arquivos novos ou alterados e o monitor não precisam
+/// repassar as chaves à mão. Com elas, chama [`reconstruir_grupos`] com `Escopo::Hashes`.
+///
+/// A reconstrução é **completa** (`Escopo::Tudo`) quando `completa` é verdadeiro (ação explícita
+/// "Reconstruir"), quando os grupos nunca foram construídos, quando uma reconstrução completa
+/// anterior foi interrompida (marcador `grupos_andamento`) ou quando há mais de
+/// [`LIMITE_CHAVES_SUJAS`] chaves sujas. Sem nenhuma chave suja não faz nada.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn reconstruir_grupos_pendentes(
+    cat: &mut Catalogo,
+    autor: Autor,
+    agora: i64,
+    completa: bool,
+) -> Resultado<(ModoReconstrucao, ResumoReconstrucao)> {
+    let contador = |conn: &Connection, chave: &str| -> Resultado<i64> {
+        Ok(conn.query_row(
+            "SELECT valor FROM contadores WHERE chave = ?1",
+            [chave],
+            |l| l.get(0),
+        )?)
+    };
+    let tudo = |cat: &mut Catalogo| -> Resultado<(ModoReconstrucao, ResumoReconstrucao)> {
+        Ok((
+            ModoReconstrucao::Tudo,
+            reconstruir_grupos(cat, Escopo::Tudo, autor, agora)?,
+        ))
+    };
+    let conn = cat.armazem().conexao();
+    let rastreio = contador(conn, "grupos_rastreio")?;
+    let andamento = contador(conn, "grupos_andamento")?;
+    let em = contador(conn, "grupos_em")?;
+    let mudancas = contador(conn, "hashes_mudancas")?;
+    if completa || rastreio != 1 || andamento != 0 || em < 0 {
+        return tudo(cat);
+    }
+    let (geracao, _) = lote_tx(cat, nova_geracao)?;
+    let conn = cat.armazem().conexao();
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM grupos_sujos WHERE gen <= ?1 LIMIT ?2)",
+        [geracao, LIMITE_CHAVES_SUJAS + 1],
+        |l| l.get(0),
+    )?;
+    if n > LIMITE_CHAVES_SUJAS {
+        return tudo(cat);
+    }
+    let chaves: Vec<(u64, [u8; 32])> = {
+        let mut st = conn.prepare(
+            "SELECT logical_bytes, hash FROM grupos_sujos WHERE gen <= ?1 ORDER BY 1, 2",
+        )?;
+        st.query_map([geracao], |l| {
+            Ok((l.get::<_, i64>(0)?, l.get::<_, Vec<u8>>(1)?))
+        })?
+        .filter_map(|x| match x {
+            Ok((t, h)) => <[u8; 32]>::try_from(h)
+                .ok()
+                .map(|h| Ok((t.unsigned_abs(), h))),
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<Result<_, _>>()?
+    };
+    let modo = if chaves.is_empty() {
+        ModoReconstrucao::Nenhuma
+    } else {
+        ModoReconstrucao::Alvo {
+            chaves: chaves.len() as u64,
+        }
+    };
+    let resumo = if chaves.is_empty() {
+        ResumoReconstrucao::default()
+    } else {
+        reconstruir_grupos(cat, Escopo::Hashes(&chaves), autor, agora)?
+    };
+    // Os grupos refletem tudo até `mudancas`; o que mudou depois leva a geração nova.
+    lote_tx(cat, |tx| {
+        tx.execute(
+            "UPDATE contadores SET valor = ?1 WHERE chave = 'grupos_em'",
+            [mudancas],
+        )?;
+        Ok(())
+    })?;
+    descartar_sujas(cat, geracao)?;
+    Ok((modo, resumo))
+}
+
+/// Abre uma nova geração de chaves sujas e devolve a anterior: tudo com `gen <=` ela é visto (e
+/// coberto) por quem consome; o que sujar depois leva a geração nova e sobrevive.
+fn nova_geracao(tx: &rusqlite::Transaction<'_>) -> Resultado<i64> {
+    let g: i64 = tx.query_row(
+        "SELECT valor FROM contadores WHERE chave = 'sujos_gen'",
+        [],
+        |l| l.get(0),
+    )?;
+    tx.execute(
+        "UPDATE contadores SET valor = valor + 1 WHERE chave = 'sujos_gen'",
+        [],
+    )?;
+    Ok(g)
+}
+
+/// Apaga as chaves sujas de geração `<= geracao`, em transações curtas.
+fn descartar_sujas(cat: &mut Catalogo, geracao: i64) -> Resultado<()> {
+    loop {
+        let (n, _) = lote_tx(cat, |tx| {
+            Ok(tx.execute(
+                "DELETE FROM grupos_sujos WHERE (logical_bytes, hash) IN (
+                     SELECT logical_bytes, hash FROM grupos_sujos WHERE gen <= ?1 LIMIT 20000)",
+                [geracao],
+            )?)
+        })?;
+        if n == 0 {
+            return Ok(());
+        }
+    }
+}
+
+/// Refaz os Membros de Contêineres dos grupos que `cond` (um predicado sobre `g`) escolhe.
+/// Devolve as linhas gravadas.
+fn membros_de_conteiner(tx: &rusqlite::Transaction<'_>, cond: &str) -> Resultado<u64> {
+    let a = tx.execute(
+        &format!(
+            "DELETE FROM grupo_membros_conteiner WHERE grupo_id IN (
+                 SELECT g.id FROM grupos_duplicados g WHERE {cond})"
+        ),
+        [],
+    )?;
+    let b = tx.execute(
+        &format!(
+            "INSERT OR REPLACE INTO grupo_membros_conteiner (membro_id, grupo_id)
+             SELECT m.id, g.id FROM grupos_duplicados g
+             JOIN membros m ON m.hash = g.hash AND m.tamanho = g.logical_bytes
+             JOIN files c2 ON c2.id = m.conteiner_file_id AND c2.na_lixeira = 0
+             WHERE m.hash IS NOT NULL AND m.tipo = 'arquivo' AND m.estado = 'lido'
+               AND {cond}"
+        ),
+        [],
+    )?;
+    Ok((a + b) as u64)
+}
+
 /// Passo 1 de [`reconstruir_grupos`]: preenche as tabelas temporárias (nenhum lock de escrita
-/// do Catálogo). Devolve o filtro de escopo sobre `g` (grupos).
-fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<String> {
+/// do Catálogo). Com `Escopo::Hashes` nada varre o Catálogo: tudo parte das chaves pedidas.
+fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<()> {
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS _alvo (
              file_id INTEGER PRIMARY KEY, logical_bytes INTEGER NOT NULL, hash BLOB NOT NULL);
@@ -353,49 +568,76 @@ fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<String> {
              seq INTEGER PRIMARY KEY, grupo_id INTEGER NOT NULL);
          CREATE TEMP TABLE IF NOT EXISTS _chaves (
              seq INTEGER PRIMARY KEY, logical_bytes INTEGER NOT NULL, hash BLOB NOT NULL);
+         CREATE TEMP TABLE IF NOT EXISTS _cand (
+             k INTEGER NOT NULL, x BLOB NOT NULL, PRIMARY KEY (k, x)) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS temp._alvo_chave ON _alvo(logical_bytes, hash);
-         DELETE FROM _alvo; DELETE FROM _escopo; DELETE FROM _saindo; DELETE FROM _somem;
+         DELETE FROM _cand; DELETE FROM _alvo; DELETE FROM _escopo; DELETE FROM _saindo; DELETE FROM _somem;
          DELETE FROM _chaves;",
     )?;
-    let (filtro_f, filtro_g) = match escopo {
-        Escopo::Tudo => (String::new(), String::new()),
+    let rep = representante_sql("f");
+    match escopo {
+        Escopo::Tudo => {
+            // Alvo: um Arquivo Físico por linha, só chaves com 2+ cópias (a tabela temporária
+            // guarda só candidatos a duplicado, não uma linha por arquivo hasheado: dezenas de
+            // milhões). Três passos, todos em ordem de índice:
+            //  1. chaves com 2+ hashes: varredura **coberta** de `idx_hashes_dup`
+            //     (`size_bytes`, `hash`, `file_id`), em ordem, sem tocar na tabela `hashes`;
+            //  2. chaves com 1 hash e ao menos 1 Membro de contêiner (o Membro conta como cópia);
+            //  3. só então lê `hashes` e `files` dessas chaves, na ordem delas (`CROSS JOIN` fixa
+            //     a ordem: o SQLite não troca a varredura de `files` por acessos aleatórios).
+            conn.execute(
+                "INSERT INTO _cand (k, x)
+                 SELECT size_bytes, hash FROM hashes INDEXED BY idx_hashes_dup
+                 GROUP BY size_bytes, hash HAVING COUNT(*) >= 2",
+                [],
+            )?;
+            conn.execute(
+                "INSERT OR IGNORE INTO _cand (k, x)
+                 SELECT DISTINCT m0.tamanho, m0.hash FROM membros m0
+                 JOIN files c0 ON c0.id = m0.conteiner_file_id AND c0.na_lixeira = 0
+                 WHERE m0.hash IS NOT NULL AND m0.tipo = 'arquivo' AND m0.estado = 'lido'
+                   AND m0.tamanho > 0
+                   AND EXISTS (SELECT 1 FROM hashes h2 INDEXED BY idx_hashes_dup
+                               WHERE h2.size_bytes = m0.tamanho AND h2.hash = m0.hash)",
+                [],
+            )?;
+            conn.execute(
+                &format!(
+                    "INSERT INTO _alvo (file_id, logical_bytes, hash)
+                     SELECT f.id, f.logical_bytes, h.hash FROM _cand c
+                     CROSS JOIN hashes h INDEXED BY idx_hashes_dup
+                         ON h.size_bytes = c.k AND h.hash = c.x
+                     CROSS JOIN files f ON f.id = h.file_id
+                     WHERE f.state = 'ativo' AND f.kind = 'arquivo' AND f.logical_bytes > 0
+                       AND f.na_lixeira = 0
+                       AND {HASH_VALIDO}
+                       AND (f.hardlink_group IS NULL OR f.id = {rep})"
+                ),
+                [],
+            )?;
+        }
         Escopo::Hashes(chaves) => {
             let mut ins = conn.prepare("INSERT OR IGNORE INTO _escopo VALUES (?1, ?2)")?;
             for (t, h) in chaves {
                 ins.execute(params![*t as i64, h.as_slice()])?;
             }
-            (
-                " AND EXISTS (SELECT 1 FROM _escopo e WHERE e.logical_bytes = f.logical_bytes AND e.hash = h.hash)"
-                    .to_string(),
-                " AND EXISTS (SELECT 1 FROM _escopo e WHERE e.logical_bytes = g.logical_bytes AND e.hash = g.hash)"
-                    .to_string(),
-            )
+            // Alvo só das chaves pedidas: parte de `_escopo` e entra em `hashes` pelo índice
+            // `idx_hashes_dup`, sem varrer o Catálogo. Chaves com 1 só cópia saem logo abaixo.
+            conn.execute(
+                &format!(
+                    "INSERT INTO _alvo (file_id, logical_bytes, hash)
+                     SELECT f.id, f.logical_bytes, h.hash FROM _escopo e
+                     CROSS JOIN hashes h ON h.size_bytes = e.logical_bytes AND h.hash = e.hash
+                     CROSS JOIN files f ON f.id = h.file_id
+                     WHERE f.state = 'ativo' AND f.kind = 'arquivo' AND f.logical_bytes > 0
+                       AND f.na_lixeira = 0
+                       AND {HASH_VALIDO}
+                       AND (f.hardlink_group IS NULL OR f.id = {rep})"
+                ),
+                [],
+            )?;
         }
-    };
-    // Alvo: um Arquivo Físico por linha, só chaves com 2+ cópias. O pré-filtro pelo índice
-    // `idx_hashes_dup` mantém a tabela temporária só com candidatos a duplicado (e não uma linha
-    // por arquivo hasheado: dezenas de milhões).
-    conn.execute(
-        &format!(
-            "INSERT INTO _alvo (file_id, logical_bytes, hash)
-             SELECT f.id, f.logical_bytes, h.hash FROM files f JOIN hashes h ON h.file_id = f.id
-             WHERE f.state = 'ativo' AND f.kind = 'arquivo' AND f.logical_bytes > 0
-               AND f.na_lixeira = 0
-               AND {HASH_VALIDO}
-               AND (f.hardlink_group IS NULL OR f.id = {rep}){filtro_f}
-               AND (h.size_bytes, h.hash) IN (
-                   SELECT k, x FROM (
-                       SELECT size_bytes AS k, hash AS x FROM hashes
-                       UNION ALL
-                       SELECT m0.tamanho, m0.hash FROM membros m0
-                       JOIN files c0 ON c0.id = m0.conteiner_file_id AND c0.na_lixeira = 0
-                       WHERE m0.hash IS NOT NULL AND m0.tipo = 'arquivo' AND m0.estado = 'lido'
-                         AND m0.tamanho > 0)
-                   GROUP BY k, x HAVING COUNT(*) >= 2)",
-            rep = representante_sql("f")
-        ),
-        [],
-    )?;
+    }
     // Grupo precisa de 2+ cópias, contando os Membros de Contêineres (e ao menos um arquivo
     // comum: a Cópia Principal é sempre um arquivo comum).
     conn.execute(
@@ -409,32 +651,51 @@ fn preparar_alvo(conn: &Connection, escopo: Escopo<'_>) -> Resultado<String> {
                                       WHERE c1.id = m.conteiner_file_id AND c1.na_lixeira = 1)) < 2)",
         [],
     )?;
-    // Membros que saem: não estão no alvo, ou o alvo os põe em outra chave.
-    conn.execute(
-        &format!(
-            "INSERT INTO _saindo (file_id)
-             SELECT gm.file_id FROM grupo_membros gm JOIN grupos_duplicados g ON g.id = gm.grupo_id
-             LEFT JOIN _alvo a ON a.file_id = gm.file_id
-             WHERE (a.file_id IS NULL OR a.logical_bytes <> g.logical_bytes OR a.hash <> g.hash){filtro_g}"
-        ),
-        [],
-    )?;
-    // Grupos cuja chave não está mais no alvo.
-    conn.execute(
-        &format!(
-            "INSERT INTO _somem (grupo_id)
-             SELECT g.id FROM grupos_duplicados g
-             WHERE NOT EXISTS (SELECT 1 FROM _alvo a
-                               WHERE a.logical_bytes = g.logical_bytes AND a.hash = g.hash){filtro_g}"
-        ),
-        [],
-    )?;
+    // Membros que saem: não estão no alvo, ou o alvo os põe em outra chave. Grupos cuja chave
+    // não está mais no alvo somem.
+    match escopo {
+        Escopo::Tudo => {
+            conn.execute(
+                "INSERT INTO _saindo (file_id)
+                 SELECT gm.file_id FROM grupo_membros gm JOIN grupos_duplicados g ON g.id = gm.grupo_id
+                 LEFT JOIN _alvo a ON a.file_id = gm.file_id
+                 WHERE (a.file_id IS NULL OR a.logical_bytes <> g.logical_bytes OR a.hash <> g.hash)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO _somem (grupo_id)
+                 SELECT g.id FROM grupos_duplicados g
+                 WHERE NOT EXISTS (SELECT 1 FROM _alvo a
+                                   WHERE a.logical_bytes = g.logical_bytes AND a.hash = g.hash)",
+                [],
+            )?;
+        }
+        Escopo::Hashes(_) => {
+            conn.execute(
+                "INSERT INTO _saindo (file_id)
+                 SELECT gm.file_id FROM _escopo e
+                 CROSS JOIN grupos_duplicados g ON g.logical_bytes = e.logical_bytes AND g.hash = e.hash
+                 CROSS JOIN grupo_membros gm ON gm.grupo_id = g.id
+                 LEFT JOIN _alvo a ON a.file_id = gm.file_id
+                 WHERE (a.file_id IS NULL OR a.logical_bytes <> g.logical_bytes OR a.hash <> g.hash)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO _somem (grupo_id)
+                 SELECT g.id FROM _escopo e
+                 CROSS JOIN grupos_duplicados g ON g.logical_bytes = e.logical_bytes AND g.hash = e.hash
+                 WHERE NOT EXISTS (SELECT 1 FROM _alvo a
+                                   WHERE a.logical_bytes = g.logical_bytes AND a.hash = g.hash)",
+                [],
+            )?;
+        }
+    }
     conn.execute(
         "INSERT INTO _chaves (logical_bytes, hash)
          SELECT DISTINCT logical_bytes, hash FROM _alvo",
         [],
     )?;
-    Ok(filtro_g)
+    Ok(())
 }
 
 /// Grupos lidos por página em [`recalcular_principais`].
@@ -590,7 +851,7 @@ pub(crate) fn recalcular_principais_em_lotes(cat: &mut Catalogo, agora: i64) -> 
         mudou += n;
         let Some(ultimo) = ultimo else { break };
         depois_de = ultimo;
-        lote.depois(gasto, false);
+        lote.depois(gasto, false, lote.tamanho.unsigned_abs());
     }
     Ok(mudou)
 }

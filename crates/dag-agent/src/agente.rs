@@ -27,7 +27,7 @@ use dag_scanner::{
 use dag_store::Catalogo;
 use dag_store::confianca;
 use dag_store::configuracao;
-use dag_store::duplicados::{self, Escopo, FiltroGrupos};
+use dag_store::duplicados::{self, FiltroGrupos, ModoReconstrucao};
 use dag_store::erros as erros_db;
 use dag_store::hashes;
 use dag_store::inventario::{self, EstadoScan, FaseScan};
@@ -681,7 +681,7 @@ impl Agente {
                 cursor,
             } => self.listar_duplicados(volume.as_deref(), tamanho_minimo, ordem, limite, cursor),
             Comando::ReconstruirDuplicados => {
-                let r = self.atualizar_duplicados()?;
+                let r = self.atualizar_duplicados(true)?;
                 Ok(Resposta::Ok {
                     mensagem: Some(format!(
                         "Grupos de Duplicados reconstruídos: {} grupo(s) com {} cópia(s) ({} recuperáveis); {} Marcação(ões) pendente(s)",
@@ -1332,7 +1332,7 @@ impl Agente {
                     if !nada_mudou
                         || hashes::grupos_desatualizados(self.catalogo.armazem().conexao())?
                     {
-                        dup = Some(self.atualizar_duplicados()?);
+                        dup = Some(self.atualizar_duplicados(false)?);
                     }
                 }
             }
@@ -1353,15 +1353,33 @@ impl Agente {
         })
     }
 
-    /// Reconstrói os Grupos de Duplicados e reavalia as Marcações.
-    pub(crate) fn atualizar_duplicados(&mut self) -> Result<ResumoDuplicados, ErroAgente> {
+    /// Reconstrói os Grupos de Duplicados e reavalia as Marcações. `completa` (a ação explícita
+    /// "Reconstruir") refaz todos os grupos; sem ela só os das chaves que mudaram (nenhum, se
+    /// nada mudou), e a reconstrução é completa apenas quando os grupos nunca foram construídos
+    /// ou uma reconstrução completa anterior foi interrompida.
+    pub(crate) fn atualizar_duplicados(
+        &mut self,
+        completa: bool,
+    ) -> Result<ResumoDuplicados, ErroAgente> {
         self.mensagem(
             "[duplicados] Agrupando duplicados (pode levar minutos em Catálogos grandes)...",
         );
         let t = agora();
         // Hashes novos podem liberar Marcações de quem está Na Lixeira; a cópia lá não conta.
         self.reconciliar_lixeira()?;
-        duplicados::reconstruir_grupos(&mut self.catalogo, Escopo::Tudo, self.autor, t)?;
+        let (modo, _) =
+            duplicados::reconstruir_grupos_pendentes(&mut self.catalogo, self.autor, t, completa)?;
+        match modo {
+            ModoReconstrucao::Tudo => {}
+            ModoReconstrucao::Nenhuma => {
+                self.mensagem("[duplicados] nenhum grupo mudou; reconstrução dispensada");
+            }
+            ModoReconstrucao::Alvo { chaves } => {
+                self.mensagem(format!(
+                    "[duplicados] {chaves} chave(s) de grupo refeita(s)"
+                ));
+            }
+        }
         self.marcar_memoria("grupos de duplicados");
         self.mensagem("[marcações] reavaliando Marcações contra o hash atual...");
         let pendentes = duplicados::reavaliar_marcacoes(&mut self.catalogo, self.autor, t)?;
@@ -1655,7 +1673,8 @@ fn pos_reconciliacao(
     let t = agora();
     let lixeira = dag_store::lixeira::reconciliar(cat, autor, t)?;
     if lixeira.mudou_copias() || hashes::grupos_desatualizados(cat.armazem().conexao())? {
-        duplicados::reconstruir_grupos(cat, Escopo::Tudo, autor, t)?;
+        // Só os grupos das chaves que mudaram (completa se nunca construídos ou interrompida).
+        duplicados::reconstruir_grupos_pendentes(cat, autor, t, false)?;
     }
     duplicados::reavaliar_marcacoes(cat, autor, t)?;
     crate::biblioteca::watcher::vigiar_silencioso(cat.armazem().conexao(), t);

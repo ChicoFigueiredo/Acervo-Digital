@@ -41,9 +41,10 @@ pub use espaco::{
 };
 pub use exportar::{exportar_relatorio, formato_do_caminho};
 pub use grupos::{
-    Escopo, FiltroGrupos, PaginaGrupos, ResumoReconstrucao, definir_copia_principal,
-    detalhar_grupo, filtro_por_volume, grupo_do_arquivo, listar_grupos, listar_grupos_referencia,
-    reconstruir_grupos, resumo_duplicados, resumo_duplicados_referencia,
+    Escopo, FiltroGrupos, LIMITE_CHAVES_SUJAS, ModoReconstrucao, PaginaGrupos, ResumoReconstrucao,
+    definir_copia_principal, detalhar_grupo, filtro_por_volume, grupo_do_arquivo, listar_grupos,
+    listar_grupos_referencia, reconstruir_grupos, reconstruir_grupos_pendentes, resumo_duplicados,
+    resumo_duplicados_referencia,
 };
 pub use marcacoes::{
     HistoricoMarcacao, confirmar, desmarcar, fixar_delecao_individual, historico_da_marcacao,

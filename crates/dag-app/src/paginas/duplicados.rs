@@ -348,89 +348,102 @@ fn corpo(ui: &mut egui::Ui, app: &mut AppDag, altura: f32) {
     let ordem_antes = app.duplicados.ordem;
     let mut mais = false;
     let mut escolhido = None;
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui(egui::vec2(ui.available_width() * 0.42, altura), |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Ordenar por:");
-                egui::ComboBox::from_id_salt("dup-ordem")
-                    .selected_text(match app.duplicados.ordem {
-                        OrdemDuplicados::Recuperavel => "espaço recuperável",
-                        OrdemDuplicados::Tamanho => "tamanho do arquivo",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut app.duplicados.ordem,
-                            OrdemDuplicados::Recuperavel,
-                            "espaço recuperável",
-                        );
-                        ui.selectable_value(
-                            &mut app.duplicados.ordem,
-                            OrdemDuplicados::Tamanho,
-                            "tamanho do arquivo",
-                        );
+    // `horizontal_top` reservaria só a altura de uma linha de controle: a tabela (rolagem
+    // vertical limitada pelo espaço livre) ficaria sem altura e não desenharia linha alguma.
+    let tamanho = egui::vec2(ui.available_width(), altura);
+    ui.allocate_ui_with_layout(
+        tamanho,
+        egui::Layout::left_to_right(egui::Align::Min),
+        |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width() * 0.42, altura),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Ordenar por:");
+                        egui::ComboBox::from_id_salt("dup-ordem")
+                            .selected_text(match app.duplicados.ordem {
+                                OrdemDuplicados::Recuperavel => "espaço recuperável",
+                                OrdemDuplicados::Tamanho => "tamanho do arquivo",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut app.duplicados.ordem,
+                                    OrdemDuplicados::Recuperavel,
+                                    "espaço recuperável",
+                                );
+                                ui.selectable_value(
+                                    &mut app.duplicados.ordem,
+                                    OrdemDuplicados::Tamanho,
+                                    "tamanho do arquivo",
+                                );
+                            });
                     });
-            });
-            if let Some(p) = app.duplicados.lista.dado.as_ref() {
-                let sel = app.duplicados.selecionado;
-                tabela(
-                    ui,
-                    "dup-grupos",
-                    &COLUNAS_GRUPOS,
-                    p.grupos.len(),
-                    altura - 70.0,
-                    |c, i| {
-                        let g = &p.grupos[i];
-                        match c {
-                            0 => Chave::num(g.tamanho),
-                            1 => Chave::num(g.copias),
-                            2 => Chave::num(g.copias_offline),
-                            3 => Chave::num(g.espaco_recuperavel_bytes),
-                            4 => Chave::num(g.bytes_marcados_delecao),
-                            5 => Chave::num(i128::from(g.modo_principal == ModoPrincipal::Manual)),
-                            _ => Chave::texto(&g.hash.to_string()),
-                        }
-                    },
-                    |l, i| {
-                        let g = &p.grupos[i];
-                        if l.selecionavel(sel == Some(g.id), bytes_humanos(g.tamanho))
-                            .clicked()
-                        {
-                            escolhido = Some(g.id);
-                        }
-                        l.texto(g.copias.to_string());
-                        l.texto(g.copias_offline.to_string());
-                        l.texto(bytes_humanos(g.espaco_recuperavel_bytes));
-                        l.texto(bytes_humanos(g.bytes_marcados_delecao));
-                        l.texto(match g.modo_principal {
-                            ModoPrincipal::Auto => "auto",
-                            ModoPrincipal::Manual => "manual",
+                    if let Some(p) = app.duplicados.lista.dado.as_ref() {
+                        let sel = app.duplicados.selecionado;
+                        tabela(
+                            ui,
+                            "dup-grupos",
+                            &COLUNAS_GRUPOS,
+                            p.grupos.len(),
+                            altura - 70.0,
+                            |c, i| {
+                                let g = &p.grupos[i];
+                                match c {
+                                    0 => Chave::num(g.tamanho),
+                                    1 => Chave::num(g.copias),
+                                    2 => Chave::num(g.copias_offline),
+                                    3 => Chave::num(g.espaco_recuperavel_bytes),
+                                    4 => Chave::num(g.bytes_marcados_delecao),
+                                    5 => Chave::num(i128::from(
+                                        g.modo_principal == ModoPrincipal::Manual,
+                                    )),
+                                    _ => Chave::texto(&g.hash.to_string()),
+                                }
+                            },
+                            |l, i| {
+                                let g = &p.grupos[i];
+                                if l.selecionavel(sel == Some(g.id), bytes_humanos(g.tamanho))
+                                    .clicked()
+                                {
+                                    escolhido = Some(g.id);
+                                }
+                                l.texto(g.copias.to_string());
+                                l.texto(g.copias_offline.to_string());
+                                l.texto(bytes_humanos(g.espaco_recuperavel_bytes));
+                                l.texto(bytes_humanos(g.bytes_marcados_delecao));
+                                l.texto(match g.modo_principal {
+                                    ModoPrincipal::Auto => "auto",
+                                    ModoPrincipal::Manual => "manual",
+                                });
+                                l.texto(hash_curto(&g.hash.to_string()));
+                            },
+                        );
+                        nota_ordem_local(ui, "dup-grupos");
+                        ui.horizontal(|ui| {
+                            ui.weak(format!(
+                                "{} de {} grupo(s)",
+                                inteiro_pt_br(p.grupos.len() as u64),
+                                inteiro_pt_br(p.total)
+                            ));
+                            if p.proximo_cursor.is_some()
+                                && ui
+                                    .add_enabled(
+                                        !app.duplicados.lista.carregando(),
+                                        egui::Button::new("Carregar mais"),
+                                    )
+                                    .clicked()
+                            {
+                                mais = true;
+                            }
                         });
-                        l.texto(hash_curto(&g.hash.to_string()));
-                    },
-                );
-                nota_ordem_local(ui, "dup-grupos");
-                ui.horizontal(|ui| {
-                    ui.weak(format!(
-                        "{} de {} grupo(s)",
-                        inteiro_pt_br(p.grupos.len() as u64),
-                        inteiro_pt_br(p.total)
-                    ));
-                    if p.proximo_cursor.is_some()
-                        && ui
-                            .add_enabled(
-                                !app.duplicados.lista.carregando(),
-                                egui::Button::new("Carregar mais"),
-                            )
-                            .clicked()
-                    {
-                        mais = true;
                     }
-                });
-            }
-        });
-        ui.separator();
-        ui.vertical(|ui| detalhe(ui, app, altura));
-    });
+                },
+            );
+            ui.separator();
+            ui.vertical(|ui| detalhe(ui, app, altura));
+        },
+    );
     if let Some(g) = escolhido {
         app.duplicados.selecionar(g);
     }
@@ -695,5 +708,74 @@ mod testes {
         assert!(!caminho_de_relatorio_valido("/tmp/x.txt"));
         assert!(!caminho_de_relatorio_valido(".csv"));
         assert!(!caminho_de_relatorio_valido(""));
+    }
+
+    use dag_core::{ArquivoId, GrupoDuplicados, GrupoId, HashCompleto};
+
+    fn texto_do_quadro(ctx: &egui::Context, app: &mut AppDag) -> String {
+        fn coletar(f: &egui::Shape, t: &mut String) {
+            match f {
+                egui::Shape::Text(x) => {
+                    t.push_str(x.galley.text());
+                    t.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|x| coletar(x, t)),
+                _ => {}
+            }
+        }
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut texto = String::new();
+        let saida = ctx.run_ui(entrada, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::paginas::com_rolagem(ui, "pag", |ui| desenhar(ui, app));
+            });
+        });
+        for c in &saida.shapes {
+            coletar(&c.shape, &mut texto);
+        }
+        saida.drop_without_applying_deltas();
+        texto
+    }
+
+    #[test]
+    fn lista_de_grupos_desenha_as_linhas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = AppDag::novo(
+            crate::app::ConfigApp::com_caminho(tmp.path().join("dados/c.sqlite")).em_processo(),
+        );
+        let grupos: Vec<GrupoDuplicados> = (1..=60u8)
+            .map(|n| GrupoDuplicados {
+                id: GrupoId(i64::from(n)),
+                hash: HashCompleto([n; 32]),
+                tamanho: 1000 * u64::from(n),
+                copias: 2,
+                copias_em_conteineres: 0,
+                copias_offline: 0,
+                copia_principal: Some(ArquivoId(1)),
+                modo_principal: ModoPrincipal::Auto,
+                bytes_marcados_delecao: 0,
+                bytes_redundantes_estimados: 0,
+                espaco_recuperavel_bytes: 0,
+            })
+            .collect();
+        app.duplicados.vista = app.geracao;
+        app.duplicados.lista.dado = Some(PaginaGrupos {
+            grupos,
+            total: 60,
+            proximo_cursor: None,
+        });
+        let ctx = egui::Context::default();
+        let mut t = String::new();
+        for _ in 0..3 {
+            t = texto_do_quadro(&ctx, &mut app);
+        }
+        let esperado = hash_curto(&HashCompleto([1; 32]).to_string());
+        assert!(t.contains(&esperado), "sem linhas:\n{t}");
     }
 }

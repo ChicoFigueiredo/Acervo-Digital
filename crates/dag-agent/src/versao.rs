@@ -407,15 +407,26 @@ pub fn esquema_do_catalogo(caminho: &Path) -> Option<u32> {
     c.query_row("PRAGMA user_version", [], |l| l.get(0)).ok()
 }
 
-/// O binário novo lê o Catálogo? Puro. `Err` traz o aviso para os clientes. Quando um dos lados
-/// não informa a versão, não há como recusar: segue (`Ok`).
+/// Esquema do Catálogo a partir do qual um binário sem `--esquema-max` (anterior ao commit que
+/// criou a flag, ad01cf5) deixa de ser confiável: ele não sabe informar o que lê, e o incidente
+/// real foi justamente um build antigo (só esquema 13) sobre um Catálogo no esquema 14. Com o
+/// Catálogo neste esquema ou acima, um binário mudo é recusado; abaixo, é aceito.
+pub const ESQUEMA_ANTES_DE_ESQUEMA_MAX: u32 = 14;
+
+/// O binário novo lê o Catálogo? Puro. `Err` traz o aviso para os clientes. Se o esquema do
+/// Catálogo não pôde ser lido, não há como recusar: segue (`Ok`). Binário que não informa o
+/// esquema (`novo_max` `None`) é recusado com o Catálogo em [`ESQUEMA_ANTES_DE_ESQUEMA_MAX`] ou
+/// acima.
 ///
 /// # Errors
-/// O esquema do Catálogo é mais novo que o máximo que o binário novo entende.
+/// O esquema do Catálogo é mais novo que o máximo que o binário novo entende (ou pode ser).
 pub fn checar_esquema(novo_max: Option<u32>, catalogo: Option<u32>) -> Result<(), String> {
     match (novo_max, catalogo) {
         (Some(max), Some(cat)) if max < cat => Err(format!(
             "binário novo (esquema até {max}) não lê o Catálogo (esquema {cat}); continuo na versão atual — instale um build que entenda o esquema {cat}"
+        )),
+        (None, Some(cat)) if cat >= ESQUEMA_ANTES_DE_ESQUEMA_MAX => Err(format!(
+            "binário novo não informa o esquema (anterior a esta versão) e pode não ler o Catálogo (esquema {cat}); continuo na versão atual"
         )),
         _ => Ok(()),
     }
@@ -689,9 +700,17 @@ mod testes {
         );
         assert!(checar_esquema(Some(14), Some(14)).is_ok());
         assert!(checar_esquema(Some(15), Some(14)).is_ok());
-        // Sem informação de um dos lados não há como recusar.
-        assert!(checar_esquema(None, Some(14)).is_ok());
+        // Binário que não informa o esquema: recusado a partir do limiar, aceito abaixo dele.
+        assert!(
+            checar_esquema(None, Some(14))
+                .unwrap_err()
+                .contains("não informa o esquema")
+        );
+        assert!(checar_esquema(None, Some(15)).is_err());
+        assert!(checar_esquema(None, Some(ESQUEMA_ANTES_DE_ESQUEMA_MAX - 1)).is_ok());
+        // Catálogo ilegível: não há como recusar.
         assert!(checar_esquema(Some(13), None).is_ok());
+        assert!(checar_esquema(None, None).is_ok());
     }
 
     #[test]
@@ -744,6 +763,16 @@ mod testes {
                 .contains("esquema 14")
         );
         assert!(conferir_esquema(&novo, &cat).is_ok());
-        assert!(conferir_esquema(&mudo, &cat).is_ok());
+        assert_eq!(
+            conferir_esquema(&mudo, &cat).unwrap_err(),
+            "binário novo não informa o esquema (anterior a esta versão) e pode não ler o Catálogo (esquema 14); continuo na versão atual"
+        );
+        // Catálogo abaixo do limiar: o binário mudo é aceito.
+        let cat_baixo = tmp.path().join("baixo.sqlite");
+        rusqlite::Connection::open(&cat_baixo)
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 13;")
+            .unwrap();
+        assert!(conferir_esquema(&mudo, &cat_baixo).is_ok());
     }
 }

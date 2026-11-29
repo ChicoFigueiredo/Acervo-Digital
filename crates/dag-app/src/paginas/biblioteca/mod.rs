@@ -1280,8 +1280,18 @@ pub fn progresso_do_job(ui: &mut egui::Ui, app: &mut AppDag) {
 }
 
 /// Definição compartilhada de uma Ação de página.
-pub(crate) const fn acao(id: &'static str, rotulo: &'static str, dica: &'static str) -> DefAcao {
-    DefAcao { id, rotulo, dica }
+pub(crate) const fn acao(
+    id: &'static str,
+    rotulo: &'static str,
+    dica: &'static str,
+    icone: &'static str,
+) -> DefAcao {
+    DefAcao {
+        id,
+        rotulo,
+        dica,
+        icone,
+    }
 }
 
 #[cfg(test)]

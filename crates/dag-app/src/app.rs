@@ -1385,7 +1385,7 @@ impl AppDag {
             .chain(paginas::biblioteca::todas())
             .flat_map(DefPagina::acoes)
             .map(|a| {
-                let mut acao = Acao::nova(a.id, a.rotulo).dica(a.dica);
+                let mut acao = Acao::nova(a.id, a.rotulo).dica(a.dica).icone(a.icone);
                 match a.id {
                     "analise.tree_view" => {
                         acao = acao.alternancia(self.analise.vista == analise::Vista::Tree);
@@ -1620,6 +1620,14 @@ mod testes {
         while abrindo(app) && Instant::now() < fim {
             app.processar_eventos();
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn toda_acao_da_lista_unica_leva_icone() {
+        let (_tmp, app) = app();
+        for a in app.lista_de_acoes() {
+            assert!(!a.icone.is_empty(), "a Ação {} chega sem ícone", a.id);
         }
     }
 

@@ -25,11 +25,13 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "discos.detectar",
+                    icone: "atualizar",
                     rotulo: "Atualizar volumes",
                     dica: "Detecta volumes, partições e pontos de montagem e atualiza o Catálogo",
                 },
                 DefAcao {
                     id: "discos.propriedades",
+                    icone: "propriedades",
                     rotulo: "Propriedades",
                     dica: "Mostra os detalhes do volume selecionado",
                 },
@@ -41,11 +43,13 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "discos.incluir",
+                    icone: "incluir-catalogo",
                     rotulo: "Incluir no catálogo",
                     dica: "Inclui o volume selecionado nas raízes da próxima varredura",
                 },
                 DefAcao {
                     id: "discos.usar_na_varredura",
+                    icone: "usar-na-varredura",
                     rotulo: "Usar na Varredura",
                     dica: "Adiciona os volumes marcados às raízes da Varredura e abre a página",
                 },

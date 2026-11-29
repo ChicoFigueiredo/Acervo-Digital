@@ -39,11 +39,13 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "analise.tree_view",
+                    icone: "arvore",
                     rotulo: "Tree View",
                     dica: "Árvore com barras proporcionais ao consumo",
                 },
                 DefAcao {
                     id: "analise.treemap",
+                    icone: "treemap",
                     rotulo: "Treemap",
                     dica: "Treemap interativo com drill-down",
                 },
@@ -55,16 +57,19 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "analise.por_volume",
+                    icone: "discos",
                     rotulo: "Por volume",
                     dica: "Analisa o volume selecionado",
                 },
                 DefAcao {
                     id: "analise.por_computador",
+                    icone: "computador",
                     rotulo: "Por computador",
                     dica: "Soma os volumes sem contar a mesma montagem duas vezes",
                 },
                 DefAcao {
                     id: "analise.filtros",
+                    icone: "filtrar",
                     rotulo: "Filtros",
                     dica: "Volume, categoria, MIME, idade, tamanho e profundidade",
                 },

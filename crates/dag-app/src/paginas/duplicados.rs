@@ -32,11 +32,13 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "duplicados.grupos",
+                    icone: "grupos",
                     rotulo: "Grupos",
                     dica: "Grupos de arquivos idênticos",
                 },
                 DefAcao {
                     id: "duplicados.reconstruir",
+                    icone: "reconstruir",
                     rotulo: "Reconstruir grupos",
                     dica: "Refaz os Grupos de Duplicados a partir dos hashes atuais (minutos em Catálogos grandes)",
                 },
@@ -48,21 +50,25 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "duplicados.copia_principal",
+                    icone: "copia-principal",
                     rotulo: "Cópia Principal",
                     dica: "Define a Cópia Principal do grupo",
                 },
                 DefAcao {
                     id: "duplicados.marcar_backup",
+                    icone: "backup",
                     rotulo: "Marcar backup",
                     dica: "Marca a cópia como backup",
                 },
                 DefAcao {
                     id: "duplicados.desmarcar",
+                    icone: "desmarcar",
                     rotulo: "Desmarcar",
                     dica: "Remove a marcação da cópia selecionada ou do grupo",
                 },
                 DefAcao {
                     id: "duplicados.marcar_delecao",
+                    icone: "marcar-delecao",
                     rotulo: "Marcar para deleção",
                     dica: "Apenas marca no catálogo; o DAG nunca apaga arquivos",
                 },
@@ -73,6 +79,7 @@ pub static PAGINA: DefPagina = DefPagina {
             rotulo: "Saída",
             acoes: &[DefAcao {
                 id: "duplicados.relatorio",
+                icone: "relatorio",
                 rotulo: "Relatório",
                 dica: "Cobertura e espaço recuperável",
             }],

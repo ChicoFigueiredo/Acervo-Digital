@@ -19,16 +19,19 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "monitoramento.iniciar",
+                    icone: "iniciar",
                     rotulo: "Iniciar monitor",
                     dica: "Liga o monitor de eventos",
                 },
                 DefAcao {
                     id: "monitoramento.parar",
+                    icone: "parar",
                     rotulo: "Parar monitor",
                     dica: "Desliga o monitor de eventos",
                 },
                 DefAcao {
                     id: "monitoramento.reconciliar",
+                    icone: "reconciliar",
                     rotulo: "Reconciliar",
                     dica: "Revarre o escopo após lacuna de eventos",
                 },
@@ -39,6 +42,7 @@ pub static PAGINA: DefPagina = DefPagina {
             rotulo: "Registros",
             acoes: &[DefAcao {
                 id: "monitoramento.logs",
+                icone: "logs",
                 rotulo: "Logs e falhas",
                 dica: "Mostra logs e falhas do monitor",
             }],

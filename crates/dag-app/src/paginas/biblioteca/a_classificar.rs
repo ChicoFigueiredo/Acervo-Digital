@@ -38,11 +38,13 @@ pub static PAGINA: DefPagina = DefPagina {
                 "biblioteca.cadastrar_prontos",
                 "Cadastrar prontos",
                 "Cadastra na A Classificar todos os livros concluídos e revisados (o Calibre precisa estar fechado)",
+                "cadastrar",
             ),
             acao(
                 "biblioteca.classificar_atualizar",
                 "Atualizar cadastros",
                 "Relê a fila e a lista de cadastros",
+                "atualizar",
             ),
         ],
     }],

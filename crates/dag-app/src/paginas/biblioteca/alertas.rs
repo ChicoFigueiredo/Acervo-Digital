@@ -30,11 +30,13 @@ pub static PAGINA: DefPagina = DefPagina {
                 "biblioteca.alertas_marcar_todos",
                 "Marcar todos como vistos",
                 "Marca como vistos os alertas novos da lista carregada",
+                "marcar-vistos",
             ),
             acao(
                 "biblioteca.alertas_atualizar",
                 "Atualizar alertas",
                 "Relê os alertas e o resumo",
+                "atualizar",
             ),
         ],
     }],

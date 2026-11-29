@@ -24,11 +24,13 @@ pub static PAGINA: DefPagina = DefPagina {
         acoes: &[
             DefAcao {
                 id: "fila.atualizar",
+                icone: "atualizar",
                 rotulo: "Atualizar",
                 dica: "Recarrega os itens abertos da Fila de Serviço",
             },
             DefAcao {
                 id: "fila.ler_conteineres",
+                icone: "conteineres",
                 rotulo: "Ler contêineres",
                 dica: "Lê o conteúdo dos contêineres pendentes (retoma de onde parou)",
             },

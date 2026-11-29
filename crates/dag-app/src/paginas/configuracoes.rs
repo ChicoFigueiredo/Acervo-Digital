@@ -412,6 +412,7 @@ pub static PAGINA: DefPagina = DefPagina {
             rotulo: "Serviço",
             acoes: &[DefAcao {
                 id: "configuracoes.servico",
+                icone: "servico",
                 rotulo: "Serviço opcional",
                 dica: "Instala ou remove o serviço de segundo plano (opt-in)",
             }],
@@ -422,16 +423,19 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "configuracoes.limites",
+                    icone: "limites",
                     rotulo: "Scan e limites",
                     dica: "Limites de recursos da varredura",
                 },
                 DefAcao {
                     id: "configuracoes.permissoes",
+                    icone: "permissoes",
                     rotulo: "Permissões",
                     dica: "Níveis de permissão; elevação só sob demanda via Polkit",
                 },
                 DefAcao {
                     id: "configuracoes.exclusoes",
+                    icone: "exclusoes",
                     rotulo: "Política de exclusão",
                     dica: "Política padrão de exclusões",
                 },

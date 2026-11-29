@@ -29,16 +29,19 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "explorador.expandir",
+                    icone: "expandir",
                     rotulo: "Expandir",
                     dica: "Expande a pasta selecionada",
                 },
                 DefAcao {
                     id: "explorador.recolher",
+                    icone: "recolher",
                     rotulo: "Recolher",
                     dica: "Recolhe toda a árvore",
                 },
                 DefAcao {
                     id: "explorador.filtrar",
+                    icone: "filtrar",
                     rotulo: "Filtrar",
                     dica: "Filtra a tabela de arquivos",
                 },
@@ -49,6 +52,7 @@ pub static PAGINA: DefPagina = DefPagina {
             rotulo: "Item",
             acoes: &[DefAcao {
                 id: "explorador.propriedades",
+                icone: "propriedades",
                 rotulo: "Propriedades",
                 dica: "Tamanho lógico e alocado, categoria, MIME, datas e atributos",
             }],
@@ -58,6 +62,7 @@ pub static PAGINA: DefPagina = DefPagina {
             rotulo: "Saída",
             acoes: &[DefAcao {
                 id: "explorador.exportar",
+                icone: "exportar",
                 rotulo: "Exportar relatório",
                 dica: "Exporta a visão atual",
             }],

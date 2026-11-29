@@ -50,6 +50,25 @@ mod testes {
     }
 
     #[test]
+    fn toda_acao_tem_icone_na_familia() {
+        let familia = familia();
+        for p in paginas::todas()
+            .into_iter()
+            .chain(paginas::biblioteca::todas())
+        {
+            for a in p.acoes() {
+                assert!(!a.icone.is_empty(), "a ação {} não tem ícone", a.id);
+                assert!(
+                    familia.get(a.icone).is_some(),
+                    "falta o glifo {} da ação {}",
+                    a.icone,
+                    a.id
+                );
+            }
+        }
+    }
+
+    #[test]
     fn casca_tem_os_glifos_de_navegacao() {
         let familia = familia();
         for nome in [

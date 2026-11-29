@@ -31,16 +31,19 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "varredura.full_scan",
+                    icone: "varredura-completa",
                     rotulo: "Full Scan",
                     dica: "Inventário, Hash Completo e Grupos de Duplicados",
                 },
                 DefAcao {
                     id: "varredura.full_scan_sem_hash",
+                    icone: "sem-hash",
                     rotulo: "Full Scan sem hash",
                     dica: "Inventário rápido: pula Hash Completo, duplicados e marcações",
                 },
                 DefAcao {
                     id: "varredura.fast_scan",
+                    icone: "varredura-rapida",
                     rotulo: "Fast Scan",
                     dica: "Reconciliação rápida sem recalcular itens inalterados",
                 },
@@ -52,16 +55,19 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "varredura.pausar",
+                    icone: "pausar",
                     rotulo: "Pausar",
                     dica: "Pausa a varredura em andamento com checkpoint",
                 },
                 DefAcao {
                     id: "varredura.retomar",
+                    icone: "retomar",
                     rotulo: "Retomar",
                     dica: "Retoma a varredura pausada ou interrompida",
                 },
                 DefAcao {
                     id: "varredura.cancelar",
+                    icone: "cancelar",
                     rotulo: "Cancelar",
                     dica: "Cancela a varredura em andamento",
                 },
@@ -73,11 +79,13 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "varredura.selecionar_raizes",
+                    icone: "raizes",
                     rotulo: "Selecionar raízes",
                     dica: "Escolhe as raízes a varrer",
                 },
                 DefAcao {
                     id: "varredura.exclusoes",
+                    icone: "exclusoes",
                     rotulo: "Exclusões",
                     dica: "Gerencia exclusões, com justificativa",
                 },

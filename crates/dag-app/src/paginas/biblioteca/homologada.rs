@@ -24,6 +24,7 @@ pub static PAGINA: DefPagina = DefPagina {
             "biblioteca.perfil_atualizar",
             "Atualizar perfil",
             "Relê o perfil da Biblioteca Homologada (não escreve nada nela)",
+            "atualizar",
         )],
     }],
     resumo: "O perfil da sua biblioteca Calibre, só leitura: colunas, estantes, tags e o que o DAG consegue clonar.",

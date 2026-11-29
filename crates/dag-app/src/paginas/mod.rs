@@ -23,6 +23,8 @@ pub struct DefAcao {
     pub id: &'static str,
     pub rotulo: &'static str,
     pub dica: &'static str,
+    /// Nome do glifo na família de ícones do DAG (`icones::familia`); nunca vazio.
+    pub icone: &'static str,
 }
 
 /// Um grupo do Ribbon dentro de uma aba.

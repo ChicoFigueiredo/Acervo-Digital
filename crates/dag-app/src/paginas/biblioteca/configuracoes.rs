@@ -24,6 +24,7 @@ pub static PAGINA: DefPagina = DefPagina {
             "biblioteca.config_recarregar",
             "Recarregar configuração",
             "Descarta o que você digitou e relê a configuração gravada no Catálogo",
+            "atualizar",
         )],
     }],
     resumo: "Caminhos, limites, aging, regras e o modo do Calibre (a senha do servidor nunca passa por aqui).",

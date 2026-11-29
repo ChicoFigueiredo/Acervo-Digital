@@ -17,11 +17,13 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "inicio.nova_varredura",
+                    icone: "varredura",
                     rotulo: "Nova varredura",
                     dica: "Inicia uma varredura a partir do painel inicial",
                 },
                 DefAcao {
                     id: "inicio.abrir_catalogo",
+                    icone: "abrir-catalogo",
                     rotulo: "Abrir catálogo",
                     dica: "Abre outro catálogo SQLite",
                 },
@@ -33,16 +35,19 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "controle.varredura",
+                    icone: "varredura-continua",
                     rotulo: "Varredura",
                     dica: "Liga ou pausa a Varredura (scan, hash, contêineres e abertura)",
                 },
                 DefAcao {
                     id: "controle.leitura",
+                    icone: "livro",
                     rotulo: "Leitura de Livros",
                     dica: "Liga ou pausa a extração e o OCR da curadoria de livros",
                 },
                 DefAcao {
                     id: "controle.ia",
+                    icone: "ia",
                     rotulo: "IA",
                     dica: "Liga ou pausa a análise dos livros pela IA local",
                 },
@@ -53,6 +58,7 @@ pub static PAGINA: DefPagina = DefPagina {
             rotulo: "Resumo",
             acoes: &[DefAcao {
                 id: "inicio.atualizar",
+                icone: "atualizar",
                 rotulo: "Atualizar",
                 dica: "Recarrega o resumo do catálogo",
             }],

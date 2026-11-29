@@ -32,6 +32,7 @@ pub static PAGINA: DefPagina = DefPagina {
             "biblioteca.duplicatas_buscar",
             "Procurar duplicatas",
             "Refaz a busca de cópias exatas de livros da Homologada (só índices, sem OCR)",
+            "buscar",
         )],
     }],
     resumo: "Cópias exatas de livros que você já tem: quanto espaço dá para recuperar, e por que cada item é redundante.",

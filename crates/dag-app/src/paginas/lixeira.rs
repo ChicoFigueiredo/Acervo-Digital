@@ -20,11 +20,13 @@ pub static PAGINA: DefPagina = DefPagina {
             acoes: &[
                 DefAcao {
                     id: "lixeira.restaurar",
+                    icone: "restaurar",
                     rotulo: "Restaurar selecionados",
                     dica: "Devolve os itens marcados ao caminho de origem",
                 },
                 DefAcao {
                     id: "lixeira.atualizar",
+                    icone: "atualizar",
                     rotulo: "Atualizar",
                     dica: "Relê a lista Na Lixeira",
                 },
@@ -35,6 +37,7 @@ pub static PAGINA: DefPagina = DefPagina {
             rotulo: "Ajuda",
             acoes: &[DefAcao {
                 id: "lixeira.sobre",
+                icone: "sobre",
                 rotulo: "Como esvaziar",
                 dica: "O DAG nunca apaga: esvazie a DAG-Lixeira pelo gerenciador de arquivos",
             }],

@@ -22,6 +22,7 @@ pub static PAGINA: DefPagina = DefPagina {
             "biblioteca.ia_recarregar",
             "Recarregar modelos",
             "Descarta o que você digitou e relê a configuração da IA e do OCR",
+            "atualizar",
         )],
     }],
     resumo: "IA local (desligada por padrão, só em loopback), modelos primário e secundário e OCR.",

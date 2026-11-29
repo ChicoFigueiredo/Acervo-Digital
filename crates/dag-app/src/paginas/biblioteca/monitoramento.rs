@@ -23,6 +23,7 @@ pub static PAGINA: DefPagina = DefPagina {
             "biblioteca.monitor_atualizar",
             "Atualizar fila",
             "Relê a fila, as exceções e o resumo",
+            "atualizar",
         )],
     }],
     resumo: "Progresso do trabalho da Biblioteca, fila e exceções.",

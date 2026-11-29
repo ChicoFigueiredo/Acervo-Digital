@@ -61,4 +61,7 @@ pub use parametros::Parametros;
 pub use protocolo::InfoServidor;
 pub use servidor::{ConfigServidor, ReinicioPedido, Servidor, uid_autorizado};
 pub use trava::GuardaEscritor;
-pub use versao::{DetectorTroca, IdentidadeBinario, PoliticaAtualizacao, SituacaoVersao, comparar};
+pub use versao::{
+    DetectorTroca, IdentidadeBinario, PoliticaAtualizacao, SituacaoVersao, comparar,
+    comparar_instalado,
+};

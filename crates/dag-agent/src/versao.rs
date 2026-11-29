@@ -209,6 +209,64 @@ pub fn comparar(info: &InfoServidor, propria: &IdentidadeBinario) -> SituacaoVer
     SituacaoVersao::Igual
 }
 
+/// Compara o agente com o executável instalado, para clientes que NÃO são o `dag` (a Bancada): o
+/// build do cliente não entra na conta, porque o agente reexecuta o `dag` instalado, não o
+/// cliente. Só avisa se o agente recusou o binário novo, se ele mesmo informa atualização
+/// pendente, se o executável instalado (`no_disco`, lido do caminho do agente) difere do que o
+/// agente roda, ou se o protocolo é incompatível. Puro.
+#[must_use]
+pub fn comparar_instalado(
+    info: &InfoServidor,
+    propria: &IdentidadeBinario,
+    no_disco: Option<Assinatura>,
+) -> SituacaoVersao {
+    if let Some(aviso) = &info.atualizacao_recusada {
+        return SituacaoVersao::AtualizacaoRecusada(aviso.clone());
+    }
+    let Some(b) = info.binario.as_ref() else {
+        return info
+            .atualizacao_pendente
+            .as_ref()
+            .map_or(SituacaoVersao::Igual, |novo| {
+                SituacaoVersao::AgenteDesatualizado {
+                    agente: info.versao.clone(),
+                    propria: novo.clone(),
+                }
+            });
+    };
+    let agente = b.rotulo();
+    if b.protocolo != 0 && b.protocolo != propria.protocolo {
+        let propria_txt = propria.rotulo();
+        return if b.protocolo < propria.protocolo {
+            SituacaoVersao::AgenteDesatualizado {
+                agente,
+                propria: propria_txt,
+            }
+        } else {
+            SituacaoVersao::ClienteDesatualizado {
+                agente,
+                propria: propria_txt,
+            }
+        };
+    }
+    if let Some(novo) = &info.atualizacao_pendente {
+        return SituacaoVersao::AgenteDesatualizado {
+            agente,
+            propria: novo.clone(),
+        };
+    }
+    if let Some(d) = no_disco.filter(Assinatura::valida)
+        && b.mtime_ns != 0
+        && d != b.assinatura()
+    {
+        return SituacaoVersao::AgenteDesatualizado {
+            agente,
+            propria: "binário instalado mais novo".to_string(),
+        };
+    }
+    SituacaoVersao::Igual
+}
+
 /// O que fazer quando o executável do agente é trocado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PoliticaAtualizacao {
@@ -564,6 +622,57 @@ mod testes {
         assert!(matches!(
             comparar(&i, &propria("0.1.0", None)),
             SituacaoVersao::AgenteDesatualizado { .. }
+        ));
+    }
+
+    #[test]
+    fn instalado_gui_mais_nova_com_agente_igual_ao_binario_nao_avisa() {
+        let i = info("0.1.0", Some("13151b1"));
+        let b = i.binario.clone().unwrap();
+        let p = propria("0.1.0", Some("622c0c9"));
+        assert_eq!(
+            comparar_instalado(&i, &p, Some(b.assinatura())),
+            SituacaoVersao::Igual
+        );
+        assert_eq!(comparar_instalado(&i, &p, None), SituacaoVersao::Igual);
+    }
+
+    #[test]
+    fn instalado_pendente_ou_binario_trocado_no_disco_avisa() {
+        let mut i = info("0.1.0", Some("13151b1"));
+        let b = i.binario.as_mut().unwrap();
+        (b.mtime_ns, b.tamanho, b.inode) = (1_000, 10, 7);
+        let p = propria("0.1.0", Some("622c0c9"));
+        let mut outra = b.assinatura();
+        outra.inode += 1;
+        outra.mtime_ns += 1;
+        assert!(matches!(
+            comparar_instalado(&i, &p, Some(outra)),
+            SituacaoVersao::AgenteDesatualizado { .. }
+        ));
+        i.atualizacao_pendente = Some("0.2.0".into());
+        assert!(matches!(
+            comparar_instalado(&i, &p, None),
+            SituacaoVersao::AgenteDesatualizado { .. }
+        ));
+    }
+
+    #[test]
+    fn instalado_protocolo_incompativel_avisa() {
+        let i = info("0.1.0", None);
+        let mut p = propria("0.1.0", None);
+        p.protocolo = i.binario.as_ref().unwrap().protocolo + 1;
+        assert!(matches!(
+            comparar_instalado(&i, &p, None),
+            SituacaoVersao::AgenteDesatualizado { .. }
+        ));
+        p.protocolo = 0;
+        let mut i2 = i;
+        i2.binario.as_mut().unwrap().protocolo = 5;
+        p.protocolo = 2;
+        assert!(matches!(
+            comparar_instalado(&i2, &p, None),
+            SituacaoVersao::ClienteDesatualizado { .. }
         ));
     }
 

@@ -2,7 +2,7 @@
 //! ações do Ribbon, barra de status e despacho dos eventos do worker.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bancada_casca::egui;
@@ -290,6 +290,8 @@ pub struct AppDag {
     reconectando: bool,
     /// Aviso de versão do agente ("agente desatualizado ..."), com o botão Reiniciar agente.
     aviso_versao: Option<String>,
+    /// Nota neutra (dica da barra de status) com as versões da Bancada e do agente.
+    versao_agente_dica: Option<String>,
     /// Versão para a qual o agente anunciou que vai reiniciar (até reconectar).
     reiniciando_para: Option<String>,
     pub ultimo_scan: Option<ResumoScan>,
@@ -370,6 +372,7 @@ impl AppDag {
             foco: None,
             reconectando: false,
             aviso_versao: None,
+            versao_agente_dica: None,
             reiniciando_para: None,
             ultimo_scan: None,
             totais: Carga::default(),
@@ -646,9 +649,19 @@ impl AppDag {
                     }
                 }
                 Evento::Versao(info) => {
-                    let situacao =
-                        dag_agent::comparar(&info, &dag_agent::IdentidadeBinario::propria());
+                    let propria = dag_agent::IdentidadeBinario::propria();
+                    // O agente reexecuta o `dag` instalado, não a Bancada: compara-se com o
+                    // executável do agente no disco, nunca com o build da GUI.
+                    let no_disco = info
+                        .binario
+                        .as_ref()
+                        .and_then(|b| dag_agent::versao::Assinatura::ler(Path::new(&b.caminho)));
+                    let situacao = dag_agent::comparar_instalado(&info, &propria, no_disco);
                     self.aviso_versao = situacao.aviso();
+                    self.versao_agente_dica = info
+                        .binario
+                        .as_ref()
+                        .map(|b| format!("Bancada {} · agente {}", propria.rotulo(), b.rotulo()));
                     if let Some(para) = self.reiniciando_para.take() {
                         self.notificar("Agente", Tom::Sucesso, format!("Atualizado para {para}."));
                     }
@@ -1293,6 +1306,10 @@ impl AppDag {
                 format!("{motivo}\n{}", self.caminho.display())
             }
             _ => format!("Catálogo: {}", self.caminho.display()),
+        };
+        let dica_worker = match &self.versao_agente_dica {
+            Some(v) => format!("{dica_worker}\n{v}"),
+            None => dica_worker,
         };
         let mut v = vec![
             SegmentoStatus::novo("worker", modo.texto_status())

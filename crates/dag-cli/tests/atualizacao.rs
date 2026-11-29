@@ -331,3 +331,37 @@ fn binario_novo_que_nao_le_o_esquema_do_catalogo_nao_reexecuta() {
     });
     assert!(status(&a)["agente"]["atualizacao_recusada"].is_null());
 }
+
+#[test]
+fn reexecucao_com_o_agente_ocioso_nao_abre_nova_abertura() {
+    let a = ambiente(100);
+    let agente = Agente::iniciar(&a, "reiniciar-agora");
+    let pid = u64::from(agente.pid());
+    let (_, inode0) = esperar("agente informa o binário", Duration::from_secs(30), || {
+        inode_do_agente(&a)
+    });
+    // Uma varredura completa e o agente fica ocioso (política de abertura padrão: `sempre`).
+    let o = dag(&a, &["scan", "--full", a.raiz.to_str().unwrap()]);
+    assert!(o.status.success(), "{o:?}");
+    let execucoes = |a: &Ambiente| status(a)["execucoes"].as_array().unwrap().len();
+    // Deixa qualquer rotina pendente acabar.
+    std::thread::sleep(Duration::from_secs(2));
+    let antes = execucoes(&a);
+    assert!(antes >= 1);
+
+    let inode_novo = trocar_executavel(&a);
+    assert_ne!(inode_novo, inode0);
+    let (pid1, _) = esperar("agente novo no ar", Duration::from_secs(60), || {
+        inode_do_agente(&a).filter(|(_, i)| *i == inode_novo)
+    });
+    assert_eq!(pid1, pid, "exec mantém o PID");
+
+    // Se a abertura do agente novo verificasse as Raízes, haveria uma execução `fast` a mais.
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(
+        execucoes(&a),
+        antes,
+        "reexecução planejada não abre nova Abertura: {}",
+        status(&a)
+    );
+}

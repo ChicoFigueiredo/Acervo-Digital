@@ -34,7 +34,7 @@ use dag_scanner::{ControleScan, EstadoControle};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::sockopt::socket_peercred;
 
-use crate::abertura::PoliticaAbertura;
+use crate::abertura::{PoliticaAbertura, registrar_reinicio_planejado};
 use crate::agente::{Agente, somente_leitura};
 use crate::autopausa::Autopausa;
 use crate::biblioteca::dados;
@@ -216,6 +216,9 @@ struct Compartilhado {
     abertura: PoliticaAbertura,
     uid: u32,
     parar: AtomicBool,
+    /// O encerramento em curso é o reinício no lugar (`exec`): ao fim, registra o reinício
+    /// planejado no Catálogo.
+    reexecutando: AtomicBool,
     /// Indexado por [`Faixa::i`].
     faixas: [EstadoFaixa; 3],
     /// Threads de faixa ainda de pé.
@@ -344,6 +347,7 @@ impl Servidor {
             },
             uid: cfg.uid_aceito.unwrap_or(uid_proprio),
             parar: AtomicBool::new(false),
+            reexecutando: AtomicBool::new(false),
             faixas_vivas: AtomicUsize::new(3),
             faixas: [
                 faixa(agente.controle(), tx_v),
@@ -481,6 +485,7 @@ impl Servidor {
     pub fn reexecutar(self, pedido: &ReinicioPedido) -> ErroAgente {
         // Dá tempo de o aviso `AgenteReiniciando` chegar a quem assina antes de a conexão cair.
         std::thread::sleep(Duration::from_millis(300));
+        self.comp.reexecutando.store(true, Ordering::SeqCst);
         self.encerrar();
         let e = reexecutar_no_lugar(&pedido.caminho, std::env::args_os().skip(1));
         ErroAgente::es(format!("reexecutar {}", pedido.caminho.display()), e)
@@ -504,17 +509,28 @@ impl Servidor {
             // continua sozinho na próxima abertura.
             f.controle.encerrar();
         }
+        // Thread que terminou em pânico: o encerramento não é mais limpo, e nada o registra.
+        let mut limpo = true;
         if let Some(t) = self.aceitador.take() {
-            let _ = t.join();
+            limpo &= t.join().is_ok();
         }
         for t in self.trabalhadores.drain(..) {
-            let _ = t.join();
+            limpo &= t.join().is_ok();
         }
         if let Some(t) = self.vigia.take() {
-            let _ = t.join();
+            limpo &= t.join().is_ok();
         }
         if let Some(t) = self.vigia_exe.take() {
-            let _ = t.join();
+            limpo &= t.join().is_ok();
+        }
+        // Todo o trabalho parou (fila de retomada e escritas gravadas): se é um reinício no lugar,
+        // o agente novo precisa saber que foi de propósito. Quem morre antes daqui (SIGKILL,
+        // queda de energia, pânico) não deixa o registro e a abertura o trata como queda.
+        if limpo && self.comp.reexecutando.load(Ordering::SeqCst) {
+            match registrar_reinicio_planejado(&self.comp.catalogo) {
+                Ok(()) => {}
+                Err(e) => eprintln!("agente: não consegui registrar o reinício planejado: {e}"),
+            }
         }
         let fim = Instant::now() + ESPERA_CONEXOES;
         while self.comp.conexoes.load(Ordering::SeqCst) > 0 && Instant::now() < fim {

@@ -38,6 +38,14 @@ pub fn gravar(conn: &Connection, chave: &str, valor: &str) -> Resultado<()> {
     Ok(())
 }
 
+/// Apaga uma chave. Devolve se ela existia.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn apagar(conn: &Connection, chave: &str) -> Resultado<bool> {
+    Ok(conn.execute("DELETE FROM configuracoes WHERE chave = ?1", [chave])? > 0)
+}
+
 fn ler_u32(conn: &Connection, chave: &str) -> Resultado<Option<u32>> {
     Ok(ler(conn, chave)?.and_then(|v| v.trim().parse().ok()))
 }

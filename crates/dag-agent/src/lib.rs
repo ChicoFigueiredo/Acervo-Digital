@@ -37,7 +37,10 @@ pub mod servidor;
 mod trava;
 pub mod versao;
 
-pub use abertura::{PassadaAbertura, PoliticaAbertura, RelatorioAbertura, VerificarAoAbrir};
+pub use abertura::{
+    PassadaAbertura, PoliticaAbertura, RelatorioAbertura, VerificarAoAbrir,
+    registrar_reinicio_planejado,
+};
 pub use agente::{Agente, executar_comando, incremento_pendente, somente_leitura};
 pub use autopausa::{Autopausa, NvidiaSmi, ReguladorIa, SondaVram, Vram};
 pub use biblioteca::{

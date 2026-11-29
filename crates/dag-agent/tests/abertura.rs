@@ -739,3 +739,176 @@ fn semente_v2_acrescenta_so_o_novo_e_nao_ressuscita_a_v1() {
         assert!(!l.iter().any(|e| e.padrao == "~/.cache"));
     }
 }
+
+// ------------------------------------------------------------------ reinício planejado
+
+type Passadas = std::sync::Arc<std::sync::Mutex<Vec<(u32, u32)>>>;
+
+/// Registra (passada, total) de cada passada de verificação que o agente anuncia.
+fn passadas_vistas(a: &mut Agente) -> Passadas {
+    use dag_core::{Progresso, TipoPasso};
+    let vistas: Passadas = Passadas::default();
+    let destino = Passadas::clone(&vistas);
+    a.definir_progresso(Some(std::sync::Arc::new(move |p: &Progresso| {
+        if let Progresso::Passo(p) = p
+            && p.tipo == TipoPasso::Verificacao
+        {
+            destino.lock().unwrap().push((p.passada, p.de));
+        }
+    })));
+    vistas
+}
+
+/// Raiz catalogada e no Ponto de Confiança (monitor ativo), como um agente que só monitora.
+fn raiz_confiavel_e_monitorada(t: &T) {
+    let mut a = agente(t);
+    a.executar(scan_full(t));
+    let rel = a.recuperar_ao_abrir(&politica(true)).unwrap();
+    assert_eq!(rel.raizes_confiaveis.len(), 1, "{rel:?}");
+}
+
+#[test]
+fn reinicio_planejado_com_o_agente_monitorando_nao_abre_nova_abertura() {
+    let t = arvore();
+    raiz_confiavel_e_monitorada(&t);
+    dag_agent::registrar_reinicio_planejado(&t.catalogo).unwrap();
+
+    let mut a = agente(&t);
+    let vistas = passadas_vistas(&mut a);
+    // Política `sempre` (padrão): numa abertura comum, toda Raiz seria verificada de novo.
+    let rel = a.recuperar_ao_abrir(&politica(true)).unwrap();
+    assert!(rel.reinicio_planejado, "{rel:?}");
+    assert!(!rel.encerramento_nao_limpo, "{rel:?}");
+    assert!(
+        rel.passadas.is_empty() && rel.raizes_verificadas.is_empty(),
+        "{rel:?}"
+    );
+    assert!(vistas.lock().unwrap().is_empty());
+    let (execs, conf) = status(&mut a);
+    let antes = execs.len();
+    assert!(
+        conf[0].confiavel_em.is_some(),
+        "o Ponto de Confiança fica: {conf:?}"
+    );
+
+    // O registro é de uso único: a abertura seguinte, sem ele, volta ao normal.
+    let rel = a.recuperar_ao_abrir(&politica(true)).unwrap();
+    assert!(!rel.reinicio_planejado);
+    assert_eq!(rel.passadas.len(), 1, "{rel:?}");
+    assert_eq!(status(&mut a).0.len(), antes + 1);
+}
+
+#[test]
+fn queda_sem_o_registro_continua_abrindo_e_tirando_a_confianca() {
+    let t = arvore();
+    raiz_confiavel_e_monitorada(&t);
+    // SIGKILL, falta de energia ou pânico: o monitor não chegou a escrever `parado` e ninguém
+    // registrou reinício nenhum.
+    sql(
+        &t,
+        "UPDATE monitor_saude SET estado = 'ativo', heartbeat = 1",
+    );
+    let mut a = agente(&t);
+    let rel = a.recuperar_ao_abrir(&politica(true)).unwrap();
+    assert!(
+        rel.encerramento_nao_limpo && !rel.reinicio_planejado,
+        "{rel:?}"
+    );
+    assert_eq!(rel.passadas.len(), 1, "{rel:?}");
+    assert_eq!(rel.raizes_verificadas.len(), 1);
+    drop(a);
+
+    // Um registro velho (o agente novo nunca o consumiu) não esconde uma queda posterior.
+    dag_agent::registrar_reinicio_planejado(&t.catalogo).unwrap();
+    sql(
+        &t,
+        "UPDATE configuracoes SET valor = '1' WHERE chave = 'agente.reinicio_planejado';
+         UPDATE monitor_saude SET estado = 'ativo', heartbeat = 1",
+    );
+    let rel = agente(&t).recuperar_ao_abrir(&politica(true)).unwrap();
+    assert!(
+        rel.encerramento_nao_limpo && !rel.reinicio_planejado,
+        "{rel:?}"
+    );
+}
+
+/// Muda a pasta volátil (sem exclusão: a Abertura nunca converge).
+fn agitar_raiz(raiz: &Path, n: u8) {
+    escrever(
+        &raiz.join("volatil/cache.bin"),
+        &vec![n; 1_000 + usize::from(n)],
+    );
+    escrever(&raiz.join(format!("volatil/novo{n}.tmp")), &[n; 10]);
+}
+
+/// Abertura parada pelo encerramento no começo da passada 2 (a 1 terminou sem convergir).
+fn abertura_encerrada_na_passada_2(t: &T) {
+    raiz_confiavel_e_monitorada(t);
+    let mut a = agente(t);
+    let controle = a.controle();
+    let raiz = t.raiz.clone();
+    a.definir_progresso(Some(std::sync::Arc::new(move |p: &dag_core::Progresso| {
+        if let dag_core::Progresso::Passo(p) = p
+            && p.tipo == dag_core::TipoPasso::Verificacao
+        {
+            agitar_raiz(&raiz, u8::try_from(p.passada).unwrap());
+            if p.passada == 2 {
+                controle.encerrar();
+            }
+        }
+    })));
+    let rel = a.recuperar_ao_abrir(&politica_3()).unwrap();
+    assert!(rel.cancelada, "{rel:?}");
+    assert_eq!(rel.passadas.len(), 1, "a passada 1 terminou: {rel:?}");
+}
+
+#[test]
+fn reinicio_planejado_no_meio_da_abertura_mantem_a_contagem_de_passadas() {
+    let t = arvore();
+    abertura_encerrada_na_passada_2(&t);
+    dag_agent::registrar_reinicio_planejado(&t.catalogo).unwrap();
+
+    let mut a = agente(&t);
+    let vistas = passadas_vistas(&mut a);
+    let rel = a.recuperar_ao_abrir(&politica_3()).unwrap();
+    assert!(
+        rel.reinicio_planejado && !rel.encerramento_nao_limpo,
+        "{rel:?}"
+    );
+    assert_eq!(rel.passada_retomada, 2, "{rel:?}");
+    let vistas = vistas.lock().unwrap().clone();
+    assert_eq!(
+        vistas.first(),
+        Some(&(2, 3)),
+        "continua da passada 2, não da 1"
+    );
+    assert!(
+        vistas.len() <= 2,
+        "o teto de 3 passadas vale no total: {vistas:?}"
+    );
+    // A rotina terminou: nada fica gravado para a próxima abertura.
+    assert_eq!(
+        contagem(
+            &t,
+            "SELECT COUNT(*) FROM configuracoes WHERE chave = 'abertura.passadas'"
+        ),
+        0
+    );
+}
+
+#[test]
+fn queda_no_meio_da_abertura_recomeca_a_contagem() {
+    let t = arvore();
+    abertura_encerrada_na_passada_2(&t);
+    // Sem o registro de reinício (o processo morreu), a passada gravada não vale.
+    sql(
+        &t,
+        "UPDATE monitor_saude SET estado = 'ativo', heartbeat = 1",
+    );
+    let mut a = agente(&t);
+    let vistas = passadas_vistas(&mut a);
+    let rel = a.recuperar_ao_abrir(&politica_3()).unwrap();
+    assert!(rel.encerramento_nao_limpo, "{rel:?}");
+    assert_eq!(rel.passada_retomada, 1);
+    assert_eq!(vistas.lock().unwrap().first(), Some(&(1, 3)));
+}

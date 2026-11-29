@@ -161,6 +161,16 @@ impl Agente {
         self.catalogo.armazem().conexao()
     }
 
+    /// Transação `BEGIN IMMEDIATE` (lock de escrita já no início, esperando outra faixa sem
+    /// falhar enquanto o trabalho não for cancelado).
+    pub(crate) fn tx_imediata(&self) -> Result<rusqlite::Transaction<'_>, ErroAgente> {
+        let controle = self.controle.clone();
+        Ok(dag_store::espera::iniciar_imediata(
+            self.conexao(),
+            &move || controle.cancelado(),
+        )?)
+    }
+
     /// A configuração viva: vem do registro compartilhado (atualizado na hora por
     /// `BibliotecaConfigDefinir`), sem reabrir o Catálogo.
     pub(crate) fn config_biblioteca(&self) -> ConfigBiblioteca {

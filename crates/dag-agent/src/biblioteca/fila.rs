@@ -201,7 +201,7 @@ impl Agente {
                     if lote.is_empty() {
                         break;
                     }
-                    let tx = conn.unchecked_transaction()?;
+                    let tx = self.tx_imediata()?;
                     for a in &lote {
                         r.examinados += 1;
                         if !arquivo_elegivel(&tx, a.file_id, &a.nome, &cfg.extensoes_ignoradas)?

@@ -214,7 +214,23 @@ impl Agente {
         }))
     }
 
+    /// Processa a fila. Se terminar com erro (Catálogo fora do ar, disco cheio...), os jobs que
+    /// já tinha pegado ficam `em_andamento` sem ninguém para concluí-los; eles voltam à fila
+    /// aqui mesmo (e, se nem isso for possível, no início do próximo processamento). Só a faixa
+    /// Leitura processa, uma fila por vez, então nenhum `em_andamento` é de outro trabalho.
     pub(super) fn processar_biblioteca(
+        &mut self,
+        limite: Option<u32>,
+        ia: bool,
+    ) -> Result<Resposta, ErroAgente> {
+        let r = self.processar_biblioteca_corpo(limite, ia);
+        if r.is_err() {
+            let _ = self.reclamar_orfaos();
+        }
+        r
+    }
+
+    fn processar_biblioteca_corpo(
         &mut self,
         limite: Option<u32>,
         ia: bool,

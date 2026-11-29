@@ -237,8 +237,7 @@ impl Agente {
             .find(|c| c.rotulo == "pasta" || c.nome.to_lowercase().contains("pasta"))
             .map(|c| c.rotulo.clone());
         self.mensagem("biblioteca: lendo a Homologada (somente leitura)...");
-        let conn = self.conexao();
-        let tx = conn.unchecked_transaction()?;
+        let tx = self.tx_imediata()?;
         let geracao = store::iniciar_sincronizacao(&tx, b.id)?;
         let mut lote = Vec::with_capacity(FATIA);
         let (mut total, mut formatos) = (0_u64, 0_u64);

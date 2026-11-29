@@ -11,6 +11,7 @@ pub mod consulta_gui;
 pub mod conteineres;
 pub mod duplicados;
 pub mod erros;
+pub mod espera;
 pub mod hashes;
 pub mod inventario;
 pub mod lixeira;

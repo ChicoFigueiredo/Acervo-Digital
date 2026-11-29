@@ -661,7 +661,13 @@ pub fn upsert_arquivo(conn: &Connection, a: &NovoArquivo<'_>) -> Resultado<()> {
              link_target_raw = excluded.link_target_raw,
              link_target_display = excluded.link_target_display,
              mime_id = COALESCE(excluded.mime_id, files.mime_id),
-             hardlink_group = NULL, seen_run_id = excluded.seen_run_id, state = 'ativo'",
+             hardlink_group = CASE
+                 WHEN files.native_dev IS excluded.native_dev
+                  AND files.native_file_id IS excluded.native_file_id
+                  AND files.kind IS excluded.kind
+                  AND excluded.kind = 'arquivo' AND excluded.nlink > 1
+                 THEN files.hardlink_group ELSE NULL END,
+             seen_run_id = excluded.seen_run_id, state = 'ativo'",
     )?;
     st.execute(params![
         a.volume_id,

@@ -230,6 +230,15 @@ pub enum Comando {
         #[serde(default)]
         max_discos: Option<u32>,
     },
+    /// Parâmetros vivos de paralelismo e lote com seus valores. Resposta imediata (ADR 0009).
+    ParametrosObter,
+    /// Muda um parâmetro vivo (`nome` como em `ParametrosObter`). Resposta imediata; o trabalho em
+    /// curso passa a obedecer a partir do próximo item (ou do próximo trabalho, conforme a
+    /// vigência do parâmetro).
+    ParametroDefinir {
+        nome: String,
+        valor: u32,
+    },
     /// Estado das três Chaves (Varredura, Leitura de Livros, IA). Resposta imediata, nunca
     /// espera na fila de trabalhos (ADR 0009).
     ChavesObter,
@@ -793,6 +802,10 @@ pub enum Resposta {
         threads_por_disco: u32,
         max_discos: u32,
     },
+    /// Parâmetros vivos (resposta de `ParametrosObter` e `ParametroDefinir`).
+    Parametros {
+        parametros: Vec<crate::ParametroVivo>,
+    },
     /// Estado de todas as Chaves (resposta de `ChavesObter` e `ChaveDefinir`).
     Chaves {
         chaves: Vec<crate::StatusChave>,
@@ -914,6 +927,11 @@ mod tests {
                 saida: Some("/tmp/r.csv".into()),
             },
             Comando::Pausar { execucao: None },
+            Comando::ParametrosObter,
+            Comando::ParametroDefinir {
+                nome: "ia.lote".into(),
+                valor: 4,
+            },
             Comando::ChavesObter,
             Comando::ChaveDefinir {
                 chave: crate::Chave::Ia,

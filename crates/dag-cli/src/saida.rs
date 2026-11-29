@@ -1491,6 +1491,30 @@ pub fn autopausa(c: &dag_core::ConfigAutopausa) -> String {
     )
 }
 
+/// Parâmetros vivos de paralelismo e lote (`dag controle parametros`).
+pub fn parametros(parametros: &[dag_core::ParametroVivo]) -> String {
+    let linhas: Vec<Vec<String>> = parametros
+        .iter()
+        .map(|p| {
+            vec![
+                p.nome.clone(),
+                p.valor.to_string(),
+                format!("{}..{}", p.minimo, p.maximo),
+                p.vigencia.rotulo().to_string(),
+                p.descricao.clone(),
+            ]
+        })
+        .collect();
+    format!(
+        "Parâmetros vivos (mudam sem reiniciar: `dag controle definir <parametro> <valor>`)\n{}",
+        tabela(
+            &["PARAMETRO", "VALOR", "FAIXA", "VALE", "DESCRICAO"],
+            &[false, true, false, false, false],
+            &linhas
+        )
+    )
+}
+
 pub fn jobs(jobs: &[dag_core::JobInfo]) -> String {
     jobs_com_catalogo(jobs, None, Some(agora_s()))
 }
@@ -1650,11 +1674,12 @@ pub fn imprimir(r: &Resposta, todos: bool) {
         Resposta::Verificacao { resumo } => print!("{}", verificacao(resumo)),
         Resposta::Chaves { chaves: c } => print!("{}", chaves(c)),
         Resposta::Autopausa { config } => println!("{}", autopausa(config)),
+        Resposta::Parametros { parametros: p } => print!("{}", parametros(p)),
         Resposta::ConfigHash {
             threads_por_disco,
             max_discos,
         } => println!(
-            "Hash Completo: {threads_por_disco} thread(s) por disco, até {max_discos} disco(s) em paralelo (vale na próxima execução ou retomada)"
+            "Hash Completo: {threads_por_disco} thread(s) por disco, até {max_discos} disco(s) em paralelo (discos: vale na hora; threads: no próximo trabalho)"
         ),
         Resposta::Explorar {
             pasta,

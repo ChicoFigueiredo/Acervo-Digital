@@ -23,31 +23,36 @@ fn de_hex(s: &str) -> Option<Vec<u8>> {
 }
 
 /// Há senha do servidor guardada? (só olha o Catálogo; não toca o chaveiro).
-pub(super) fn tem_senha_servidor(conn: &Connection) -> bool {
+pub(crate) fn tem_senha_servidor(conn: &Connection) -> bool {
     dag_store::configuracao::ler(conn, CHAVE_SENHA)
         .ok()
         .flatten()
         .is_some_and(|v| de_hex(&v).is_some())
 }
 
-impl Agente {
-    /// Cifra e guarda a senha; vazia apaga. O texto da senha nunca entra em mensagem de erro.
-    pub(super) fn guardar_senha_servidor(&self, senha: &str) -> Result<(), ErroAgente> {
-        if senha.is_empty() {
-            dag_store::configuracao::gravar(self.conexao(), CHAVE_SENHA, "")?;
-            return Ok(());
-        }
-        let blob = self.cofre.cifrar(senha).ok_or_else(|| {
-            ErroAgente::biblio(
-                "cofre_indisponivel",
-                "o Cofre de Senhas está indisponível (chaveiro do sistema trancado ou ausente): \
-                 a senha do servidor não foi guardada",
-            )
-        })?;
-        dag_store::configuracao::gravar(self.conexao(), CHAVE_SENHA, &hex(&blob))?;
-        Ok(())
+/// Cifra e guarda a senha em `conn`; vazia apaga. O texto da senha nunca entra em mensagem de
+/// erro.
+pub(crate) fn guardar_senha_servidor(
+    conn: &Connection,
+    cofre: &dyn Cofre,
+    senha: &str,
+) -> Result<(), ErroAgente> {
+    if senha.is_empty() {
+        dag_store::configuracao::gravar(conn, CHAVE_SENHA, "")?;
+        return Ok(());
     }
+    let blob = cofre.cifrar(senha).ok_or_else(|| {
+        ErroAgente::biblio(
+            "cofre_indisponivel",
+            "o Cofre de Senhas está indisponível (chaveiro do sistema trancado ou ausente): \
+             a senha do servidor não foi guardada",
+        )
+    })?;
+    dag_store::configuracao::gravar(conn, CHAVE_SENHA, &hex(&blob))?;
+    Ok(())
+}
 
+impl Agente {
     /// A senha em claro, só para entregar ao `calibredb` (processo filho); `None` se não houver
     /// ou o Cofre não decifra.
     pub(super) fn senha_servidor(&self) -> Option<String> {

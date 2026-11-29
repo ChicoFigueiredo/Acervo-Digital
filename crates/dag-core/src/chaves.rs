@@ -126,7 +126,7 @@ impl Default for ConfigAutopausa {
             min_tokens_por_seg: 20,
             janela_min: 10,
             verificar_retomada_min: 15,
-            vram_modelo_mib: 6144,
+            vram_modelo_mib: 9216,
         }
     }
 }

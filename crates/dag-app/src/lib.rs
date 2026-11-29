@@ -20,6 +20,7 @@ pub mod janela;
 pub mod leitor;
 pub mod lixeira;
 pub mod paginas;
+pub mod parametros;
 pub mod progresso;
 pub mod selecao;
 pub mod treemap;

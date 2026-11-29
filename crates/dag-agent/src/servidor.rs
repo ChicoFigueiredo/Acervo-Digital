@@ -21,8 +21,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dag_core::{
-    Comando, EstadoJob, FaseInventario, ModoVarredura, OrigemJob, Pedido, Progresso, Resposta,
-    TipoJob, VolumeDescoberto,
+    Comando, DadosBiblioteca, EstadoJob, FaseInventario, ModoVarredura, OpcoesHash, OrigemJob,
+    Pedido, Progresso, Resposta, TipoJob, VolumeDescoberto,
 };
 use dag_scanner::{ControleScan, EstadoControle};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -31,9 +31,12 @@ use rustix::net::sockopt::socket_peercred;
 use crate::abertura::PoliticaAbertura;
 use crate::agente::{Agente, somente_leitura};
 use crate::autopausa::Autopausa;
+use crate::biblioteca::dados;
 use crate::chaves::Chaves;
+use crate::cofre::CofreLazy;
 use crate::erro::ErroAgente;
 use crate::exibir::progresso_stderr;
+use crate::parametros::Parametros;
 use crate::protocolo::{InfoServidor, Quadro, Requisicao, ler_quadro, linha};
 use crate::registro::Registro;
 use crate::versao::{
@@ -155,6 +158,11 @@ struct Compartilhado {
     chaves: Arc<Chaves>,
     /// Regra de Autopausa da IA: limites editáveis, respondidos na hora.
     autopausa: Arc<Autopausa>,
+    /// Parâmetros vivos de paralelismo e lote (ADR 0009): também respostas imediatas, e os
+    /// trabalhos os releem a cada item.
+    parametros: Arc<Parametros>,
+    /// Cofre de Senhas (a senha do servidor Calibre entra por `BibliotecaConfigDefinir`).
+    cofre: Arc<CofreLazy>,
     estado: Mutex<Estado>,
     fila: Mutex<Option<Sender<Trabalho>>>,
     leitor: Mutex<Option<Agente>>,
@@ -228,6 +236,8 @@ impl Servidor {
             controle: agente.controle(),
             chaves: agente.chaves(),
             autopausa: agente.autopausa(),
+            parametros: agente.parametros(),
+            cofre: agente.cofre(),
             estado: Mutex::new(Estado {
                 ocupacao: Ocupacao::Ocioso,
                 execucao: None,
@@ -730,6 +740,45 @@ impl Compartilhado {
                         |config| Resposta::Autopausa { config },
                     ),
             ),
+            // Parâmetros vivos (ADR 0009): respondem na hora, fora da fila, mesmo com a
+            // curadoria rodando há horas. Quem trabalha relê o registro a cada item.
+            Comando::BibliotecaConfigObter => Some(dados(DadosBiblioteca::Config {
+                config: self.parametros.config_publica(),
+            })),
+            Comando::BibliotecaConfigDefinir { alteracoes } => Some(
+                self.parametros
+                    .definir_config(alteracoes, self.cofre.as_ref())
+                    .map_or_else(
+                        |e| e.para_resposta(),
+                        |config| dados(DadosBiblioteca::Config { config }),
+                    ),
+            ),
+            Comando::ConfigHash {
+                threads_por_disco,
+                max_discos,
+            } => Some(
+                self.parametros
+                    .definir_hash(OpcoesHash {
+                        threads_por_disco: *threads_por_disco,
+                        max_discos: *max_discos,
+                    })
+                    .map_or_else(
+                        |e| e.para_resposta(),
+                        |p| Resposta::ConfigHash {
+                            threads_por_disco: p.threads_por_disco,
+                            max_discos: p.max_discos,
+                        },
+                    ),
+            ),
+            Comando::ParametrosObter => Some(Resposta::Parametros {
+                parametros: self.parametros.listar(),
+            }),
+            Comando::ParametroDefinir { nome, valor } => {
+                Some(self.parametros.definir(nome, *valor).map_or_else(
+                    |e| e.para_resposta(),
+                    |parametros| Resposta::Parametros { parametros },
+                ))
+            }
             Comando::ListarJobs => Some(Resposta::Jobs {
                 jobs: self.registro.jobs(),
             }),

@@ -296,17 +296,18 @@ impl From<ChaveArg> for dag_core::Chave {
     }
 }
 
-#[derive(ValueEnum, Debug, Clone, Copy)]
-enum AcaoChaveArg {
-    /// Volta a rodar
-    Ligar,
-    /// Pausa pelo usuário (nada é cancelado; o trabalho espera)
-    Pausar,
-}
-
-/// Regras do `dag controle`.
+/// Parâmetros vivos de paralelismo e lote (ADR 0009).
 #[derive(Subcommand, Debug)]
-enum ControleRegra {
+enum ControleSub {
+    /// Lista os parâmetros com o valor atual, a faixa e quando a mudança passa a valer
+    Parametros,
+    /// Muda um parâmetro (`dag controle parametros` mostra os nomes). Responde na hora, mesmo com
+    /// um trabalho longo em curso; vale a partir do próximo item
+    Definir {
+        /// Nome do parâmetro (ex.: `max_discos_extracao`, `ia.lote`, `scan.concorrencia`)
+        parametro: String,
+        valor: u32,
+    },
     /// Regra de Autopausa da IA: sem opções mostra os limites; com opções grava (vale na hora)
     Autopausa {
         /// Abaixo disso (tokens/s) a IA conta como lenta (padrão 20)
@@ -318,13 +319,21 @@ enum ControleRegra {
         /// De quantos em quantos minutos testar a retomada pela VRAM livre (padrão 15)
         #[arg(long, value_name = "MIN")]
         verificar_min: Option<u32>,
-        /// VRAM que o modelo ocupa, em MiB, que a VRAM livre precisa comportar (padrão 6144)
+        /// VRAM que o modelo ocupa, em MiB, que a VRAM livre precisa comportar (padrão 9216, gemma3:12b com contexto de 8k)
         #[arg(long, value_name = "MIB")]
         vram_modelo_mib: Option<u64>,
         /// Liga ou desliga a regra
         #[arg(long, value_name = "true|false")]
         ativa: Option<bool>,
     },
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy)]
+enum AcaoChaveArg {
+    /// Volta a rodar
+    Ligar,
+    /// Pausa pelo usuário (nada é cancelado; o trabalho espera)
+    Pausar,
 }
 
 #[derive(Subcommand, Debug)]
@@ -529,14 +538,16 @@ enum Sub {
         hash: ArgsHash,
     },
     /// Chaves do agente (varredura, leitura de livros, IA): sem argumentos lista o estado; com
-    /// `<chave> <ligar|pausar>` liga ou pausa. O estado persiste e vale na hora
+    /// `<chave> <ligar|pausar>` liga ou pausa. O estado persiste e vale na hora. Também mostra
+    /// (`parametros`) e muda (`definir <param> <valor>`) o paralelismo e o lote, na hora
+    #[command(args_conflicts_with_subcommands = true)]
     Controle {
         #[arg(requires = "acao")]
         chave: Option<ChaveArg>,
         #[arg(requires = "chave")]
         acao: Option<AcaoChaveArg>,
         #[command(subcommand)]
-        regra: Option<ControleRegra>,
+        sub: Option<ControleSub>,
     },
     /// Configurações persistidas no Catálogo
     #[command(subcommand)]
@@ -990,8 +1001,8 @@ fn montar(sub: Sub) -> Option<Comando> {
             max_discos: hash.max_discos,
         },
         Sub::Controle {
-            regra:
-                Some(ControleRegra::Autopausa {
+            sub:
+                Some(ControleSub::Autopausa {
                     min_tokens,
                     janela_min,
                     verificar_min,
@@ -1005,6 +1016,17 @@ fn montar(sub: Sub) -> Option<Comando> {
             janela_min,
             verificar_retomada_min: verificar_min,
             vram_modelo_mib,
+        },
+        Sub::Controle {
+            sub: Some(ControleSub::Parametros),
+            ..
+        } => Comando::ParametrosObter,
+        Sub::Controle {
+            sub: Some(ControleSub::Definir { parametro, valor }),
+            ..
+        } => Comando::ParametroDefinir {
+            nome: parametro,
+            valor,
         },
         Sub::Controle {
             chave: Some(chave),

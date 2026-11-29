@@ -441,6 +441,7 @@ impl Conexao {
                 | Comando::RetomarJob { .. }
                 | Comando::CancelarJob { .. }
                 | Comando::ChaveDefinir { .. }
+                | Comando::ParametroDefinir { .. }
         );
         if controle || somente_leitura(comando) {
             return Self::abrir_para(catalogo, socket, comando);

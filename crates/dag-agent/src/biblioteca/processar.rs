@@ -237,15 +237,23 @@ impl Agente {
         };
         // Lote de IA: o primário roda para o lote todo e só depois o segundo parecer, para trocar
         // o modelo na GPU uma vez por lote. Sem IA ou com `lote <= 1`: um livro por vez.
-        let tam_lote = cfg.ia.lote.max(1);
-        let usa_lote = ia_cls.is_some() && tam_lote > 1;
+        // Os limites abaixo são vivos (ADR 0009): `reler!` busca a configuração no registro
+        // compartilhado (sem reabrir o Catálogo) antes de cada despacho, então mudar
+        // paralelismo ou lote vale a partir do próximo item. Abaixar não interrompe o que já
+        // está em voo: só o despacho novo obedece.
+        let tem_ia = ia_cls.is_some();
+        let mut cfg = cfg;
+        #[allow(unused_assignments)] // o primeiro valor é reposto por `reler!` antes do 1º uso
+        let (mut tam_lote, mut usa_lote, mut por_disp, mut max_em_voo) =
+            limites_vivos(&cfg, tem_ia);
+        macro_rules! reler {
+            () => {
+                cfg = self.config_biblioteca();
+                (tam_lote, usa_lote, por_disp, max_em_voo) = limites_vivos(&cfg, tem_ia);
+            };
+        }
         let mut pend: Vec<JobPendente> = Vec::new();
         let mut n_pend = 0_usize;
-        // Até `extracoes_por_dispositivo` arquivos por Dispositivo Físico e até
-        // `max_discos_extracao × extracoes_por_dispositivo` no total. A extração (OCR) é CPU; a IA
-        // fica na thread do agente, numa fila única (a placa de vídeo comporta um modelo por vez).
-        let por_disp = cfg.extracoes_por_dispositivo.max(1) as usize;
-        let max_em_voo = cfg.max_discos_extracao.max(1) as usize * por_disp;
         let (tx, rx): (Sender<Pronto>, Receiver<Pronto>) = channel();
         let mut ocupados: Vec<i64> = Vec::new();
         let mut em_voo = 0_usize;
@@ -263,7 +271,10 @@ impl Agente {
             // Chave Leitura de Livros pausada: nada novo sai da fila; o que está em extração
             // termina e o processamento espera a Chave voltar.
             let mut leitura_pausada = false;
-            while (pegos < maximo || !adiados.is_empty()) && em_voo < max_em_voo {
+            while {
+                reler!();
+                (pegos < maximo || !adiados.is_empty()) && em_voo < max_em_voo
+            } {
                 if self.chaves.pausada(Chave::LeituraDeLivros) {
                     leitura_pausada = true;
                     break;
@@ -1319,6 +1330,20 @@ impl Agente {
 
 fn info_ou_none(a: &Agente, file_id: i64) -> Option<store::InfoArquivo> {
     store::info_arquivo(a.conexao(), file_id).ok().flatten()
+}
+
+/// Limites do despacho na configuração em vigor: `(tam_lote, usa_lote, por_disp, max_em_voo)`.
+///
+/// Lote de IA: o primário roda para o lote todo e só depois o segundo parecer, para trocar o
+/// modelo na GPU uma vez por lote; sem IA ou com `lote <= 1`, um livro por vez. Até
+/// `extracoes_por_dispositivo` arquivos por Dispositivo Físico e até
+/// `max_discos_extracao × extracoes_por_dispositivo` no total: a extração (OCR) é CPU; a IA fica
+/// na thread do agente, numa fila única (a placa de vídeo comporta um modelo por vez).
+fn limites_vivos(cfg: &ConfigBiblioteca, tem_ia: bool) -> (usize, bool, usize, usize) {
+    let tam_lote = cfg.ia.lote.max(1);
+    let por_disp = cfg.extracoes_por_dispositivo.max(1) as usize;
+    let max_em_voo = cfg.max_discos_extracao.max(1) as usize * por_disp;
+    (tam_lote, tem_ia && tam_lote > 1, por_disp, max_em_voo)
 }
 
 /// Tira de `voando` os jobs que já saíram de `em_andamento` (concluídos, exceção, falha ou

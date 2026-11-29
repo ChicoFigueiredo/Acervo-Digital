@@ -396,7 +396,7 @@ pub fn todas() -> Vec<Ferramenta> {
     v.push(f(
         "config_hash_definir",
         "config_hash",
-        "Define o paralelismo padrão do Hash Completo, persistido no Catálogo (threads_por_disco 1..8, padrão 1; max_discos 1..16, padrão 16). Vale a partir da próxima execução ou retomada; a que está rodando mantém o valor com que começou. Só muda o Catálogo.",
+        "Define o paralelismo padrão do Hash Completo, persistido no Catálogo (threads_por_disco 1..8, padrão 1; max_discos 1..16, padrão 16). Responde na hora; `max_discos` vale para o próximo disco a ligar, mesmo no hash em curso, e `threads_por_disco` a partir da próxima execução ou retomada. Só muda o Catálogo (ou use `controle_parametros_definir`).",
         objeto(opcoes_hash(), &[]),
     ));
     v.push(f(
@@ -427,9 +427,27 @@ pub fn todas() -> Vec<Ferramenta> {
                 "min_tokens_por_seg": {"type": "integer", "minimum": 1, "description": "Abaixo disso a IA é lenta (padrão 20)"},
                 "janela_min": {"type": "integer", "minimum": 1, "description": "Minutos seguidos de lentidão até pausar (padrão 10)"},
                 "verificar_retomada_min": {"type": "integer", "minimum": 1, "description": "Minutos entre as conferências de retomada (padrão 15)"},
-                "vram_modelo_mib": {"type": "integer", "minimum": 1, "description": "VRAM do modelo em MiB que a VRAM livre precisa comportar (padrão 6144)"}
+                "vram_modelo_mib": {"type": "integer", "minimum": 1, "description": "VRAM do modelo em MiB que a VRAM livre precisa comportar (padrão 9216, gemma3:12b com contexto de 8k)"}
             }),
             &[],
+        ),
+    ));
+    v.push(f(
+        "controle_parametros_obter",
+        "parametros_obter",
+        "Parâmetros vivos de paralelismo e lote com valor atual, faixa e quando a mudança vale: scan.concorrencia, hash.max_discos, hash.threads_por_disco, max_discos_extracao, extracoes_por_dispositivo, ocr.paralelo e ia.lote. Somente leitura; responde na hora, mesmo com um trabalho longo em curso.",
+        objeto(json!({}), &[]),
+    ));
+    v.push(f(
+        "controle_parametros_definir",
+        "parametro_definir",
+        "Muda um parâmetro vivo de paralelismo ou lote sem reiniciar nada (veja `controle_parametros_obter` para nomes e faixas). Responde na hora, mesmo com a curadoria rodando; vale a partir do próximo item despachado (o que já está em voo termina) e, para `hash.threads_por_disco`, a partir do próximo trabalho. Persiste no Catálogo. Devolve todos os parâmetros.",
+        objeto(
+            json!({
+                "nome": {"type": "string", "enum": dag_core::PARAMETROS.iter().map(|p| p.nome).collect::<Vec<_>>(), "description": "O parâmetro"},
+                "valor": {"type": "integer", "minimum": 0, "maximum": 64, "description": "Novo valor (a faixa de cada parâmetro vem em `controle_parametros_obter`)"}
+            }),
+            &["nome", "valor"],
         ),
     ));
     v.push(f(

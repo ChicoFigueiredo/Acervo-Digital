@@ -715,13 +715,13 @@ mod tests {
     #[test]
     fn vram_suficiente_religa_a_autopausa() {
         let (c, a) = com_sonda(Vram::Livre {
-            livre_mib: 9000,
+            livre_mib: 10_000,
             total_mib: 12288,
         });
         pausar_lenta(&c);
         assert_eq!(
             a.verificar_retomada(),
-            Retomada::Retomou { livre_mib: 9000 }
+            Retomada::Retomou { livre_mib: 10_000 }
         );
         assert!(c.estado(Chave::Ia).rodando());
     }
@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn vigia_confere_a_cada_intervalo() {
         let (c, a) = com_sonda(Vram::Livre {
-            livre_mib: 9000,
+            livre_mib: 10_000,
             total_mib: 12288,
         });
         let t = Arc::new(AtomicU64::new(0));
@@ -785,7 +785,7 @@ mod tests {
         t.store(15 * MS_POR_MIN, Ordering::SeqCst);
         assert_eq!(
             a.passo_do_vigia(),
-            Some(Retomada::Retomou { livre_mib: 9000 })
+            Some(Retomada::Retomou { livre_mib: 10_000 })
         );
     }
 

@@ -20,6 +20,7 @@ pub mod ids;
 pub mod jobs;
 pub mod lixeira;
 pub mod painel;
+pub mod parametros;
 pub mod plataforma;
 pub mod progresso;
 pub mod reconciliacao;
@@ -73,6 +74,9 @@ pub use lixeira::{
     NOME_LIXEIRA, ResultadoLixeira,
 };
 pub use painel::{EntradaPainel, Onde, PainelJob};
+pub use parametros::{
+    DefParametro, PARAMETROS, ParametroVivo, Vigencia, def_parametro, validar_parametro,
+};
 pub use plataforma::{ErroPlataforma, Mecanismos, Plataforma, SistemaOperacional};
 pub use progresso::{
     FaseInventario, LeituraEmCurso, PassoAbertura, Progresso, ProgressoConteineres,

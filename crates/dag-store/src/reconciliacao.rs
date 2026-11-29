@@ -958,7 +958,9 @@ pub fn aplicar_renomeacao_arquivo(
         "UPDATE files SET folder_id = ?2, path_raw = ?3, path_display = ?4, name_raw = ?5,
              name_display = ?6, nlink = ?7, allocated_bytes = ?8, ctime_ns = ?9, birthtime_ns = ?10,
              attrs = ?11, mime_id = COALESCE(?12, mime_id), kind = ?13, link_target_raw = ?14,
-             link_target_display = ?15, hardlink_group = NULL, seen_run_id = ?16, state = 'ativo'
+             link_target_display = ?15,
+             hardlink_group = CASE WHEN ?7 > 1 AND ?13 = 'arquivo' THEN hardlink_group ELSE NULL END,
+             seen_run_id = ?16, state = 'ativo'
          WHERE id = ?1",
         params![
             velho,

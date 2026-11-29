@@ -153,61 +153,75 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
     let altura = crate::paginas::altura_livre(ui).max(380.0);
     let mut escolhido = None;
     let mut mais = false;
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui(egui::vec2(ui.available_width() * 0.30, altura), |ui| {
-            let Some(d) = app.biblioteca.revisao.as_ref() else {
-                return;
-            };
-            let sel = app.biblioteca.rev.selecionado;
-            tabela(
-                ui,
-                "bib-rev-itens",
-                &COLUNAS_ITENS,
-                d.itens.len(),
-                altura - 60.0,
-                |c, i| {
-                    let it = &d.itens[i];
-                    match c {
-                        0 => Chave::texto(it.caminho.as_deref().map_or("", nome_do_arquivo)),
-                        1 => Chave::opt_texto(it.formato.as_deref()),
-                        _ => Chave::num(it.pendentes),
-                    }
-                },
-                |l, i| {
-                    let it = &d.itens[i];
-                    let nome = it.caminho.as_deref().map_or_else(
-                        || format!("arquivo {}", it.file_id),
-                        |c| texto_puro(nome_do_arquivo(c), 80),
+    // `horizontal_top` reservaria só a altura de uma linha de controle: a tabela (rolagem
+    // vertical limitada pelo espaço livre) ficaria sem altura e não desenharia linha alguma.
+    // O contêiner lateral recebe a altura inteira explicitamente.
+    let tamanho = egui::vec2(ui.available_width(), altura);
+    ui.allocate_ui_with_layout(
+        tamanho,
+        egui::Layout::left_to_right(egui::Align::Min),
+        |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width() * 0.30, altura),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    let Some(d) = app.biblioteca.revisao.as_ref() else {
+                        return;
+                    };
+                    let sel = app.biblioteca.rev.selecionado;
+                    tabela(
+                        ui,
+                        "bib-rev-itens",
+                        &COLUNAS_ITENS,
+                        d.itens.len(),
+                        altura - 60.0,
+                        |c, i| {
+                            let it = &d.itens[i];
+                            match c {
+                                0 => {
+                                    Chave::texto(it.caminho.as_deref().map_or("", nome_do_arquivo))
+                                }
+                                1 => Chave::opt_texto(it.formato.as_deref()),
+                                _ => Chave::num(it.pendentes),
+                            }
+                        },
+                        |l, i| {
+                            let it = &d.itens[i];
+                            let nome = it.caminho.as_deref().map_or_else(
+                                || format!("arquivo {}", it.file_id),
+                                |c| texto_puro(nome_do_arquivo(c), 80),
+                            );
+                            if l.selecionavel(sel == Some(it.file_id), nome).clicked() {
+                                escolhido = Some(it.file_id);
+                            }
+                            l.texto(it.formato.clone().unwrap_or_else(|| "—".into()));
+                            l.texto(it.pendentes.to_string());
+                        },
                     );
-                    if l.selecionavel(sel == Some(it.file_id), nome).clicked() {
-                        escolhido = Some(it.file_id);
-                    }
-                    l.texto(it.formato.clone().unwrap_or_else(|| "—".into()));
-                    l.texto(it.pendentes.to_string());
+                    nota_ordem_local(ui, "bib-rev-itens");
+                    ui.horizontal(|ui| {
+                        ui.weak(format!(
+                            "{} de {} pendente(s)",
+                            inteiro_pt_br(d.itens.len() as u64),
+                            inteiro_pt_br(u64::try_from(d.total_pendentes).unwrap_or(0))
+                        ));
+                        if d.proximo.is_some()
+                            && ui
+                                .add_enabled(
+                                    !app.biblioteca.carregando(Consulta::Revisao),
+                                    egui::Button::new("Carregar mais"),
+                                )
+                                .clicked()
+                        {
+                            mais = true;
+                        }
+                    });
                 },
             );
-            nota_ordem_local(ui, "bib-rev-itens");
-            ui.horizontal(|ui| {
-                ui.weak(format!(
-                    "{} de {} pendente(s)",
-                    inteiro_pt_br(d.itens.len() as u64),
-                    inteiro_pt_br(u64::try_from(d.total_pendentes).unwrap_or(0))
-                ));
-                if d.proximo.is_some()
-                    && ui
-                        .add_enabled(
-                            !app.biblioteca.carregando(Consulta::Revisao),
-                            egui::Button::new("Carregar mais"),
-                        )
-                        .clicked()
-                {
-                    mais = true;
-                }
-            });
-        });
-        ui.separator();
-        ui.vertical(|ui| painel(ui, app, altura));
-    });
+            ui.separator();
+            ui.vertical(|ui| painel(ui, app, altura));
+        },
+    );
     if let Some(f) = escolhido
         && app.biblioteca.rev.selecionado != Some(f)
     {
@@ -674,5 +688,65 @@ mod testes {
         assert_eq!(ui.foco, None);
         assert_eq!(ui.corrigindo, None);
         assert_eq!(ui.escolhidos.len(), 1);
+    }
+
+    fn texto_do_quadro(ctx: &egui::Context, app: &mut AppDag) -> String {
+        fn coletar(f: &egui::Shape, t: &mut String) {
+            match f {
+                egui::Shape::Text(x) => {
+                    t.push_str(x.galley.text());
+                    t.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|x| coletar(x, t)),
+                _ => {}
+            }
+        }
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut texto = String::new();
+        let saida = ctx.run_ui(entrada, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::paginas::com_rolagem(ui, "rev", |ui| desenhar(ui, app));
+            });
+        });
+        for c in &saida.shapes {
+            coletar(&c.shape, &mut texto);
+        }
+        saida.drop_without_applying_deltas();
+        texto
+    }
+
+    #[test]
+    fn lista_de_pendentes_desenha_as_linhas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = AppDag::novo(
+            crate::app::ConfigApp::com_caminho(tmp.path().join("dados/c.sqlite")).em_processo(),
+        );
+        let itens: Vec<ItemRevisaoInfo> = (1..=75)
+            .map(|n| {
+                let mut i = item(n, &["titulo"]);
+                i.caminho = Some(format!("/livros/arquivo-{n:03}.pdf"));
+                i.formato = Some("pdf".into());
+                i.pendentes = 1;
+                i
+            })
+            .collect();
+        app.biblioteca.pendentes.clear();
+        app.biblioteca.revisao = Some(super::super::DadosRevisao {
+            itens,
+            total_pendentes: 95_748,
+            proximo: Some("p2".into()),
+        });
+        let ctx = egui::Context::default();
+        let mut t = String::new();
+        for _ in 0..3 {
+            t = texto_do_quadro(&ctx, &mut app);
+        }
+        assert!(t.contains("arquivo-001.pdf"), "sem linhas:\n{t}");
     }
 }

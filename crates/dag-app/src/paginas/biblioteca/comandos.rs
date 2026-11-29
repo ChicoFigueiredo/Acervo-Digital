@@ -137,6 +137,11 @@ pub fn resumo(desde: Option<i64>) -> Comando {
 }
 
 #[must_use]
+pub fn sessao(horas: u32) -> Comando {
+    Comando::BibliotecaSessao { horas: Some(horas) }
+}
+
+#[must_use]
 pub fn relatorio_espaco() -> Comando {
     Comando::BibliotecaRelatorioEspaco { volume: None }
 }

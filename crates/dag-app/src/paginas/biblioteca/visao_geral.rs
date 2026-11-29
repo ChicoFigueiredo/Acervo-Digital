@@ -6,8 +6,11 @@ use bancada_casca::{Tom, egui};
 use dag_core::{MotivoFila, PapelRegistro, RelatorioEspacoInfo};
 
 use super::comandos;
+use super::sessao;
 use super::texto::{self, rotulo_motivo, rotulo_papel};
-use super::{AcaoBib, Consulta, acao, erro_da_acao, estado_da_consulta, progresso_do_job, quadro};
+use super::{
+    AcaoBib, Consulta, acao, erro_da_acao, estado_da_consulta, progresso_do_job_com, quadro,
+};
 use crate::app::AppDag;
 use crate::formato::{bytes_humanos, data_s, inteiro_pt_br};
 use crate::paginas::tabela::{Chave, Coluna, tabela};
@@ -169,9 +172,10 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
         Consulta::Espaco,
         Consulta::Fila,
         Consulta::Config,
+        Consulta::Sessao,
     ]);
     estado_da_consulta(ui, &app.biblioteca, Consulta::Bibliotecas);
-    quadro(ui, "Trabalho em andamento", |ui| progresso_do_job(ui, app));
+    quadro(ui, "Curadoria", |ui| curadoria(ui, app));
     ui.add_space(6.0);
     bibliotecas(ui, app);
     ui.add_space(6.0);
@@ -185,6 +189,38 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
     registro(ui, app);
     ui.add_space(6.0);
     ultimos_resultados(ui, app);
+}
+
+/// Barra global (concluídos sobre a fila inteira), linha menor da Sessão de Curadoria com o
+/// ritmo por hora, e os detalhes do trabalho em curso (item atual, bytes, botões).
+fn curadoria(ui: &mut egui::Ui, app: &mut AppDag) {
+    match app.biblioteca.fila.as_ref().map(|f| f.contagem) {
+        Some(c) => {
+            let barra = egui::ProgressBar::new(sessao::fracao_global(&c).unwrap_or(0.0))
+                .text(sessao::texto_global(&c));
+            ui.add(barra);
+        }
+        None => {
+            ui.weak("Fila ainda não lida.");
+        }
+    }
+    if let Some(s) = app.biblioteca.sessao.clone() {
+        ui.horizontal_wrapped(|ui| {
+            ui.small(sessao::linha_sessao(
+                &s,
+                &sessao::data_hora_local(s.aberta_em),
+            ));
+        });
+        let barras =
+            sessao::barras_do_ritmo(&s, usize::try_from(sessao::HORAS_DO_GRAFICO).unwrap_or(24));
+        if barras.iter().any(|&b| b > 0) {
+            sessao::desenhar_ritmo(ui, &barras);
+        }
+    } else {
+        ui.small("Nenhuma Sessão de Curadoria: ela abre quando o processamento começa.");
+    }
+    ui.add_space(4.0);
+    progresso_do_job_com(ui, app, false);
 }
 
 const COLUNAS: [Coluna; 8] = [

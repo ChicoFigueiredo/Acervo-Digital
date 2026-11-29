@@ -1,11 +1,12 @@
 //! Saída legível (pt-BR) das respostas da Curadoria Bibliográfica (`DadosBiblioteca`).
 
-use dag_core::formato::{bytes_humanos, data_hora_utc, inteiro_pt_br};
+use dag_core::formato::{bytes_humanos, data_hora_utc, inteiro_pt_br, ritmo_texto};
+use dag_core::painel::duracao_curta;
 use dag_core::{
     AlertaInfo, BibliotecaInfo, CampoLadoALado, ConfigBiblioteca, ContagemFila, DadosBiblioteca,
     GrupoDuplicata, ItemFilaInfo, ItemRevisaoInfo, PapelCopiaInfo, PapelRegistro, PerfilResumo,
     RelatorioEspacoInfo, ResumoBiblioteca, ResumoEnfileiramento, ResumoProcessamento,
-    ResumoSincronizacao,
+    ResumoSincronizacao, SessaoCuradoria,
 };
 
 use crate::saida::tabela;
@@ -955,7 +956,103 @@ pub fn texto(d: &DadosBiblioteca) -> String {
         DadosBiblioteca::Espaco { relatorio } => espaco(relatorio),
         DadosBiblioteca::Cobertura { resumo: r } => cobertura(r),
         DadosBiblioteca::Config { config: c } => config(c),
+        DadosBiblioteca::Sessao { sessao } => sessao_texto(sessao.as_ref()),
     }
+}
+
+/// `dag biblioteca sessao`: a Sessão de Curadoria aberta (ou a última fechada).
+fn sessao_texto(s: Option<&SessaoCuradoria>) -> String {
+    let Some(s) = s else {
+        return "Nenhuma Sessão de Curadoria ainda: ela abre quando o processamento começa.\n"
+            .to_owned();
+    };
+    let c = &s.contadores;
+    let ativo = u64::try_from(s.tempo_ativo_seg()).unwrap_or(0);
+    let total_fila = s.fila.pendentes
+        + s.fila.em_andamento
+        + s.fila.concluidos
+        + s.fila.excecoes
+        + s.fila.falhos
+        + s.fila.aguardando_ia;
+    let mut t = format!(
+        "Sessão de Curadoria #{}: {}\n  aberta em {} (UTC), {} de trabalho\n",
+        s.id,
+        s.estado_texto(),
+        data_hora_utc(s.aberta_em),
+        duracao_curta(ativo)
+    );
+    if let Some(f) = s.fechada_em {
+        t.push_str(&format!("  fechada em {} (UTC)\n", data_hora_utc(f)));
+    }
+    t.push_str(&format!(
+        "  fila: {} pendente(s) agora, {} no início da sessão; global {} de {} concluído(s)\n",
+        ni(s.fila.pendentes + s.fila.em_andamento + s.fila.aguardando_ia),
+        ni(s.fila_inicial),
+        ni(s.fila.concluidos),
+        ni(total_fila)
+    ));
+    t.push_str(&format!(
+        "  na sessão: {} concluído(s), {} exceção(ões), {} falha(s), {} duplicata(s) exata(s)\n",
+        ni(c.concluidos),
+        ni(c.excecoes),
+        ni(c.falhas),
+        ni(c.duplicatas_exatas)
+    ));
+    t.push_str(&format!(
+        "  {} lido(s), {} página(s) ({} com OCR)\n",
+        bytes_humanos(u64::try_from(c.bytes_lidos).unwrap_or(0)),
+        ni(c.paginas),
+        ni(c.paginas_ocr)
+    ));
+    let tps = if c.ia_ms > 0 {
+        format!(", {} tokens/s", ni(c.tokens_ia * 1000 / c.ia_ms))
+    } else {
+        String::new()
+    };
+    t.push_str(&format!(
+        "  IA: {} chamada(s), {} token(s){tps}\n",
+        ni(c.chamadas_ia),
+        ni(c.tokens_ia)
+    ));
+    t.push_str(&format!(
+        "  ritmo: última hora {}, média da sessão {}; término estimado em {}\n",
+        ritmo_texto(s.ritmo_ultima_hora()),
+        ritmo_texto(s.ritmo_medio_por_hora()),
+        s.eta_seg().map_or_else(
+            || "—".to_owned(),
+            |e| duracao_curta(u64::try_from(e).unwrap_or(0))
+        )
+    ));
+    if !s.pausas.is_empty() {
+        t.push_str("  pausas:\n");
+        for p in &s.pausas {
+            let fim = p.fim.unwrap_or(s.fechada_em.unwrap_or(s.agora));
+            t.push_str(&format!(
+                "    {} por {}: {}{}\n",
+                data_hora_utc(p.inicio),
+                duracao_curta(u64::try_from(fim - p.inicio).unwrap_or(0)),
+                p.motivo.rotulo(),
+                p.detalhe
+                    .as_deref()
+                    .map(|d| format!(" ({d})"))
+                    .unwrap_or_default()
+            ));
+        }
+    }
+    if !s.horas.is_empty() {
+        t.push_str("  ritmo por hora (UTC):\n");
+        for h in &s.horas {
+            let c = &h.contadores;
+            t.push_str(&format!(
+                "    {}: {} concluído(s), {} exceção(ões), {} falha(s)\n",
+                data_hora_utc(h.hora),
+                ni(c.concluidos),
+                ni(c.excecoes),
+                ni(c.falhas)
+            ));
+        }
+    }
+    t
 }
 
 fn cobertura(r: &dag_core::ResumoCobertura) -> String {

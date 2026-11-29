@@ -12,6 +12,7 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -504,10 +505,41 @@ impl Autopausa {
 // A IA medida
 // ---------------------------------------------------------------------------------------------
 
+/// Chamadas, tokens e tempo de geração da IA desde a última retirada: alimenta a Sessão de
+/// Curadoria sem que o classificador conheça o Catálogo.
+#[derive(Debug, Default)]
+pub(crate) struct ContadorIa {
+    chamadas: AtomicU64,
+    tokens: AtomicU64,
+    ms: AtomicU64,
+}
+
+impl ContadorIa {
+    fn somar(&self, chamadas: u64, tokens: f64, ms: f64) {
+        self.chamadas.fetch_add(chamadas, Ordering::Relaxed);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            self.tokens
+                .fetch_add(tokens.max(0.0) as u64, Ordering::Relaxed);
+            self.ms.fetch_add(ms.max(0.0) as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Retira (e zera) o acumulado: `(chamadas, tokens, ms de geração)`.
+    pub(crate) fn tomar(&self) -> (u64, u64, u64) {
+        (
+            self.chamadas.swap(0, Ordering::Relaxed),
+            self.tokens.swap(0, Ordering::Relaxed),
+            self.ms.swap(0, Ordering::Relaxed),
+        )
+    }
+}
+
 /// Envolve o classificador e alimenta a regra com a velocidade de cada chamada.
 pub(crate) struct IaMedida {
     pub(crate) interna: Arc<dyn ClassificadorIa>,
     pub(crate) regra: Arc<Autopausa>,
+    pub(crate) contador: Arc<ContadorIa>,
 }
 
 impl IaMedida {
@@ -517,8 +549,13 @@ impl IaMedida {
         resultados: impl IntoIterator<Item = &'a ResultadoClassificacao>,
     ) {
         let fim = self.regra.agora_ms();
+        let resultados: Vec<&ResultadoClassificacao> = resultados.into_iter().collect();
+        let chamadas = resultados.len() as u64;
         if let Some(a) = amostra_dos_resultados(resultados, fim, fim.saturating_sub(inicio_ms)) {
+            self.contador.somar(chamadas, a.tokens, a.ms_efetivos());
             self.regra.registrar(a);
+        } else {
+            self.contador.somar(chamadas, 0.0, 0.0);
         }
     }
 }

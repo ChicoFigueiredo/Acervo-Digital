@@ -260,6 +260,12 @@ pub enum Biblioteca {
         #[arg(long)]
         desde: Option<String>,
     },
+    /// Sessão de Curadoria: progresso, ritmo por hora, pausas e estimativa de término
+    Sessao {
+        /// Horas de ritmo a mostrar (padrão: 24)
+        #[arg(long)]
+        horas: Option<u32>,
+    },
     /// Configuração da curadoria (IA, OCR, homologação...)
     Config {
         #[command(subcommand)]
@@ -432,6 +438,7 @@ pub fn preparar(b: Biblioteca, agora: i64) -> Result<(Comando, Fluxo), Box<Respo
                 .map_err(|m| Box::new(erro_arg(m)))?;
             simples(Comando::BibliotecaResumo { desde })
         }
+        Biblioteca::Sessao { horas } => simples(Comando::BibliotecaSessao { horas }),
         Biblioteca::Config { acao } => match acao {
             None | Some(AcaoConfig::Obter) => simples(Comando::BibliotecaConfigObter),
             Some(AcaoConfig::Definir { pares }) => {
@@ -1290,6 +1297,11 @@ mod testes {
             }
         );
         assert!(prep_erro(&["resumo", "--desde", "ontem"]).contains("--desde inválido"));
+        assert_eq!(cmd(&["sessao"]), Comando::BibliotecaSessao { horas: None });
+        assert_eq!(
+            cmd(&["sessao", "--horas", "6"]),
+            Comando::BibliotecaSessao { horas: Some(6) }
+        );
     }
 
     #[test]

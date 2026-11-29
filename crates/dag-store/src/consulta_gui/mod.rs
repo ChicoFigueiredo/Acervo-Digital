@@ -7,6 +7,7 @@
 mod analise;
 mod copias;
 mod navegacao;
+mod revisao;
 
 use std::path::Path;
 use std::time::Duration;
@@ -21,6 +22,10 @@ pub use navegacao::{
     CursorArquivo, CursorPasta, InfoPasta, LIMITE_MAXIMO, LinhaArquivo, MarcaVista, NoPasta,
     PaginaArquivos, PaginaPastas, arquivos_da_pasta, info_da_pasta, raizes, subpastas,
     trilha_da_pasta,
+};
+pub use revisao::{
+    AlvoCorrecao, CadastroDoArquivo, CorrecaoAtiva, ResumoDeCopias, TETO_DE_COPIAS,
+    cadastro_do_arquivo, correcoes_ativas, resumo_de_copias,
 };
 
 use crate::Resultado;

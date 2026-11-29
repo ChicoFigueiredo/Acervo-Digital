@@ -175,9 +175,25 @@ pub fn config_definir(alteracoes: Value) -> Comando {
 /// Campo de um item (arquivo) em revisão.
 pub type ChaveCampo = (i64, String);
 
-fn decisao(file_id: i64, campo: &str, acao: AcaoRevisao, valor: Option<String>) -> ItemDecisao {
+/// Alvo da decisão de um item: o arquivo, ou a Edição dele quando é um Membro de Contêiner (o
+/// `file_id` do Membro é o do Contêiner, compartilhado por todos os livros de dentro; só a
+/// Edição identifica o livro). Sem Edição, cai no arquivo.
+#[must_use]
+pub fn alvo_do_item(it: &ItemRevisaoInfo) -> AlvoRevisao {
+    match (&it.membro, it.edicao_id) {
+        (Some(_), Some(e)) => AlvoRevisao::Edicao(e),
+        _ => AlvoRevisao::Arquivo(it.file_id),
+    }
+}
+
+fn decisao(
+    alvo: AlvoRevisao,
+    campo: &str,
+    acao: AcaoRevisao,
+    valor: Option<String>,
+) -> ItemDecisao {
     ItemDecisao {
-        alvo: AlvoRevisao::Arquivo(file_id),
+        alvo,
         campo: campo.to_string(),
         acao,
         valor,
@@ -185,20 +201,20 @@ fn decisao(file_id: i64, campo: &str, acao: AcaoRevisao, valor: Option<String>) 
 }
 
 #[must_use]
-pub fn aceitar(file_id: i64, campo: &str) -> ItemDecisao {
-    decisao(file_id, campo, AcaoRevisao::Aceitar, None)
+pub fn aceitar(alvo: AlvoRevisao, campo: &str) -> ItemDecisao {
+    decisao(alvo, campo, AcaoRevisao::Aceitar, None)
 }
 
 #[must_use]
-pub fn rejeitar(file_id: i64, campo: &str) -> ItemDecisao {
-    decisao(file_id, campo, AcaoRevisao::Rejeitar, None)
+pub fn rejeitar(alvo: AlvoRevisao, campo: &str) -> ItemDecisao {
+    decisao(alvo, campo, AcaoRevisao::Rejeitar, None)
 }
 
 /// Correção por campo; o valor vazio não é uma correção (rejeite o campo em vez disso).
 #[must_use]
-pub fn corrigir(file_id: i64, campo: &str, valor: &str) -> Option<ItemDecisao> {
+pub fn corrigir(alvo: AlvoRevisao, campo: &str, valor: &str) -> Option<ItemDecisao> {
     let v = valor.trim();
-    (!v.is_empty()).then(|| decisao(file_id, campo, AcaoRevisao::Corrigir, Some(v.to_string())))
+    (!v.is_empty()).then(|| decisao(alvo, campo, AcaoRevisao::Corrigir, Some(v.to_string())))
 }
 
 /// O campo ainda espera decisão?
@@ -218,7 +234,7 @@ pub fn lote_dos_escolhidos(
     for it in itens {
         for c in &it.campos {
             if campo_pendente(&c.estado) && escolhidos.contains(&(it.file_id, c.campo.clone())) {
-                v.push(decisao(it.file_id, &c.campo, acao, None));
+                v.push(decisao(alvo_do_item(it), &c.campo, acao, None));
             }
         }
     }
@@ -233,7 +249,7 @@ pub fn aceitar_confianca_alta(itens: &[ItemRevisaoInfo]) -> Vec<ItemDecisao> {
         for c in &it.campos {
             let alta = super::texto::faixa_de_confianca(c.faixa.as_deref(), c.confianca) == "alta";
             if campo_pendente(&c.estado) && alta && !c.precisa_revisao && c.sugerido.is_some() {
-                v.push(aceitar(it.file_id, &c.campo));
+                v.push(aceitar(alvo_do_item(it), &c.campo));
             }
         }
     }
@@ -246,7 +262,7 @@ pub fn pendentes_do_item(item: &ItemRevisaoInfo, acao: AcaoRevisao) -> Vec<ItemD
     item.campos
         .iter()
         .filter(|c| campo_pendente(&c.estado))
-        .map(|c| decisao(item.file_id, &c.campo, acao, None))
+        .map(|c| decisao(alvo_do_item(item), &c.campo, acao, None))
         .collect()
 }
 
@@ -424,13 +440,44 @@ mod testes {
 
     #[test]
     fn corrigir_exige_valor_e_aparda() {
-        assert!(corrigir(1, "titulo", "   ").is_none());
-        let d = corrigir(1, "autores", " A|B ").unwrap();
+        let arq = |f| AlvoRevisao::Arquivo(f);
+        assert!(corrigir(arq(1), "titulo", "   ").is_none());
+        let d = corrigir(arq(1), "autores", " A|B ").unwrap();
         assert_eq!(d.acao, AcaoRevisao::Corrigir);
         assert_eq!(d.valor.as_deref(), Some("A|B"));
         assert_eq!(d.alvo, AlvoRevisao::Arquivo(1));
-        assert_eq!(aceitar(2, "tags").valor, None);
-        assert_eq!(rejeitar(2, "tags").acao, AcaoRevisao::Rejeitar);
+        assert_eq!(aceitar(arq(2), "tags").valor, None);
+        assert_eq!(rejeitar(arq(2), "tags").acao, AcaoRevisao::Rejeitar);
+    }
+
+    #[test]
+    fn membro_de_conteiner_decide_pela_edicao_e_o_arquivo_pelo_arquivo() {
+        let mut membro = item(5, vec![campo("titulo", "pendente", 0.95, "alta", false)]);
+        membro.membro = Some("in/livro.pdf".into());
+        membro.edicao_id = Some(77);
+        assert_eq!(alvo_do_item(&membro), AlvoRevisao::Edicao(77));
+        // Membro sem Edição conhecida e arquivo comum caem no arquivo.
+        let mut sem_edicao = membro.clone();
+        sem_edicao.edicao_id = None;
+        assert_eq!(alvo_do_item(&sem_edicao), AlvoRevisao::Arquivo(5));
+        let mut comum = item(6, vec![]);
+        comum.edicao_id = Some(9);
+        assert_eq!(alvo_do_item(&comum), AlvoRevisao::Arquivo(6));
+        // Todos os caminhos que montam decisões usam o alvo do item.
+        assert_eq!(
+            pendentes_do_item(&membro, AcaoRevisao::Aceitar)[0].alvo,
+            AlvoRevisao::Edicao(77)
+        );
+        assert_eq!(
+            aceitar_confianca_alta(std::slice::from_ref(&membro))[0].alvo,
+            AlvoRevisao::Edicao(77)
+        );
+        let mut esc = BTreeSet::new();
+        esc.insert((5, "titulo".to_string()));
+        assert_eq!(
+            lote_dos_escolhidos(std::slice::from_ref(&membro), &esc, AcaoRevisao::Rejeitar)[0].alvo,
+            AlvoRevisao::Edicao(77)
+        );
     }
 
     #[test]

@@ -683,7 +683,11 @@ fn exclusoes_padrao_sao_semeadas_uma_vez_e_removiveis() {
         dag_store::erros::listar_exclusoes(cat.armazem().conexao()).unwrap()
     };
     let l = lista(&t);
-    assert_eq!(l.len(), dag_store::erros::EXCLUSOES_PADRAO.len());
+    assert_eq!(
+        l.len(),
+        dag_store::erros::EXCLUSOES_PADRAO.len() + dag_store::erros::EXCLUSOES_PADRAO_V2.len()
+    );
+    assert!(l.iter().any(|e| e.padrao == "~/.config/Claude/vm_bundles"));
     assert!(
         l.iter()
             .all(|e| e.motivo == dag_store::erros::MOTIVO_PASTA_VOLATIL)
@@ -695,6 +699,43 @@ fn exclusoes_padrao_sao_semeadas_uma_vez_e_removiveis() {
     }
     drop(agente(&t));
     let l = lista(&t);
-    assert_eq!(l.len(), dag_store::erros::EXCLUSOES_PADRAO.len() - 1);
+    assert_eq!(
+        l.len(),
+        dag_store::erros::EXCLUSOES_PADRAO.len() + dag_store::erros::EXCLUSOES_PADRAO_V2.len() - 1
+    );
     assert!(!l.iter().any(|e| e.padrao == "~/.cache"), "não ressemeia");
+}
+
+#[test]
+fn semente_v2_acrescenta_so_o_novo_e_nao_ressuscita_a_v1() {
+    let t = arvore();
+    drop(agente(&t));
+    // Simula um Catálogo semeado só pela v1, com uma entrada v1 removida pelo usuário.
+    {
+        let cat = Catalogo::abrir(&t.catalogo).unwrap();
+        let c = cat.armazem().conexao();
+        c.execute(
+            "DELETE FROM configuracoes WHERE chave = 'exclusoes_padrao.v2'",
+            [],
+        )
+        .unwrap();
+        for p in dag_store::erros::EXCLUSOES_PADRAO_V2 {
+            c.execute("DELETE FROM scan_exclusions WHERE matcher = ?1", [p])
+                .unwrap();
+        }
+        c.execute("DELETE FROM scan_exclusions WHERE matcher = '~/.cache'", [])
+            .unwrap();
+    }
+    for _ in 0..2 {
+        drop(agente(&t));
+        let cat = Catalogo::abrir(&t.catalogo).unwrap();
+        let l = dag_store::erros::listar_exclusoes(cat.armazem().conexao()).unwrap();
+        assert_eq!(
+            l.iter()
+                .filter(|e| e.padrao == "~/.config/Claude/vm_bundles")
+                .count(),
+            1
+        );
+        assert!(!l.iter().any(|e| e.padrao == "~/.cache"));
+    }
 }

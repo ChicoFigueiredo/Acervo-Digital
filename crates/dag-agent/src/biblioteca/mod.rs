@@ -287,6 +287,11 @@ impl Agente {
                 limite,
                 cursor,
             } => self.duplicatas(raiz.as_deref(), limite, cursor.as_deref()),
+            Comando::BibliotecaDuplicatasGravadas {
+                raiz,
+                limite,
+                cursor,
+            } => self.duplicatas_gravadas(raiz.as_deref(), limite, cursor.as_deref()),
             Comando::BibliotecaEnfileirar { raizes, motivo } => {
                 self.enfileirar_biblioteca(&raizes, motivo)
             }
@@ -351,6 +356,7 @@ pub(crate) fn e_biblioteca(c: &Comando) -> bool {
             | Comando::BibliotecaPerfil { .. }
             | Comando::BibliotecaSincronizar { .. }
             | Comando::BibliotecaDuplicatas { .. }
+            | Comando::BibliotecaDuplicatasGravadas { .. }
             | Comando::BibliotecaEnfileirar { .. }
             | Comando::BibliotecaFila { .. }
             | Comando::BibliotecaPriorizar { .. }
@@ -380,6 +386,7 @@ pub(crate) fn somente_leitura_biblioteca(c: &Comando) -> bool {
         c,
         Comando::BibliotecaListar
             | Comando::BibliotecaPerfil { .. }
+            | Comando::BibliotecaDuplicatasGravadas { .. }
             | Comando::BibliotecaFila { .. }
             | Comando::BibliotecaRevisao { .. }
             | Comando::BibliotecaCadastros { .. }

@@ -5,6 +5,7 @@ pub mod biblioteca;
 pub mod configuracoes;
 pub mod conteudo;
 pub mod discos;
+pub mod divisor;
 pub mod duplicados;
 pub mod explorador;
 pub mod fila;

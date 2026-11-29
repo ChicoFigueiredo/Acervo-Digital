@@ -1097,6 +1097,9 @@ version = "0.1.0"
 dependencies = [
  "bancada-casca",
  "dag-agent",
+ "dag-biblio",
+ "dag-biblio-ebook",
+ "dag-biblio-pdf",
  "dag-core",
  "dag-platform-linux",
  "dag-scanner",
@@ -1106,6 +1109,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "zip",
+ "zune-jpeg",
 ]
 
 [[package]]

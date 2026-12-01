@@ -89,10 +89,24 @@ impl HttpTranscritor {
             let mut cmd = Command::new(ff);
             cmd.args(["-nostdin", "-v", "error", "-i"])
                 .arg(midia)
-                .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "48k"])
+                .args([
+                    "-vn",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "16000",
+                    "-c:a",
+                    "libmp3lame",
+                    "-b:a",
+                    "48k",
+                ])
                 .args(["-f", "mp3", "pipe:1"]);
-            let s = rodar(&mut cmd, self.tempo, usize::try_from(LIMITE_ENVIO).unwrap_or(usize::MAX))
-                .map_err(|e| ErroTranscricao(format!("não consegui executar o ffmpeg `{ff}`: {e}")))?;
+            let s = rodar(
+                &mut cmd,
+                self.tempo,
+                usize::try_from(LIMITE_ENVIO).unwrap_or(usize::MAX),
+            )
+            .map_err(|e| ErroTranscricao(format!("não consegui executar o ffmpeg `{ff}`: {e}")))?;
             if s.codigo != Some(0) || s.stdout.is_empty() {
                 return Err(ErroTranscricao(format!(
                     "o ffmpeg não extraiu o áudio: {}",
@@ -109,7 +123,8 @@ impl HttpTranscritor {
                 "a mídia tem {tam} bytes e passa do limite de envio; configure o ffmpeg para extrair só o áudio"
             )));
         }
-        let bytes = std::fs::read(midia).map_err(|e| ErroTranscricao(format!("{}: {e}", midia.display())))?;
+        let bytes = std::fs::read(midia)
+            .map_err(|e| ErroTranscricao(format!("{}: {e}", midia.display())))?;
         let nome = midia
             .file_name()
             .map_or_else(|| "midia".to_string(), |n| n.to_string_lossy().into_owned());
@@ -151,7 +166,10 @@ pub fn corpo_multipart(
 pub fn interpretar_resposta(texto: &str) -> Result<Transcricao, ErroTranscricao> {
     let v: serde_json::Value = serde_json::from_str(texto)
         .map_err(|e| ErroTranscricao(format!("resposta não é JSON: {e}")))?;
-    let idioma = v.get("language").and_then(|x| x.as_str()).map(str::to_string);
+    let idioma = v
+        .get("language")
+        .and_then(|x| x.as_str())
+        .map(str::to_string);
     let mut segmentos: Vec<SegmentoTranscricao> = v
         .get("segments")
         .and_then(|s| s.as_array())
@@ -160,9 +178,14 @@ pub fn interpretar_resposta(texto: &str) -> Result<Transcricao, ErroTranscricao>
                 .filter_map(|s| {
                     Some(SegmentoTranscricao {
                         inicio_s: s.get("start")?.as_f64()?,
-                        fim_s: s.get("end").and_then(serde_json::Value::as_f64).unwrap_or_else(|| {
-                            s.get("start").and_then(serde_json::Value::as_f64).unwrap_or(0.0)
-                        }),
+                        fim_s: s
+                            .get("end")
+                            .and_then(serde_json::Value::as_f64)
+                            .unwrap_or_else(|| {
+                                s.get("start")
+                                    .and_then(serde_json::Value::as_f64)
+                                    .unwrap_or(0.0)
+                            }),
                         texto: s.get("text")?.as_str()?.trim().to_string(),
                     })
                 })
@@ -171,12 +194,19 @@ pub fn interpretar_resposta(texto: &str) -> Result<Transcricao, ErroTranscricao>
         })
         .unwrap_or_default();
     if segmentos.is_empty()
-        && let Some(t) = v.get("text").and_then(|x| x.as_str()).map(str::trim).filter(|t| !t.is_empty())
+        && let Some(t) = v
+            .get("text")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
     {
         // Servidor sem segmentos: um trecho só, do início ao fim.
         segmentos.push(SegmentoTranscricao {
             inicio_s: 0.0,
-            fim_s: v.get("duration").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+            fim_s: v
+                .get("duration")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0),
             texto: t.to_string(),
         });
     }
@@ -210,7 +240,10 @@ impl Transcritor for HttpTranscritor {
         let mut resp = self
             .agente
             .post(&self.url)
-            .header("Content-Type", &format!("multipart/form-data; boundary={fronteira}"))
+            .header(
+                "Content-Type",
+                &format!("multipart/form-data; boundary={fronteira}"),
+            )
             .send(corpo.as_slice())
             .map_err(|e| ErroTranscricao(format!("serviço de transcrição: {e}")))?;
         let status = resp.status().as_u16();
@@ -222,12 +255,13 @@ impl Transcritor for HttpTranscritor {
             .map_err(|e| ErroTranscricao(format!("lendo a resposta: {e}")))?;
         if !(200..300).contains(&status) {
             let t: String = texto.chars().take(300).collect();
-            return Err(ErroTranscricao(format!("o serviço respondeu HTTP {status}: {t}")));
+            return Err(ErroTranscricao(format!(
+                "o serviço respondeu HTTP {status}: {t}"
+            )));
         }
         interpretar_resposta(&texto)
     }
 }
-
 
 #[cfg(test)]
 mod testes {
@@ -259,8 +293,14 @@ mod testes {
     #[test]
     fn url_aceita_base_com_ou_sem_v1() {
         let t = |b| HttpTranscritor::novo(b, "m", None, None, Duration::from_secs(1));
-        assert_eq!(t("http://h:8000").url(), "http://h:8000/v1/audio/transcriptions");
-        assert_eq!(t("http://h:8000/v1/").url(), "http://h:8000/v1/audio/transcriptions");
+        assert_eq!(
+            t("http://h:8000").url(),
+            "http://h:8000/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            t("http://h:8000/v1/").url(),
+            "http://h:8000/v1/audio/transcriptions"
+        );
     }
 
     #[test]

@@ -34,8 +34,16 @@ pub fn analisar(bruto: &str) -> Resultado<(String, String)> {
     if autoridade.contains('@') {
         return Err(invalido("credencial embutida"));
     }
-    let host = autoridade.split(':').next().unwrap_or_default().to_lowercase();
-    if host.is_empty() || !host.contains('.') || !host.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-')
+    let host = autoridade
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    if host.is_empty()
+        || !host.contains('.')
+        || !host
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '.' || c == '-')
     {
         return Err(invalido("servidor"));
     }
@@ -57,7 +65,10 @@ pub fn analisar(bruto: &str) -> Resultado<(String, String)> {
         if id.is_empty() {
             return Err(invalido("sem id do vídeo"));
         }
-        return Ok((format!("https://youtube.com/watch?v={id}"), "youtube".into()));
+        return Ok((
+            format!("https://youtube.com/watch?v={id}"),
+            "youtube".into(),
+        ));
     }
     if plataforma == "youtube" && caminho == "/watch" {
         let v = query
@@ -122,7 +133,8 @@ mod testes {
 
     #[test]
     fn instagram_perde_query_e_barra_final() {
-        let (c, p) = analisar("https://www.instagram.com/reel/XyZ/?igsh=abc&utm_source=ig").unwrap();
+        let (c, p) =
+            analisar("https://www.instagram.com/reel/XyZ/?igsh=abc&utm_source=ig").unwrap();
         assert_eq!(c, "https://instagram.com/reel/XyZ");
         assert_eq!(p, "instagram");
     }

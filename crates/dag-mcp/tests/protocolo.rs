@@ -696,3 +696,58 @@ fn config_definir_recusa_chaves_sensiveis() {
     assert_eq!(a, Autor::Mcp);
     assert!(matches!(c, Comando::BibliotecaConfigDefinir { .. }));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Guardados
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn guardados_tools_traduzem_e_nao_expoem_cookies_nem_remocao() {
+    use dag_core::AcaoGuardados;
+    let mut f = Falso::default();
+    let r = rodar(
+        &mut f,
+        &[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})],
+    );
+    let ts = r[0]["result"]["tools"].as_array().unwrap();
+    let nomes: Vec<&str> = ts
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .filter(|n| n.starts_with("guardados_"))
+        .collect();
+    assert!(nomes.contains(&"guardados_buscar") && nomes.contains(&"guardados_adicionar"));
+    for n in &nomes {
+        assert!(
+            !n.contains("cookie") && !n.contains("remover") && !n.contains("config_definir"),
+            "{n}"
+        );
+    }
+    let (c, a) = comando_de(
+        "guardados_buscar",
+        json!({"termo": "Gilles Villeneuve", "limite": 5}),
+    );
+    assert_eq!(
+        (c, a),
+        (
+            Comando::Guardados {
+                acao: AcaoGuardados::Buscar {
+                    termo: "Gilles Villeneuve".into(),
+                    limite: Some(5)
+                }
+            },
+            Autor::Mcp
+        )
+    );
+    let (c, _) = comando_de("guardados_tags_aceitar", json!({"id": 3}));
+    assert_eq!(
+        c,
+        Comando::Guardados {
+            acao: AcaoGuardados::TagsAceitar {
+                id: 3,
+                tags: vec![]
+            }
+        }
+    );
+    let t = recusa_de("guardados_buscar", json!({}));
+    assert!(t.contains("termo"), "{t}");
+}

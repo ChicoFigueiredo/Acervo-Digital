@@ -27,11 +27,7 @@ pub struct PastaDosGuardados {
 }
 
 fn nome_simples(n: &str) -> bool {
-    !n.is_empty()
-        && n.len() <= 200
-        && n != "."
-        && n != ".."
-        && !n.contains(['/', '\\', '\0'])
+    !n.is_empty() && n.len() <= 200 && n != "." && n != ".." && !n.contains(['/', '\\', '\0'])
 }
 
 impl PastaDosGuardados {
@@ -185,8 +181,12 @@ mod testes {
         let raiz = t.path().join("guardados");
         let p = PastaDosGuardados::abrir(&raiz).unwrap();
         p.gravar("000001-youtube", "metadados.json", b"{}").unwrap();
-        assert_eq!(fs::read(raiz.join("000001-youtube/metadados.json")).unwrap(), b"{}");
-        p.gravar("000001-youtube", "metadados.json", b"{\"a\":1}").unwrap();
+        assert_eq!(
+            fs::read(raiz.join("000001-youtube/metadados.json")).unwrap(),
+            b"{}"
+        );
+        p.gravar("000001-youtube", "metadados.json", b"{\"a\":1}")
+            .unwrap();
         assert_eq!(
             fs::read(raiz.join("000001-youtube/metadados.json")).unwrap(),
             b"{\"a\":1}"

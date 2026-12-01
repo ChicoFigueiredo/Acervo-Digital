@@ -116,7 +116,9 @@ impl Config {
         if let Some(p) = &self.pasta {
             let p = std::path::Path::new(p);
             if !p.is_absolute() || p.parent().is_none() {
-                return inv("a Pasta dos Guardados deve ser um caminho absoluto (e não a raiz do sistema)");
+                return inv(
+                    "a Pasta dos Guardados deve ser um caminho absoluto (e não a raiz do sistema)",
+                );
             }
         }
         if self.ytdlp.trim().is_empty() {
@@ -169,7 +171,8 @@ mod testes {
     #[test]
     fn aplicar_mescla_valida_e_recusa_chave_desconhecida() {
         let mut c = Config::default();
-        c.aplicar(&json!({"pasta": "/dados/guardados", "idioma": "pt"})).unwrap();
+        c.aplicar(&json!({"pasta": "/dados/guardados", "idioma": "pt"}))
+            .unwrap();
         assert!(c.ligado());
         assert_eq!(c.idioma.as_deref(), Some("pt"));
         c.aplicar(&json!({"idioma": null})).unwrap();
@@ -178,6 +181,10 @@ mod testes {
         assert!(c.aplicar(&json!({"inventada": 1})).is_err());
         assert!(c.aplicar(&json!({"transcricao_url": "ftp://x"})).is_err());
         assert!(c.aplicar(&json!({"altura_maxima": 10})).is_err());
-        assert_eq!(c.pasta.as_deref(), Some("/dados/guardados"), "erro não altera");
+        assert_eq!(
+            c.pasta.as_deref(),
+            Some("/dados/guardados"),
+            "erro não altera"
+        );
     }
 }

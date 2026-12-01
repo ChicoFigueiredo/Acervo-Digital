@@ -100,7 +100,12 @@ impl Baixador for YtDlp {
             .cookies
             .map(ArquivoDeCookies::criar)
             .transpose()
-            .map_err(|e| falha(CausaFalha::Outra, format!("não consegui preparar os cookies: {e}")))?;
+            .map_err(|e| {
+                falha(
+                    CausaFalha::Outra,
+                    format!("não consegui preparar os cookies: {e}"),
+                )
+            })?;
         let mut cmd = Command::new(&self.binario);
         cmd.args(Self::argumentos(
             pedido,
@@ -146,7 +151,11 @@ fn achar_midia(dir: &Path) -> Option<String> {
             && !nome.ends_with(".part")
             && !nome.ends_with(".ytdl")
             && !nome.ends_with(".temp");
-        let tam = e.metadata().ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+        let tam = e
+            .metadata()
+            .ok()
+            .filter(|m| m.is_file())
+            .map_or(0, |m| m.len());
         if e_midia && tam > 0 && melhor.as_ref().is_none_or(|(t, _)| tam > *t) {
             melhor = Some((tam, nome));
         }
@@ -229,11 +238,19 @@ fn ler_info(caminho: &Path) -> Option<MetadadosMidia> {
             ["youtube", "instagram", "facebook", "tiktok", "twitter"]
                 .iter()
                 .find(|p| e.starts_with(*p))
-                .map(|p| if *p == "twitter" { "x".to_string() } else { (*p).to_string() })
+                .map(|p| {
+                    if *p == "twitter" {
+                        "x".to_string()
+                    } else {
+                        (*p).to_string()
+                    }
+                })
         });
     Some(MetadadosMidia {
         titulo: texto("title").or_else(|| texto("fulltitle")),
-        autor: texto("uploader").or_else(|| texto("channel")).or_else(|| texto("creator")),
+        autor: texto("uploader")
+            .or_else(|| texto("channel"))
+            .or_else(|| texto("creator")),
         duracao_s: v.get("duration").and_then(serde_json::Value::as_f64),
         data_envio: texto("upload_date").and_then(|d| data_aaaammdd(&d)),
         plataforma,
@@ -245,7 +262,11 @@ fn data_aaaammdd(d: &str) -> Option<i64> {
     if d.len() != 8 || !d.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let (a, m, dia): (i64, i64, i64) = (d[..4].parse().ok()?, d[4..6].parse().ok()?, d[6..].parse().ok()?);
+    let (a, m, dia): (i64, i64, i64) = (
+        d[..4].parse().ok()?,
+        d[4..6].parse().ok()?,
+        d[6..].parse().ok()?,
+    );
     if !(1..=12).contains(&m) || !(1..=31).contains(&dia) {
         return None;
     }
@@ -266,7 +287,9 @@ mod testes {
     #[test]
     fn classifica_login_antes_do_resto() {
         assert_eq!(
-            classificar_erro("ERROR: [instagram] x: Instagram sent an empty media response. Use --cookies"),
+            classificar_erro(
+                "ERROR: [instagram] x: Instagram sent an empty media response. Use --cookies"
+            ),
             CausaFalha::Login
         );
         assert_eq!(

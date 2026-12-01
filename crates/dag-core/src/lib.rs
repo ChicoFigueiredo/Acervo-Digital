@@ -48,11 +48,6 @@ pub use comando::{
     StatusConfianca, StatusDiscoHash, StatusExecucao, StatusHash, TipoEntradaExploracao,
     VolumeInfo,
 };
-pub use guardados::{
-    AcaoGuardados, AchadoBusca, AlertaGuardados, CausaFalha, ConfigGuardadosInfo, DadosGuardados,
-    EstadoGuardado, EstadoTranscricao, GuardadoInfo, GuardadoResumo, OrigemAchado,
-    ResumoProcessamentoGuardados,
-};
 pub use config_hash::{
     MAX_DISCOS_MAX, MAX_DISCOS_PADRAO, OpcoesHash, ParamsHash, THREADS_POR_DISCO_MAX,
     THREADS_POR_DISCO_PADRAO, resolver_precedencia,
@@ -68,6 +63,11 @@ pub use duplicados::{
     EspacoItem, FormatoExportacao, GrupoDuplicados, LIMITACOES_ESPACO, LinhaMarcacao,
     MarcacaoDaCopia, MarcacaoInfo, ModoPrincipal, NivelEspaco, OrdemDuplicados, ResultadoMarcacao,
     ResumoDuplicados, ResumoHash, ResumoVerificacao, TipoRelatorio,
+};
+pub use guardados::{
+    AcaoGuardados, AchadoBusca, AlertaGuardados, CausaFalha, ConfigGuardadosInfo, DadosGuardados,
+    EstadoGuardado, EstadoTranscricao, GuardadoInfo, GuardadoResumo, OrigemAchado,
+    ResumoProcessamentoGuardados,
 };
 pub use hash::{HashCompleto, HashInvalido};
 pub use ids::{ArquivoId, DispositivoId, ExecucaoId, GrupoId, MarcacaoId, PastaId, VolumeId};

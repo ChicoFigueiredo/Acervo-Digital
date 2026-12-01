@@ -1074,6 +1074,7 @@ dependencies = [
  "dag-biblio-pdf",
  "dag-calibre",
  "dag-core",
+ "dag-guardados",
  "dag-imagens",
  "dag-monitor",
  "dag-platform-linux",

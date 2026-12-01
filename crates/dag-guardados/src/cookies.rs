@@ -86,8 +86,14 @@ mod testes {
             let c = ArquivoDeCookies::criar_em(base.path(), "x\ty").unwrap();
             let arq = c.caminho().to_path_buf();
             let pasta = arq.parent().unwrap().to_path_buf();
-            assert_eq!(std::fs::metadata(&arq).unwrap().permissions().mode() & 0o777, 0o600);
-            assert_eq!(std::fs::metadata(&pasta).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(
+                std::fs::metadata(&arq).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                std::fs::metadata(&pasta).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
             assert_eq!(std::fs::read_to_string(&arq).unwrap(), "x\ty");
             (arq, pasta)
         };

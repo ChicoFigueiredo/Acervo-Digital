@@ -107,7 +107,10 @@ pub fn acrescentar_texto(conn: &Connection, id: i64, texto: &str) -> Resultado<(
     } else {
         format!("{atual}\n\n{texto}")
     };
-    conn.execute("UPDATE guardados SET texto = ?2 WHERE id = ?1", params![id, novo])?;
+    conn.execute(
+        "UPDATE guardados SET texto = ?2 WHERE id = ?1",
+        params![id, novo],
+    )?;
     reindexar_texto(conn, id)
 }
 
@@ -116,7 +119,10 @@ pub fn acrescentar_texto(conn: &Connection, id: i64, texto: &str) -> Resultado<(
 /// # Errors
 /// Falha do SQLite.
 pub fn definir_pasta(conn: &Connection, id: i64, pasta: &str) -> Resultado<()> {
-    conn.execute("UPDATE guardados SET pasta = ?2 WHERE id = ?1", params![id, pasta])?;
+    conn.execute(
+        "UPDATE guardados SET pasta = ?2 WHERE id = ?1",
+        params![id, pasta],
+    )?;
     Ok(())
 }
 
@@ -129,7 +135,8 @@ fn transcricao_de(t: &str) -> EstadoTranscricao {
 }
 
 fn tags_de(conn: &Connection, id: i64) -> Resultado<Vec<String>> {
-    let mut st = conn.prepare("SELECT tag FROM guardado_tags WHERE guardado_id = ?1 ORDER BY tag")?;
+    let mut st =
+        conn.prepare("SELECT tag FROM guardado_tags WHERE guardado_id = ?1 ORDER BY tag")?;
     Ok(st
         .query_map([id], |l| l.get(0))?
         .collect::<rusqlite::Result<_>>()?)
@@ -214,7 +221,11 @@ pub fn listar(
     )?;
     let linhas = st
         .query_map(
-            params![estado.map(EstadoGuardado::como_texto), tag, i64::from(limite)],
+            params![
+                estado.map(EstadoGuardado::como_texto),
+                tag,
+                i64::from(limite)
+            ],
             |l| {
                 let e: String = l.get(4)?;
                 let t: String = l.get(5)?;
@@ -393,7 +404,10 @@ pub fn proximos_downloads(conn: &Connection, agora: i64, limite: u32) -> Resulta
 /// # Errors
 /// Falha do SQLite.
 pub fn marcar_baixando(conn: &Connection, id: i64) -> Resultado<()> {
-    conn.execute("UPDATE guardados SET estado = 'baixando' WHERE id = ?1", [id])?;
+    conn.execute(
+        "UPDATE guardados SET estado = 'baixando' WHERE id = ?1",
+        [id],
+    )?;
     Ok(())
 }
 
@@ -518,7 +532,10 @@ pub fn gravar_transcricao(
     segmentos: &[SegmentoTranscricao],
 ) -> Resultado<()> {
     let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM guardado_segmentos WHERE guardado_id = ?1", [id])?;
+    tx.execute(
+        "DELETE FROM guardado_segmentos WHERE guardado_id = ?1",
+        [id],
+    )?;
     tx.execute(
         "DELETE FROM guardados_fts WHERE guardado_id = ?1 AND origem = 'transcricao'",
         [id],
@@ -647,7 +664,10 @@ pub fn proximos_a_sugerir(conn: &Connection, limite: u32) -> Resultado<Vec<i64>>
 /// # Errors
 /// Falha do SQLite.
 pub fn sugestao_feita(conn: &Connection, id: i64) -> Resultado<()> {
-    conn.execute("UPDATE guardados SET sugestao_pendente = 0 WHERE id = ?1", [id])?;
+    conn.execute(
+        "UPDATE guardados SET sugestao_pendente = 0 WHERE id = ?1",
+        [id],
+    )?;
     Ok(())
 }
 
@@ -760,7 +780,12 @@ pub fn buscar(conn: &Connection, termo: &str, limite: u32) -> Resultado<Vec<Acha
 ///
 /// # Errors
 /// Falha do SQLite.
-pub fn gravar_cookies(conn: &Connection, plataforma: &str, cifrado: &[u8], agora: i64) -> Resultado<()> {
+pub fn gravar_cookies(
+    conn: &Connection,
+    plataforma: &str,
+    cifrado: &[u8],
+    agora: i64,
+) -> Resultado<()> {
     conn.execute(
         "INSERT INTO guardados_cookies (plataforma, cifrado, atualizado_em) VALUES (?1, ?2, ?3)
          ON CONFLICT(plataforma) DO UPDATE SET cifrado = ?2, atualizado_em = ?3",

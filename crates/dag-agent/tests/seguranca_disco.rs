@@ -1,8 +1,10 @@
-//! Teste estático de segurança (ADR 0005): o código de produção do workspace só muda o disco
-//! por uma porta, `dag-agent/src/lixeira/fs.rs` (`renameat2` com `RENAME_NOREPLACE` e `mkdir`),
-//! e as outras escritas são só em arquivos do próprio DAG (socket, trava, relatório, unidade
-//! de serviço, atalho, auditoria), nunca em arquivos catalogados. Se alguém acrescentar uma
-//! chamada que apaga, move, sobrescreve ou trunca, este teste falha e obriga a revisão.
+//! Teste estático de segurança (ADR 0005 e 0010): o código de produção do workspace só muda o
+//! disco por duas portas: `dag-agent/src/lixeira/fs.rs` (`renameat2` com `RENAME_NOREPLACE` e
+//! `mkdir`, para a `DAG-Lixeira`) e `dag-guardados/src/pasta.rs` (criar arquivos novos **só
+//! sob a Pasta dos Guardados**, ADR 0010). As outras escritas são só em arquivos do próprio DAG
+//! (socket, trava, relatório, unidade de serviço, atalho, auditoria), nunca em arquivos
+//! catalogados. Se alguém acrescentar uma chamada que apaga, move, sobrescreve ou trunca, este
+//! teste falha e obriga a revisão.
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
@@ -87,6 +89,19 @@ const PERMITIDOS: &[(&str, &[&str])] = &[
     ("dag-calibre/src/calibredb.rs", &["create_dir"]),
     // `fs.rs` da Lixeira é a única porta de mover; ver a verificação dedicada abaixo.
     ("dag-agent/src/lixeira/fs.rs", &["renameat", "create_dir"]),
+    // Pasta dos Guardados (ADR 0010): a única pasta onde o DAG cria arquivos. `pasta.rs` é a
+    // única porta de escrita do crate; ver `a_pasta_dos_guardados_so_escreve_dentro_dela`.
+    (
+        "dag-guardados/src/pasta.rs",
+        &[
+            ".create(true)",
+            ".write(true)",
+            ".truncate(true)",
+            "create_dir",
+            "fs::rename",
+            "rename(",
+        ],
+    ),
 ];
 
 /// Pasta `testes/` declarada como `#[cfg(test)] mod testes;` no módulo pai: só testes.
@@ -212,6 +227,75 @@ fn a_porta_da_lixeira_so_renomeia_sem_substituir() {
             !corpo.contains(proibido),
             "fs.rs não pode conter `{proibido}`"
         );
+    }
+}
+
+#[test]
+fn a_pasta_dos_guardados_so_escreve_dentro_dela() {
+    let raiz = raiz_do_workspace();
+    // Só `pasta.rs` tem permissão de escrita no crate dos Guardados.
+    let com_permissao: Vec<&str> = PERMITIDOS
+        .iter()
+        .map(|(f, _)| *f)
+        .filter(|f| f.starts_with("dag-guardados/"))
+        .collect();
+    assert_eq!(com_permissao, ["dag-guardados/src/pasta.rs"]);
+    // As outras partes do DAG não escrevem na Pasta dos Guardados por conta própria: quem
+    // fala com ela é o `Servico`, que só enxerga a `PastaDosGuardados`.
+    let mut arquivos = Vec::new();
+    arquivos_rs(&raiz.join("dag-guardados/src"), &mut arquivos);
+    assert!(
+        arquivos.len() >= 10,
+        "varredura do crate dos Guardados falhou"
+    );
+
+    let fonte = fs::read_to_string(raiz.join("dag-guardados/src/pasta.rs")).unwrap();
+    let prod = producao(&fonte);
+    let corpo: String = prod.iter().map(|(_, l)| format!("{l}\n")).collect();
+    // Só cria pasta e arquivo novos, reescreve o próprio metadado e renomeia o temporário vizinho:
+    // nada apaga, copia, liga, trunca por comprimento ou escreve em caminho arbitrário.
+    for proibido in [
+        "remove_",
+        "unlink",
+        "set_len",
+        "ftruncate",
+        "fs::write",
+        "File::create",
+        "create_new",
+        "fs::copy",
+        "fs::hard_link",
+        "symlink(",
+        "libc::",
+        "unsafe",
+        "OpenOptions::new().append",
+        "create_dir_all(&",
+    ] {
+        assert!(
+            !corpo.contains(proibido),
+            "pasta.rs não pode conter `{proibido}`"
+        );
+    }
+    // Toda escrita passa pela lista de arquivos do DAG e por subpasta validada.
+    assert!(corpo.contains("ARQUIVOS_GRAVAVEIS.contains(&arquivo)"));
+    assert!(corpo.contains("nome_simples(n)") || corpo.contains("!nome_simples(nome)"));
+    // Os demais arquivos do crate não alteram o disco por conta própria (PROIBIDOS vale neles
+    // pela verificação geral acima); em especial, nada de gravar mídia ou cookie em claro.
+    for a in &arquivos {
+        let rel = a
+            .strip_prefix(&raiz)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "dag-guardados/src/pasta.rs" {
+            continue;
+        }
+        let t: String = producao(&fs::read_to_string(a).unwrap())
+            .iter()
+            .map(|(_, l)| format!("{l}\n"))
+            .collect();
+        for p in ["OpenOptions", "fs::write", "File::create", "create_dir"] {
+            assert!(!t.contains(p), "{rel}: `{p}` fora de pasta.rs");
+        }
     }
 }
 

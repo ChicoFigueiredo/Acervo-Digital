@@ -24,6 +24,7 @@ mod erro;
 mod exibir;
 mod explorar;
 mod finalidade;
+mod guardados;
 pub mod lancar;
 pub mod lixeira;
 pub mod observador;

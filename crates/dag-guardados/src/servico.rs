@@ -90,7 +90,10 @@ impl Dependencias {
 
 impl YtDlp {
     fn new_com(cfg: &Config) -> Self {
-        Self::novo(cfg.ytdlp.clone(), Duration::from_secs(cfg.timeout_download_s))
+        Self::novo(
+            cfg.ytdlp.clone(),
+            Duration::from_secs(cfg.timeout_download_s),
+        )
     }
 }
 
@@ -165,7 +168,14 @@ impl<'c> Servico<'c> {
         agora: i64,
     ) -> Resultado<ResultadoAdicao> {
         let (canonica, plataforma) = analisar(url)?;
-        let ins = db::inserir(self.conn, url.trim(), &canonica, &plataforma, origem_externa, agora)?;
+        let ins = db::inserir(
+            self.conn,
+            url.trim(),
+            &canonica,
+            &plataforma,
+            origem_externa,
+            agora,
+        )?;
         db::acrescentar_texto(self.conn, ins.id, texto)?;
         db::adicionar_tags(self.conn, ins.id, tags)?;
         let info = self.obter(ins.id)?;
@@ -206,6 +216,14 @@ impl<'c> Servico<'c> {
             fonte.confirmar(&confirmar)?;
         }
         Ok(r)
+    }
+
+    /// Um Guardado por inteiro.
+    ///
+    /// # Errors
+    /// [`ErroGuardados::NaoEncontrado`] ou falha de Catálogo.
+    pub fn detalhar(&self, id: i64) -> Resultado<GuardadoInfo> {
+        self.obter(id)
     }
 
     fn obter(&self, id: i64) -> Resultado<GuardadoInfo> {
@@ -268,7 +286,9 @@ impl<'c> Servico<'c> {
             r.pausado = true;
             return Ok(r);
         }
-        r.recuperados = db::recuperar_interrompidos(self.conn, agora)?.try_into().unwrap_or(u32::MAX);
+        r.recuperados = db::recuperar_interrompidos(self.conn, agora)?
+            .try_into()
+            .unwrap_or(u32::MAX);
         for id in db::proximos_downloads(self.conn, agora, limite)? {
             if self.baixar_um(id, agora)? {
                 r.baixados += 1;
@@ -326,8 +346,12 @@ impl<'c> Servico<'c> {
                 Ok(true)
             }
             Err(e) => {
-                let tentativa = usize::try_from(info.tentativas).unwrap_or(usize::MAX).saturating_add(1);
-                let proxima = self.espera_do_backoff(tentativa).map(|s| agora.saturating_add(s));
+                let tentativa = usize::try_from(info.tentativas)
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(1);
+                let proxima = self
+                    .espera_do_backoff(tentativa)
+                    .map(|s| agora.saturating_add(s));
                 db::registrar_falha_download(self.conn, id, e.causa, &e.mensagem, proxima)?;
                 if e.causa == CausaFalha::Login {
                     db::abrir_alerta(
@@ -378,7 +402,14 @@ impl<'c> Servico<'c> {
             Err(e) => {
                 let n = db::tentativas_transcricao(self.conn, id)? + 1;
                 let proxima = (n < self.cfg.max_tentativas_transcricao)
-                    .then(|| self.espera_do_backoff(n as usize).or_else(|| self.cfg.backoff_s.last().map(|s| i64::try_from(*s).unwrap_or(i64::MAX))))
+                    .then(|| {
+                        self.espera_do_backoff(n as usize).or_else(|| {
+                            self.cfg
+                                .backoff_s
+                                .last()
+                                .map(|s| i64::try_from(*s).unwrap_or(i64::MAX))
+                        })
+                    })
                     .flatten()
                     .map(|s| agora.saturating_add(s));
                 db::registrar_falha_transcricao(self.conn, id, &e.0, proxima)?;
@@ -440,7 +471,11 @@ impl<'c> Servico<'c> {
         if info.estado == EstadoGuardado::Removido {
             return Ok(0);
         }
-        let lixeira = self.deps.lixeira.as_ref().ok_or(ErroGuardados::SemLixeira)?;
+        let lixeira = self
+            .deps
+            .lixeira
+            .as_ref()
+            .ok_or(ErroGuardados::SemLixeira)?;
         let mut movidos = 0;
         if let Some(sub) = &info.pasta {
             for arq in self.pasta.arquivos(sub)? {
@@ -462,11 +497,18 @@ impl<'c> Servico<'c> {
     /// # Errors
     /// [`ErroGuardados::SemCofre`] se o Cofre não abrir; [`ErroGuardados::Invalido`] se o texto
     /// não parecer um arquivo de cookies.
-    pub fn definir_cookies(&self, plataforma: &str, conteudo: &str, agora: i64) -> Resultado<usize> {
+    pub fn definir_cookies(
+        &self,
+        plataforma: &str,
+        conteudo: &str,
+        agora: i64,
+    ) -> Resultado<usize> {
         let plataforma = plataforma.trim().to_lowercase();
         if plataforma.is_empty()
             || plataforma.len() > 30
-            || !plataforma.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            || !plataforma
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         {
             return Err(ErroGuardados::Invalido(
                 "a plataforma deve ter só letras, números, `-` e `_` (ex.: instagram)".into(),
@@ -474,7 +516,8 @@ impl<'c> Servico<'c> {
         }
         if !parece_netscape(conteudo) {
             return Err(ErroGuardados::Invalido(
-                "o conteúdo não parece um arquivo de cookies no formato Netscape (cookies.txt)".into(),
+                "o conteúdo não parece um arquivo de cookies no formato Netscape (cookies.txt)"
+                    .into(),
             ));
         }
         let cif = self
@@ -519,8 +562,11 @@ impl<'c> Servico<'c> {
             "transcricao": info.transcricao,
             "ultimo_erro": info.ultimo_erro,
         });
-        self.pasta
-            .gravar(sub, "metadados.json", serde_json::to_string_pretty(&doc)?.as_bytes())
+        self.pasta.gravar(
+            sub,
+            "metadados.json",
+            serde_json::to_string_pretty(&doc)?.as_bytes(),
+        )
     }
 
     /// `transcricao.json` (segmentos) e `transcricao.txt` (legível, com `[hh:mm:ss]`).
@@ -533,8 +579,11 @@ impl<'c> Servico<'c> {
             return Ok(());
         }
         let segs = db::segmentos(self.conn, id)?;
-        self.pasta
-            .gravar(sub, "transcricao.json", serde_json::to_string_pretty(&segs)?.as_bytes())?;
+        self.pasta.gravar(
+            sub,
+            "transcricao.json",
+            serde_json::to_string_pretty(&segs)?.as_bytes(),
+        )?;
         let txt: String = segs
             .iter()
             .map(|s: &SegmentoTranscricao| format!("[{}] {}\n", hms(s.inicio_s), s.texto))

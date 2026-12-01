@@ -79,14 +79,25 @@ pub fn montar_pedido(e: &EntradaSugestao) -> String {
         s.push_str(&format!("Título: {t}\n"));
     }
     if !e.texto_do_usuario.trim().is_empty() {
-        s.push_str(&format!("Texto do usuário: {}\n", e.texto_do_usuario.trim()));
+        s.push_str(&format!(
+            "Texto do usuário: {}\n",
+            e.texto_do_usuario.trim()
+        ));
     }
-    s.push_str(&format!("Transcrição:\n{transc}\n<<<FIM_DADO_NAO_CONFIAVEL>>>\n"));
+    s.push_str(&format!(
+        "Transcrição:\n{transc}\n<<<FIM_DADO_NAO_CONFIAVEL>>>\n"
+    ));
     if !e.tags_atuais.is_empty() {
-        s.push_str(&format!("Tags que já existem (não repita): {}\n", e.tags_atuais.join(", ")));
+        s.push_str(&format!(
+            "Tags que já existem (não repita): {}\n",
+            e.tags_atuais.join(", ")
+        ));
     }
     if !e.tags_recusadas.is_empty() {
-        s.push_str(&format!("Tags que o usuário recusou (não repita): {}\n", e.tags_recusadas.join(", ")));
+        s.push_str(&format!(
+            "Tags que o usuário recusou (não repita): {}\n",
+            e.tags_recusadas.join(", ")
+        ));
     }
     s.push_str(&format!("Sugira até {MAX_TAGS} Tags."));
     s
@@ -122,7 +133,10 @@ impl SugestorDeTags for SugestorIa {
         let r = self
             .cliente
             .chat(
-                &[Mensagem::sistema(SISTEMA), Mensagem::usuario(montar_pedido(e))],
+                &[
+                    Mensagem::sistema(SISTEMA),
+                    Mensagem::usuario(montar_pedido(e)),
+                ],
                 Some(&esquema()),
                 &[],
             )

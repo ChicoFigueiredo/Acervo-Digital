@@ -330,14 +330,30 @@ pub enum AcaoGuardados {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum DadosGuardados {
-    Guardado { guardado: Box<GuardadoInfo> },
-    Lista { itens: Vec<GuardadoResumo> },
-    Busca { achados: Vec<AchadoBusca> },
-    Processado { resumo: ResumoProcessamentoGuardados },
-    Alertas { alertas: Vec<AlertaGuardados> },
-    Config { config: ConfigGuardadosInfo },
-    Cookies { plataformas: Vec<String> },
-    Ok { mensagem: String },
+    Guardado {
+        guardado: Box<GuardadoInfo>,
+    },
+    Lista {
+        itens: Vec<GuardadoResumo>,
+    },
+    Busca {
+        achados: Vec<AchadoBusca>,
+    },
+    Processado {
+        resumo: ResumoProcessamentoGuardados,
+    },
+    Alertas {
+        alertas: Vec<AlertaGuardados>,
+    },
+    Config {
+        config: ConfigGuardadosInfo,
+    },
+    Cookies {
+        plataformas: Vec<String>,
+    },
+    Ok {
+        mensagem: String,
+    },
 }
 
 #[cfg(test)]

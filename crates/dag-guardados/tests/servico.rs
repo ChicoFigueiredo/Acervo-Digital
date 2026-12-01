@@ -72,7 +72,11 @@ printf '{"title":"Corrida histórica","uploader":"Canal F1","duration":125.5,"up
     }
 
     fn binario(&self) -> String {
-        self.dir.path().join("yt-dlp").to_string_lossy().into_owned()
+        self.dir
+            .path()
+            .join("yt-dlp")
+            .to_string_lossy()
+            .into_owned()
     }
 
     fn chamadas(&self) -> Vec<String> {
@@ -89,7 +93,9 @@ printf '{"title":"Corrida histórica","uploader":"Canal F1","duration":125.5,"up
 type Pedidos = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// Servidor HTTP mínimo: responde cada POST com `resposta(n)` (n = ordem do pedido, de 0).
-fn servidor_whisper(resposta: impl Fn(usize) -> (u16, String) + Send + 'static) -> (String, Pedidos) {
+fn servidor_whisper(
+    resposta: impl Fn(usize) -> (u16, String) + Send + 'static,
+) -> (String, Pedidos) {
     let ouvinte = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", ouvinte.local_addr().unwrap());
     let pedidos: Pedidos = Arc::default();
@@ -173,7 +179,10 @@ struct LixeiraFalsa {
 impl Lixeira for LixeiraFalsa {
     fn mover(&self, arquivo: &Path) -> Result<PathBuf, String> {
         let n = self.movidos.lock().unwrap().len();
-        let alvo = self.destino.join(format!("{n}-{}", arquivo.file_name().unwrap().to_string_lossy()));
+        let alvo = self.destino.join(format!(
+            "{n}-{}",
+            arquivo.file_name().unwrap().to_string_lossy()
+        ));
         std::fs::rename(arquivo, &alvo).map_err(|e| e.to_string())?;
         self.movidos.lock().unwrap().push(alvo.clone());
         Ok(alvo)
@@ -214,7 +223,13 @@ impl Cenario {
         std::fs::write(mundo.path().join("intocado/livro.pdf"), "conteudo").unwrap();
         let ytdlp = YtDlpFalso::novo();
         let cfg = Config {
-            pasta: Some(mundo.path().join("guardados").to_string_lossy().into_owned()),
+            pasta: Some(
+                mundo
+                    .path()
+                    .join("guardados")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
             ytdlp: ytdlp.binario(),
             ..Config::default()
         };
@@ -232,7 +247,10 @@ impl Cenario {
 
     fn deps(&self) -> Dependencias {
         Dependencias {
-            baixador: Arc::new(YtDlp::novo(self.ytdlp.binario(), std::time::Duration::from_secs(30))),
+            baixador: Arc::new(YtDlp::novo(
+                self.ytdlp.binario(),
+                std::time::Duration::from_secs(30),
+            )),
             transcritor: None,
             sugestor: None,
             cifrador: None,
@@ -290,11 +308,23 @@ fn adicionar_cria_subpasta_metadados_e_junta_o_mesmo_link() {
     let c = Cenario::novo();
     let s = c.servico(c.deps());
     let a = s
-        .adicionar("https://www.youtube.com/watch?v=abc&utm_source=x", "primeiro texto", &["F1".into()], None, T0)
+        .adicionar(
+            "https://www.youtube.com/watch?v=abc&utm_source=x",
+            "primeiro texto",
+            &["F1".into()],
+            None,
+            T0,
+        )
         .unwrap();
     assert!(a.novo);
     let b = s
-        .adicionar("https://youtu.be/abc?si=zzz", "segundo texto", &["Ferrari".into(), "f1".into()], None, T0 + 5)
+        .adicionar(
+            "https://youtu.be/abc?si=zzz",
+            "segundo texto",
+            &["Ferrari".into(), "f1".into()],
+            None,
+            T0 + 5,
+        )
         .unwrap();
     assert_eq!((b.id, b.novo), (a.id, false));
     let i = info(&c, a.id);
@@ -302,7 +332,11 @@ fn adicionar_cria_subpasta_metadados_e_junta_o_mesmo_link() {
     assert_eq!(i.estado, EstadoGuardado::Pendente);
     assert_eq!(i.tags, vec!["f1", "ferrari"]);
     assert!(i.texto.contains("primeiro texto") && i.texto.contains("segundo texto"));
-    let meta = std::fs::read_to_string(c.pasta().join(format!("{:06}-youtube/metadados.json", a.id))).unwrap();
+    let meta = std::fs::read_to_string(
+        c.pasta()
+            .join(format!("{:06}-youtube/metadados.json", a.id)),
+    )
+    .unwrap();
     let v: serde_json::Value = serde_json::from_str(&meta).unwrap();
     assert_eq!(v["url"], "https://www.youtube.com/watch?v=abc&utm_source=x");
     assert_eq!(v["tags"], serde_json::json!(["f1", "ferrari"]));
@@ -329,7 +363,16 @@ fn fluxo_completo_baixa_transcreve_e_a_busca_acha_o_minuto() {
         ..c.deps()
     };
     let s = c.servico(deps);
-    let id = s.adicionar("https://youtu.be/gv1", "para ver depois", &["corrida".into()], None, T0).unwrap().id;
+    let id = s
+        .adicionar(
+            "https://youtu.be/gv1",
+            "para ver depois",
+            &["corrida".into()],
+            None,
+            T0,
+        )
+        .unwrap()
+        .id;
     let r = s.processar(T0, 10).unwrap();
     assert_eq!((r.baixados, r.transcritos), (1, 1), "{r:?}");
 
@@ -345,15 +388,29 @@ fn fluxo_completo_baixa_transcreve_e_a_busca_acha_o_minuto() {
 
     // O pedido ao serviço seguiu a API OpenAI com verbose_json.
     let p = pedidos.lock().unwrap();
-    assert!(p[0].0.starts_with("POST /v1/audio/transcriptions"), "{}", p[0].0);
+    assert!(
+        p[0].0.starts_with("POST /v1/audio/transcriptions"),
+        "{}",
+        p[0].0
+    );
     let corpo = String::from_utf8_lossy(&p[0].1);
-    for esperado in ["name=\"response_format\"\r\n\r\nverbose_json", "name=\"language\"\r\n\r\npt", "name=\"model\"", "VIDEO"] {
+    for esperado in [
+        "name=\"response_format\"\r\n\r\nverbose_json",
+        "name=\"language\"\r\n\r\npt",
+        "name=\"model\"",
+        "VIDEO",
+    ] {
         assert!(corpo.contains(esperado), "faltou {esperado}");
     }
     drop(p);
 
     // Busca: o termo acha o segmento e o instante dele; sem distinguir maiúsculas nem acentos.
-    for termo in ["Gilles Villeneuve", "gilles villeneuve", "VILLENEUVE gilles", "historia"] {
+    for termo in [
+        "Gilles Villeneuve",
+        "gilles villeneuve",
+        "VILLENEUVE gilles",
+        "historia",
+    ] {
         let achados = db::buscar(c.conn(), termo, 10).unwrap();
         let a = achados
             .iter()
@@ -362,14 +419,25 @@ fn fluxo_completo_baixa_transcreve_e_a_busca_acha_o_minuto() {
         assert_eq!(a.guardado_id, id);
         if termo != "historia" {
             assert_eq!(a.instante_s, Some(61.2), "{termo}");
-            assert!(a.trecho.contains("[Gilles]") || a.trecho.contains("[Villeneuve]"), "{}", a.trecho);
+            assert!(
+                a.trecho.contains("[Gilles]") || a.trecho.contains("[Villeneuve]"),
+                "{}",
+                a.trecho
+            );
         }
         assert_eq!(a.url, "https://youtu.be/gv1");
     }
     // Título, texto do usuário e Tag também são buscáveis, sem instante.
-    for (termo, origem) in [("histórica", OrigemAchado::Titulo), ("depois", OrigemAchado::Texto), ("corrida", OrigemAchado::Tags)] {
+    for (termo, origem) in [
+        ("histórica", OrigemAchado::Titulo),
+        ("depois", OrigemAchado::Texto),
+        ("corrida", OrigemAchado::Tags),
+    ] {
         let a = db::buscar(c.conn(), termo, 10).unwrap();
-        let a = a.iter().find(|a| a.origem == origem).unwrap_or_else(|| panic!("{termo}: {a:?}"));
+        let a = a
+            .iter()
+            .find(|a| a.origem == origem)
+            .unwrap_or_else(|| panic!("{termo}: {a:?}"));
         assert_eq!(a.instante_s, None);
     }
     assert!(db::buscar(c.conn(), "inexistente", 10).unwrap().is_empty());
@@ -381,8 +449,13 @@ fn fluxo_completo_baixa_transcreve_e_a_busca_acha_o_minuto() {
     // Arquivos do Guardado.
     let sub = c.pasta().join(format!("{id:06}-youtube"));
     let txt = std::fs::read_to_string(sub.join("transcricao.txt")).unwrap();
-    assert!(txt.contains("[00:01:01] A história de Gilles Villeneuve"), "{txt}");
-    let tj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(sub.join("transcricao.json")).unwrap()).unwrap();
+    assert!(
+        txt.contains("[00:01:01] A história de Gilles Villeneuve"),
+        "{txt}"
+    );
+    let tj: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(sub.join("transcricao.json")).unwrap())
+            .unwrap();
     assert_eq!(tj[1]["inicio_s"], 61.2);
     assert!(sub.join("midia.mp4").is_file());
 }
@@ -392,7 +465,10 @@ fn falha_de_download_deixa_sem_midia_e_retenta_com_backoff() {
     let c = Cenario::novo();
     c.ytdlp.modo("rede");
     let s = c.servico(c.deps());
-    let id = s.adicionar("https://youtu.be/x1", "texto fica", &[], None, T0).unwrap().id;
+    let id = s
+        .adicionar("https://youtu.be/x1", "texto fica", &[], None, T0)
+        .unwrap()
+        .id;
 
     let r = s.processar(T0, 10).unwrap();
     assert_eq!(r.falhas_download, 1);
@@ -411,13 +487,19 @@ fn falha_de_download_deixa_sem_midia_e_retenta_com_backoff() {
     assert_eq!(info(&c, id).proxima_tentativa, Some(T0 + HORA + 6 * HORA));
     // Terceira falha: 24 h.
     s.processar(T0 + 7 * HORA, 10).unwrap();
-    assert_eq!(info(&c, id).proxima_tentativa, Some(T0 + 7 * HORA + 24 * HORA));
+    assert_eq!(
+        info(&c, id).proxima_tentativa,
+        Some(T0 + 7 * HORA + 24 * HORA)
+    );
     // A rede volta: o próximo vencimento baixa e limpa o erro.
     c.ytdlp.modo("ok");
     let r = s.processar(T0 + 31 * HORA, 10).unwrap();
     assert_eq!(r.baixados, 1);
     let i = info(&c, id);
-    assert_eq!((i.estado, i.tentativas, i.ultimo_erro, i.proxima_tentativa), (EstadoGuardado::ComMidia, 0, None, None));
+    assert_eq!(
+        (i.estado, i.tentativas, i.ultimo_erro, i.proxima_tentativa),
+        (EstadoGuardado::ComMidia, 0, None, None)
+    );
 }
 
 #[test]
@@ -426,12 +508,18 @@ fn esgotado_o_backoff_para_ate_pedirem_retentar() {
     c.cfg.backoff_s = vec![60, 120];
     c.ytdlp.modo("rede");
     let s = c.servico(c.deps());
-    let id = s.adicionar("https://exemplo.org/v/1", "", &[], None, T0).unwrap().id;
+    let id = s
+        .adicionar("https://exemplo.org/v/1", "", &[], None, T0)
+        .unwrap()
+        .id;
     s.processar(T0, 10).unwrap();
     s.processar(T0 + 60, 10).unwrap();
     s.processar(T0 + 180, 10).unwrap();
     let i = info(&c, id);
-    assert_eq!((i.estado, i.tentativas, i.proxima_tentativa), (EstadoGuardado::SemMidia, 3, None));
+    assert_eq!(
+        (i.estado, i.tentativas, i.proxima_tentativa),
+        (EstadoGuardado::SemMidia, 3, None)
+    );
     assert_eq!(s.processar(T0 + 10_000_000, 10).unwrap().falhas_download, 0);
     assert_eq!(c.ytdlp.chamadas().len(), 3);
     c.ytdlp.modo("ok");
@@ -444,9 +532,15 @@ fn falha_de_login_vira_alerta_e_cookie_novo_resolve_sem_vazar() {
     let c = Cenario::novo();
     c.ytdlp.modo("login");
     let cofre = Arc::new(CofreFalso { disponivel: true });
-    let deps = Dependencias { cifrador: Some(cofre), ..c.deps() };
+    let deps = Dependencias {
+        cifrador: Some(cofre),
+        ..c.deps()
+    };
     let s = c.servico(deps);
-    let id = s.adicionar("https://www.instagram.com/reel/AbC/", "reel", &[], None, T0).unwrap().id;
+    let id = s
+        .adicionar("https://www.instagram.com/reel/AbC/", "reel", &[], None, T0)
+        .unwrap()
+        .id;
     s.processar(T0, 10).unwrap();
     let i = info(&c, id);
     assert_eq!(i.causa_erro, Some(CausaFalha::Login));
@@ -456,16 +550,37 @@ fn falha_de_login_vira_alerta_e_cookie_novo_resolve_sem_vazar() {
     s.processar(T0 + HORA, 10).unwrap();
     let alertas = db::alertas_abertos(c.conn()).unwrap();
     assert_eq!(alertas.len(), 1);
-    assert_eq!((alertas[0].plataforma.as_str(), alertas[0].causa, alertas[0].guardado_id), ("instagram", CausaFalha::Login, Some(id)));
+    assert_eq!(
+        (
+            alertas[0].plataforma.as_str(),
+            alertas[0].causa,
+            alertas[0].guardado_id
+        ),
+        ("instagram", CausaFalha::Login, Some(id))
+    );
 
     // Cookies novos: cifrados no Catálogo (nunca em claro), alerta resolvido, retentativa já.
-    let cookies = "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tSEGREDO123\n";
-    assert!(s.definir_cookies("instagram", "sessionid=abc", T0 + 2 * HORA).is_err(), "formato inválido");
-    assert_eq!(s.definir_cookies("Instagram", cookies, T0 + 2 * HORA).unwrap(), 1);
+    let cookies =
+        "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tSEGREDO123\n";
+    assert!(
+        s.definir_cookies("instagram", "sessionid=abc", T0 + 2 * HORA)
+            .is_err(),
+        "formato inválido"
+    );
+    assert_eq!(
+        s.definir_cookies("Instagram", cookies, T0 + 2 * HORA)
+            .unwrap(),
+        1
+    );
     assert!(db::alertas_abertos(c.conn()).unwrap().is_empty());
-    let blob = db::ler_cookies_cifrados(c.conn(), "instagram").unwrap().unwrap();
+    let blob = db::ler_cookies_cifrados(c.conn(), "instagram")
+        .unwrap()
+        .unwrap();
     assert!(!String::from_utf8_lossy(&blob).contains("SEGREDO123"));
-    assert_eq!(db::plataformas_com_cookies(c.conn()).unwrap(), vec!["instagram"]);
+    assert_eq!(
+        db::plataformas_com_cookies(c.conn()).unwrap(),
+        vec!["instagram"]
+    );
     assert_eq!(info(&c, id).proxima_tentativa, Some(T0 + 2 * HORA));
 
     c.ytdlp.modo("ok");
@@ -476,12 +591,16 @@ fn falha_de_login_vira_alerta_e_cookie_novo_resolve_sem_vazar() {
     let (caminho, resto) = campo.split_once(":600:").expect(campo);
     assert_eq!(resto, "1", "o cookie chegou ao yt-dlp");
     assert!(!Path::new(caminho).exists(), "arquivo de cookies apagado");
-    assert!(!Path::new(caminho).parent().unwrap().exists(), "pasta privada apagada");
+    assert!(
+        !Path::new(caminho).parent().unwrap().exists(),
+        "pasta privada apagada"
+    );
     // Nem na pasta dos Guardados, nem no metadados.json.
     for f in arvore(&c.pasta()) {
         assert!(!f.contains("cookie"), "{f}");
     }
-    let meta = std::fs::read_to_string(c.pasta().join(format!("{id:06}-instagram/metadados.json"))).unwrap();
+    let meta = std::fs::read_to_string(c.pasta().join(format!("{id:06}-instagram/metadados.json")))
+        .unwrap();
     assert!(!meta.contains("SEGREDO123"));
 }
 
@@ -490,9 +609,18 @@ fn cookies_exigem_cofre_disponivel() {
     let c = Cenario::novo();
     let cookies = ".instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tx\n";
     let sem = c.servico(c.deps());
-    assert!(matches!(sem.definir_cookies("instagram", cookies, T0), Err(ErroGuardados::SemCofre)));
-    let trancado = c.servico(Dependencias { cifrador: Some(Arc::new(CofreFalso { disponivel: false })), ..c.deps() });
-    assert!(matches!(trancado.definir_cookies("instagram", cookies, T0), Err(ErroGuardados::SemCofre)));
+    assert!(matches!(
+        sem.definir_cookies("instagram", cookies, T0),
+        Err(ErroGuardados::SemCofre)
+    ));
+    let trancado = c.servico(Dependencias {
+        cifrador: Some(Arc::new(CofreFalso { disponivel: false })),
+        ..c.deps()
+    });
+    assert!(matches!(
+        trancado.definir_cookies("instagram", cookies, T0),
+        Err(ErroGuardados::SemCofre)
+    ));
     assert!(db::plataformas_com_cookies(c.conn()).unwrap().is_empty());
 }
 
@@ -500,9 +628,16 @@ fn cookies_exigem_cofre_disponivel() {
 fn download_interrompido_recomeca_ao_retomar() {
     let c = Cenario::novo();
     let s = c.servico(c.deps());
-    let id = s.adicionar("https://youtu.be/q", "", &[], None, T0).unwrap().id;
+    let id = s
+        .adicionar("https://youtu.be/q", "", &[], None, T0)
+        .unwrap()
+        .id;
     db::marcar_baixando(c.conn(), id).unwrap(); // o agente caiu no meio
-    assert!(db::proximos_downloads(c.conn(), T0 + 10, 10).unwrap().is_empty());
+    assert!(
+        db::proximos_downloads(c.conn(), T0 + 10, 10)
+            .unwrap()
+            .is_empty()
+    );
     let r = s.processar(T0 + 10, 10).unwrap();
     assert_eq!((r.recuperados, r.baixados), (1, 1));
 }
@@ -510,23 +645,57 @@ fn download_interrompido_recomeca_ao_retomar() {
 #[test]
 fn transcricao_tenta_de_novo_e_depois_desiste() {
     let mut c = Cenario::novo();
-    let (url, pedidos) = servidor_whisper(|n| if n < 1 { (503, "ocupado".into()) } else { (200, resposta_verbose()) });
-    let t: Arc<dyn Transcritor> = Arc::new(HttpTranscritor::novo(&url, "m", None, None, std::time::Duration::from_secs(10)));
-    let s = c.servico(Dependencias { transcritor: Some(t), ..c.deps() });
-    let id = s.adicionar("https://youtu.be/t", "", &[], None, T0).unwrap().id;
+    let (url, pedidos) = servidor_whisper(|n| {
+        if n < 1 {
+            (503, "ocupado".into())
+        } else {
+            (200, resposta_verbose())
+        }
+    });
+    let t: Arc<dyn Transcritor> = Arc::new(HttpTranscritor::novo(
+        &url,
+        "m",
+        None,
+        None,
+        std::time::Duration::from_secs(10),
+    ));
+    let s = c.servico(Dependencias {
+        transcritor: Some(t),
+        ..c.deps()
+    });
+    let id = s
+        .adicionar("https://youtu.be/t", "", &[], None, T0)
+        .unwrap()
+        .id;
     let r = s.processar(T0, 10).unwrap();
     assert_eq!((r.baixados, r.transcritos, r.falhas_transcricao), (1, 0, 1));
     assert_eq!(info(&c, id).transcricao, EstadoTranscricao::Pendente);
-    assert_eq!(s.processar(T0 + 10, 10).unwrap().transcritos, 0, "ainda no backoff");
+    assert_eq!(
+        s.processar(T0 + 10, 10).unwrap().transcritos,
+        0,
+        "ainda no backoff"
+    );
     assert_eq!(s.processar(T0 + HORA, 10).unwrap().transcritos, 1);
     assert_eq!(pedidos.lock().unwrap().len(), 2);
 
     // Serviço que nunca responde bem: desiste depois do máximo de tentativas.
     c.cfg.max_tentativas_transcricao = 2;
     let (url2, _) = servidor_whisper(|_| (500, "erro".into()));
-    let t2: Arc<dyn Transcritor> = Arc::new(HttpTranscritor::novo(&url2, "m", None, None, std::time::Duration::from_secs(10)));
-    let s2 = c.servico(Dependencias { transcritor: Some(t2), ..c.deps() });
-    let id2 = s2.adicionar("https://youtu.be/t2", "", &[], None, T0).unwrap().id;
+    let t2: Arc<dyn Transcritor> = Arc::new(HttpTranscritor::novo(
+        &url2,
+        "m",
+        None,
+        None,
+        std::time::Duration::from_secs(10),
+    ));
+    let s2 = c.servico(Dependencias {
+        transcritor: Some(t2),
+        ..c.deps()
+    });
+    let id2 = s2
+        .adicionar("https://youtu.be/t2", "", &[], None, T0)
+        .unwrap()
+        .id;
     s2.processar(T0, 10).unwrap();
     s2.processar(T0 + HORA, 10).unwrap();
     assert_eq!(info(&c, id2).transcricao, EstadoTranscricao::Desistiu);
@@ -537,17 +706,31 @@ fn tags_sugeridas_so_valem_depois_de_aceitas_e_recusadas_nao_voltam() {
     let c = Cenario::novo();
     let (url, _) = servidor_whisper(|_| (200, resposta_verbose()));
     let sug = Arc::new(SugestorFalso {
-        tags: vec!["Fórmula 1".into(), "Gilles Villeneuve".into(), "ferrari".into(), "corrida".into()],
+        tags: vec![
+            "Fórmula 1".into(),
+            "Gilles Villeneuve".into(),
+            "ferrari".into(),
+            "corrida".into(),
+        ],
         chamadas: Mutex::default(),
         fora_do_ar: false,
     });
     let deps = Dependencias {
-        transcritor: Some(Arc::new(HttpTranscritor::novo(&url, "m", None, None, std::time::Duration::from_secs(10)))),
+        transcritor: Some(Arc::new(HttpTranscritor::novo(
+            &url,
+            "m",
+            None,
+            None,
+            std::time::Duration::from_secs(10),
+        ))),
         sugestor: Some(sug.clone()),
         ..c.deps()
     };
     let s = c.servico(deps);
-    let id = s.adicionar("https://youtu.be/s", "", &["corrida".into()], None, T0).unwrap().id;
+    let id = s
+        .adicionar("https://youtu.be/s", "", &["corrida".into()], None, T0)
+        .unwrap()
+        .id;
     let r = s.processar(T0, 10).unwrap();
     assert_eq!(r.tags_sugeridas, 1);
 
@@ -559,29 +742,57 @@ fn tags_sugeridas_so_valem_depois_de_aceitas_e_recusadas_nao_voltam() {
     // Sugeridas não são Tags: não aparecem em `tags` nem na busca por Tag.
     let i = info(&c, id);
     assert_eq!(i.tags, vec!["corrida"]);
-    assert_eq!(i.tags_sugeridas, vec!["ferrari", "fórmula 1", "gilles villeneuve"]);
-    assert!(db::buscar(c.conn(), "ferrari", 10).unwrap().iter().all(|a| a.origem != OrigemAchado::Tags));
+    assert_eq!(
+        i.tags_sugeridas,
+        vec!["ferrari", "fórmula 1", "gilles villeneuve"]
+    );
+    assert!(
+        db::buscar(c.conn(), "ferrari", 10)
+            .unwrap()
+            .iter()
+            .all(|a| a.origem != OrigemAchado::Tags)
+    );
 
     // Aceitar uma: vira Tag e entra no metadados.json e na busca por Tag.
-    assert_eq!(s.aceitar_tags(id, &["Ferrari".into()], T0 + 1).unwrap(), vec!["ferrari"]);
+    assert_eq!(
+        s.aceitar_tags(id, &["Ferrari".into()], T0 + 1).unwrap(),
+        vec!["ferrari"]
+    );
     // Recusar outra: some das sugeridas.
-    assert_eq!(s.recusar_tags(id, &["fórmula 1".into()], T0 + 2).unwrap(), vec!["fórmula 1"]);
+    assert_eq!(
+        s.recusar_tags(id, &["fórmula 1".into()], T0 + 2).unwrap(),
+        vec!["fórmula 1"]
+    );
     let i = info(&c, id);
     assert_eq!(i.tags, vec!["corrida", "ferrari"]);
     assert_eq!(i.tags_sugeridas, vec!["gilles villeneuve"]);
-    assert!(db::buscar(c.conn(), "ferrari", 10).unwrap().iter().any(|a| a.origem == OrigemAchado::Tags));
-    let meta = std::fs::read_to_string(c.pasta().join(format!("{id:06}-youtube/metadados.json"))).unwrap();
+    assert!(
+        db::buscar(c.conn(), "ferrari", 10)
+            .unwrap()
+            .iter()
+            .any(|a| a.origem == OrigemAchado::Tags)
+    );
+    let meta =
+        std::fs::read_to_string(c.pasta().join(format!("{id:06}-youtube/metadados.json"))).unwrap();
     assert!(meta.contains("\"ferrari\""));
 
     // Pedir sugestões de novo: a recusada não volta, a aceita não é proposta outra vez.
-    c.conn().execute("UPDATE guardados SET sugestao_pendente = 1", []).unwrap();
+    c.conn()
+        .execute("UPDATE guardados SET sugestao_pendente = 1", [])
+        .unwrap();
     s.processar(T0 + 3, 10).unwrap();
     let i = info(&c, id);
     assert_eq!(i.tags_sugeridas, vec!["gilles villeneuve"]);
-    assert_eq!(sug.chamadas.lock().unwrap()[1].tags_recusadas, vec!["fórmula 1"]);
+    assert_eq!(
+        sug.chamadas.lock().unwrap()[1].tags_recusadas,
+        vec!["fórmula 1"]
+    );
 
     // Aceitar todas (lista vazia).
-    assert_eq!(s.aceitar_tags(id, &[], T0 + 4).unwrap(), vec!["gilles villeneuve"]);
+    assert_eq!(
+        s.aceitar_tags(id, &[], T0 + 4).unwrap(),
+        vec!["gilles villeneuve"]
+    );
     assert!(info(&c, id).tags_sugeridas.is_empty());
 }
 
@@ -589,17 +800,34 @@ fn tags_sugeridas_so_valem_depois_de_aceitas_e_recusadas_nao_voltam() {
 fn sem_ia_ou_com_a_chave_ia_pausada_segue_sem_sugestao_e_retoma_depois() {
     let c = Cenario::novo();
     let (url, _) = servidor_whisper(|_| (200, resposta_verbose()));
-    let sug = Arc::new(SugestorFalso { tags: vec!["automobilismo".into()], chamadas: Mutex::default(), fora_do_ar: false });
+    let sug = Arc::new(SugestorFalso {
+        tags: vec!["automobilismo".into()],
+        chamadas: Mutex::default(),
+        fora_do_ar: false,
+    });
     let mk = || Dependencias {
-        transcritor: Some(Arc::new(HttpTranscritor::novo(&url, "m", None, None, std::time::Duration::from_secs(10)))),
+        transcritor: Some(Arc::new(HttpTranscritor::novo(
+            &url,
+            "m",
+            None,
+            None,
+            std::time::Duration::from_secs(10),
+        ))),
         sugestor: Some(sug.clone()),
         ..c.deps()
     };
     let s = c.servico(mk());
-    let id = s.adicionar("https://youtu.be/ia", "", &[], None, T0).unwrap().id;
+    let id = s
+        .adicionar("https://youtu.be/ia", "", &[], None, T0)
+        .unwrap()
+        .id;
     db::definir_chave(c.conn(), "ia", true).unwrap();
     let r = s.processar(T0, 10).unwrap();
-    assert_eq!((r.baixados, r.transcritos, r.tags_sugeridas), (1, 1, 0), "o resto segue sem IA");
+    assert_eq!(
+        (r.baixados, r.transcritos, r.tags_sugeridas),
+        (1, 1, 0),
+        "o resto segue sem IA"
+    );
     assert!(sug.chamadas.lock().unwrap().is_empty());
     assert!(info(&c, id).tags_sugeridas.is_empty());
     db::definir_chave(c.conn(), "ia", false).unwrap();
@@ -607,11 +835,28 @@ fn sem_ia_ou_com_a_chave_ia_pausada_segue_sem_sugestao_e_retoma_depois() {
     assert_eq!(info(&c, id).tags_sugeridas, vec!["automobilismo"]);
 
     // IA fora do ar: nada quebra e a etapa continua pendente.
-    let fora = Arc::new(SugestorFalso { tags: vec![], chamadas: Mutex::default(), fora_do_ar: true });
-    let s2 = c.servico(Dependencias { sugestor: Some(fora), ..mk() });
-    let id2 = s2.adicionar("https://youtu.be/ia2", "", &[], None, T0).unwrap().id;
+    let fora = Arc::new(SugestorFalso {
+        tags: vec![],
+        chamadas: Mutex::default(),
+        fora_do_ar: true,
+    });
+    let s2 = c.servico(Dependencias {
+        sugestor: Some(fora),
+        ..mk()
+    });
+    let id2 = s2
+        .adicionar("https://youtu.be/ia2", "", &[], None, T0)
+        .unwrap()
+        .id;
     assert_eq!(s2.processar(T0 + 2, 10).unwrap().tags_sugeridas, 0);
-    let pendente: i64 = c.conn().query_row("SELECT sugestao_pendente FROM guardados WHERE id = ?1", [id2], |l| l.get(0)).unwrap();
+    let pendente: i64 = c
+        .conn()
+        .query_row(
+            "SELECT sugestao_pendente FROM guardados WHERE id = ?1",
+            [id2],
+            |l| l.get(0),
+        )
+        .unwrap();
     assert_eq!(pendente, 1);
 }
 
@@ -620,7 +865,10 @@ fn chave_guardados_pausada_congela_o_trabalho_mas_adicionar_continua() {
     let c = Cenario::novo();
     let s = c.servico(c.deps());
     db::definir_chave(c.conn(), "guardados", true).unwrap();
-    let id = s.adicionar("https://youtu.be/p", "", &[], None, T0).unwrap().id;
+    let id = s
+        .adicionar("https://youtu.be/p", "", &[], None, T0)
+        .unwrap()
+        .id;
     let r = s.processar(T0, 10).unwrap();
     assert!(r.pausado);
     assert_eq!(info(&c, id).estado, EstadoGuardado::Pendente);
@@ -633,24 +881,55 @@ fn chave_guardados_pausada_congela_o_trabalho_mas_adicionar_continua() {
 fn remover_move_tudo_para_a_lixeira_e_tira_da_busca() {
     let c = Cenario::novo();
     let lix = tempfile::tempdir().unwrap();
-    let lixeira = Arc::new(LixeiraFalsa { destino: lix.path().to_path_buf(), movidos: Mutex::default() });
-    let s = c.servico(Dependencias { lixeira: Some(lixeira.clone()), ..c.deps() });
-    let id = s.adicionar("https://youtu.be/r", "palavraunica", &["a".into()], None, T0).unwrap().id;
+    let lixeira = Arc::new(LixeiraFalsa {
+        destino: lix.path().to_path_buf(),
+        movidos: Mutex::default(),
+    });
+    let s = c.servico(Dependencias {
+        lixeira: Some(lixeira.clone()),
+        ..c.deps()
+    });
+    let id = s
+        .adicionar(
+            "https://youtu.be/r",
+            "palavraunica",
+            &["a".into()],
+            None,
+            T0,
+        )
+        .unwrap()
+        .id;
     s.processar(T0, 10).unwrap();
     assert_eq!(db::buscar(c.conn(), "palavraunica", 10).unwrap().len(), 1);
-    let antes = arvore(&c.pasta()).iter().filter(|f| f.contains(':')).count();
+    let antes = arvore(&c.pasta())
+        .iter()
+        .filter(|f| f.contains(':'))
+        .count();
     assert!(antes >= 3, "midia, info.json e metadados");
 
     assert_eq!(s.remover(id).unwrap(), antes);
-    assert_eq!(std::fs::read_dir(lix.path()).unwrap().count(), antes, "tudo foi movido, nada apagado");
-    assert_eq!(arvore(&c.pasta()).iter().filter(|f| f.contains(':')).count(), 0);
+    assert_eq!(
+        std::fs::read_dir(lix.path()).unwrap().count(),
+        antes,
+        "tudo foi movido, nada apagado"
+    );
+    assert_eq!(
+        arvore(&c.pasta())
+            .iter()
+            .filter(|f| f.contains(':'))
+            .count(),
+        0
+    );
     assert_eq!(info(&c, id).estado, EstadoGuardado::Removido);
     assert!(db::buscar(c.conn(), "palavraunica", 10).unwrap().is_empty());
     assert!(db::listar(c.conn(), None, None, 10).unwrap().is_empty());
     assert_eq!(s.remover(id).unwrap(), 0, "idempotente");
     // Sem Lixeira, recusa.
     let s2 = c.servico(c.deps());
-    let id2 = s2.adicionar("https://youtu.be/r2", "", &[], None, T0).unwrap().id;
+    let id2 = s2
+        .adicionar("https://youtu.be/r2", "", &[], None, T0)
+        .unwrap()
+        .id;
     assert!(matches!(s2.remover(id2), Err(ErroGuardados::SemLixeira)));
 }
 
@@ -660,25 +939,53 @@ fn escreve_somente_dentro_da_pasta_dos_guardados() {
     let (url, _) = servidor_whisper(|_| (200, resposta_verbose()));
     let lix = tempfile::tempdir().unwrap();
     let deps = Dependencias {
-        transcritor: Some(Arc::new(HttpTranscritor::novo(&url, "m", None, None, std::time::Duration::from_secs(10)))),
-        sugestor: Some(Arc::new(SugestorFalso { tags: vec!["x".into()], chamadas: Mutex::default(), fora_do_ar: false })),
+        transcritor: Some(Arc::new(HttpTranscritor::novo(
+            &url,
+            "m",
+            None,
+            None,
+            std::time::Duration::from_secs(10),
+        ))),
+        sugestor: Some(Arc::new(SugestorFalso {
+            tags: vec!["x".into()],
+            chamadas: Mutex::default(),
+            fora_do_ar: false,
+        })),
         cifrador: Some(Arc::new(CofreFalso { disponivel: true })),
-        lixeira: Some(Arc::new(LixeiraFalsa { destino: lix.path().to_path_buf(), movidos: Mutex::default() })),
+        lixeira: Some(Arc::new(LixeiraFalsa {
+            destino: lix.path().to_path_buf(),
+            movidos: Mutex::default(),
+        })),
         ..c.deps()
     };
     let s = c.servico(deps);
     let fora_antes = arvore(&c.mundo.path().join("intocado"));
-    let mundo_antes: BTreeSet<String> = arvore(c.mundo.path()).into_iter().filter(|f| !f.starts_with("guardados")).collect();
-    let a = s.adicionar("https://youtu.be/w1", "t", &["a".into()], None, T0).unwrap().id;
-    let b = s.adicionar("https://youtu.be/w2", "t", &[], None, T0).unwrap().id;
+    let mundo_antes: BTreeSet<String> = arvore(c.mundo.path())
+        .into_iter()
+        .filter(|f| !f.starts_with("guardados"))
+        .collect();
+    let a = s
+        .adicionar("https://youtu.be/w1", "t", &["a".into()], None, T0)
+        .unwrap()
+        .id;
+    let b = s
+        .adicionar("https://youtu.be/w2", "t", &[], None, T0)
+        .unwrap()
+        .id;
     c.ytdlp.modo("ok");
     s.processar(T0, 10).unwrap();
     s.aceitar_tags(a, &[], T0).unwrap();
     s.adicionar_tags(b, &["z".into()]).unwrap();
     s.remover(b).unwrap();
     assert_eq!(arvore(&c.mundo.path().join("intocado")), fora_antes);
-    let mundo_depois: BTreeSet<String> = arvore(c.mundo.path()).into_iter().filter(|f| !f.starts_with("guardados")).collect();
-    assert_eq!(mundo_depois, mundo_antes, "nada fora da Pasta dos Guardados mudou");
+    let mundo_depois: BTreeSet<String> = arvore(c.mundo.path())
+        .into_iter()
+        .filter(|f| !f.starts_with("guardados"))
+        .collect();
+    assert_eq!(
+        mundo_depois, mundo_antes,
+        "nada fora da Pasta dos Guardados mudou"
+    );
     // Dentro da pasta só há subpastas de Guardados.
     for f in arvore(&c.pasta()) {
         assert!(f.starts_with("0000"), "{f}");
@@ -689,30 +996,67 @@ fn escreve_somente_dentro_da_pasta_dos_guardados() {
 fn ingerir_confirma_o_que_gravou_e_nao_trava_em_link_ruim() {
     let c = Cenario::novo();
     let s = c.servico(c.deps());
-    let envio = |id: &str, url: &str| Envio { id: id.into(), url: url.into(), texto: format!("texto {id}"), tags: vec!["ig".into()] };
+    let envio = |id: &str, url: &str| Envio {
+        id: id.into(),
+        url: url.into(),
+        texto: format!("texto {id}"),
+        tags: vec!["ig".into()],
+    };
     let mut fonte = FonteEmMemoria::novo(vec![
         envio("e1", "https://youtu.be/i1"),
         envio("e2", "https://www.youtube.com/watch?v=i1&utm_x=1"),
         envio("e3", "isto não é link"),
     ]);
     let r = s.ingerir(&mut fonte, T0).unwrap();
-    assert_eq!((r.novos, r.repetidos, r.rejeitados, r.adiados), (1, 1, 1, 0));
+    assert_eq!(
+        (r.novos, r.repetidos, r.rejeitados, r.adiados),
+        (1, 1, 1, 0)
+    );
     assert_eq!(fonte.confirmados().len(), 3);
     assert_eq!(fonte.restantes(), 0);
     let todos = db::listar(c.conn(), None, None, 10).unwrap();
     assert_eq!(todos.len(), 1);
-    assert!(db::obter(c.conn(), todos[0].id).unwrap().unwrap().texto.contains("texto e2"));
+    assert!(
+        db::obter(c.conn(), todos[0].id)
+            .unwrap()
+            .unwrap()
+            .texto
+            .contains("texto e2")
+    );
 }
 
 #[test]
 fn listar_filtra_por_estado_e_tag() {
     let c = Cenario::novo();
     let s = c.servico(c.deps());
-    let a = s.adicionar("https://youtu.be/l1", "", &["x".into()], None, T0).unwrap().id;
-    let _b = s.adicionar("https://youtu.be/l2", "", &["y".into()], None, T0 + 1).unwrap().id;
+    let a = s
+        .adicionar("https://youtu.be/l1", "", &["x".into()], None, T0)
+        .unwrap()
+        .id;
+    let _b = s
+        .adicionar("https://youtu.be/l2", "", &["y".into()], None, T0 + 1)
+        .unwrap()
+        .id;
     c.ytdlp.modo("rede");
     s.processar(T0 + 1, 10).unwrap();
-    assert_eq!(db::listar(c.conn(), Some(EstadoGuardado::SemMidia), None, 10).unwrap().len(), 2);
-    assert_eq!(db::listar(c.conn(), None, Some("X"), 10).unwrap().iter().map(|g| g.id).collect::<Vec<_>>(), vec![a]);
-    assert_eq!(db::listar(c.conn(), Some(EstadoGuardado::ComMidia), None, 10).unwrap().len(), 0);
+    assert_eq!(
+        db::listar(c.conn(), Some(EstadoGuardado::SemMidia), None, 10)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        db::listar(c.conn(), None, Some("X"), 10)
+            .unwrap()
+            .iter()
+            .map(|g| g.id)
+            .collect::<Vec<_>>(),
+        vec![a]
+    );
+    assert_eq!(
+        db::listar(c.conn(), Some(EstadoGuardado::ComMidia), None, 10)
+            .unwrap()
+            .len(),
+        0
+    );
 }

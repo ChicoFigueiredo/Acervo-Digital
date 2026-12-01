@@ -12,6 +12,7 @@
 //! O cookie em claro nunca vai ao Catálogo, a log, à Pasta dos Guardados nem à linha de comando.
 
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use tempfile::{NamedTempFile, TempDir};
@@ -48,6 +49,8 @@ impl ArquivoDeCookies {
         let pasta = tempfile::Builder::new()
             .prefix("dag-guardados-")
             .tempdir_in(base)?;
+        // O `tempdir` herda a umask (em geral 0755): fecha a pasta antes de criar o arquivo.
+        std::fs::set_permissions(pasta.path(), std::fs::Permissions::from_mode(0o700))?;
         let mut arquivo = NamedTempFile::new_in(pasta.path())?;
         arquivo.write_all(conteudo.as_bytes())?;
         arquivo.flush()?;
@@ -75,7 +78,6 @@ pub fn parece_netscape(conteudo: &str) -> bool {
 #[cfg(test)]
 mod testes {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn arquivo_0600_em_pasta_0700_e_some_ao_soltar() {

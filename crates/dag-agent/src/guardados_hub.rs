@@ -179,12 +179,13 @@ fn laco_caixa(f: &Arc<dyn FonteHub>, hub: &Arc<Hub>, cad: CadenciaGuardados, sin
             dormir(f.as_ref(), Duration::from_secs(2).min(cad.espera));
             continue;
         };
-        if fila.pausada {
+        // A lista de Tags sobe logo que o Hub está configurado, mesmo vazia ou com a Chave pausada.
+        let tags = publicar_tags_se_mudou(f.as_ref(), hub, &mut tags_publicadas);
+        if fila.pausada && tags.is_ok() {
             dormir(f.as_ref(), Duration::from_secs(2).min(cad.espera));
             continue;
         }
-        let r = publicar_tags_se_mudou(f.as_ref(), hub, &mut tags_publicadas)
-            .and_then(|()| uma_rodada_da_caixa(f.as_ref(), hub, cad, sinal));
+        let r = tags.and_then(|()| uma_rodada_da_caixa(f.as_ref(), hub, cad, sinal));
         match r {
             Ok(()) => {
                 falhas = 0;

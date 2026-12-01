@@ -486,6 +486,7 @@ pub fn texto(d: &DadosGuardados) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod testes {
     use super::*;
 

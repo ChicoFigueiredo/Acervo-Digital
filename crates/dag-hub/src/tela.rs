@@ -4,6 +4,7 @@
 //! A Tela é sempre inteira; `version` e `generatedAt` entram na publicação, não aqui, para que
 //! "mudou?" compare só o conteúdo.
 
+use dag_core::formato::inteiro_pt_br;
 use dag_core::{EstadoExecucao, PapelRegistro, StatusExecucao};
 use serde_json::{Value, json};
 
@@ -18,19 +19,24 @@ const MAX_ITENS_LISTA: usize = 20;
 /// Conteúdo da Tela, sem `version` nem `generatedAt`.
 #[must_use]
 pub fn montar(inst: &Instantaneo) -> Value {
-    let mut componentes = vec![
+    // Ordem pedida pelo Chico: o progresso no topo, como no dag-app; a Fila de Serviço por último.
+    let mut componentes = Vec::new();
+    if let Some(s) = secao_progresso(inst) {
+        componentes.push(s);
+    }
+    componentes.extend([
         secao_biblioteca(inst),
         secao_catalogo(inst),
         secao_varredura(inst),
         secao_chaves(&inst.chaves),
-        secao_pedidos(inst),
-    ];
+    ]);
     if let Some(g) = &inst.guardados {
         componentes.push(crate::tela_guardados::secao_visao_geral(g));
     }
     if let Some(s) = secao_trabalhos(inst) {
         componentes.push(s);
     }
+    componentes.push(secao_pedidos(inst));
     json!({
         "schemaVersion": 1,
         "screenId": TELA_VISAO_GERAL,
@@ -244,6 +250,74 @@ fn status_da_execucao(e: &StatusExecucao) -> &'static str {
     }
 }
 
+/// Barra de progresso (0 a 100 %), sempre na banda "ok": quem avança não está em alerta.
+fn barra(id: &str, rotulo: &str, feitos: u64, total: u64, legenda: &str) -> Value {
+    #[allow(clippy::cast_precision_loss)]
+    let pct = (feitos.min(total) as f64 / total as f64 * 1000.0).round() / 10.0;
+    json!({
+        "type": "metric", "id": id, "label": rotulo,
+        "value": pct, "unit": "%", "max": 100, "band": "ok",
+        "caption": truncar(legenda, 200),
+    })
+}
+
+/// O topo da Tela: o progresso da curadoria do acervo e o do hash da última varredura.
+fn secao_progresso(inst: &Instantaneo) -> Option<Value> {
+    let mut f: Vec<Value> = Vec::new();
+    if let Some(r) = &inst.resumo_biblioteca {
+        let c = &r.fila;
+        let total = n(c.pendentes)
+            + n(c.em_andamento)
+            + n(c.concluidos)
+            + n(c.falhos)
+            + n(c.excecoes)
+            + n(c.aguardando_ia);
+        if total > 0 {
+            f.push(barra(
+                "progresso-acervo",
+                "Curadoria do acervo",
+                n(c.concluidos),
+                total,
+                &format!(
+                    "{} de {} concluídos",
+                    inteiro_pt_br(n(c.concluidos)),
+                    inteiro_pt_br(total)
+                ),
+            ));
+        }
+    }
+    if let Some(e) = inst.ultima_execucao()
+        && let Some(h) = &e.hash
+    {
+        let total = h.arquivos_hasheados + h.arquivos_pendentes;
+        if total > 0 {
+            let raizes = if e.raizes.is_empty() {
+                "todas as Raízes".to_string()
+            } else {
+                e.raizes.join(", ")
+            };
+            let andamento = if e.estado == EstadoExecucao::EmAndamento {
+                "em andamento"
+            } else {
+                "encerrada"
+            };
+            f.push(barra(
+                "varredura-progresso",
+                "Varredura (hash)",
+                h.arquivos_hasheados,
+                total,
+                &format!(
+                    "{} de {} arquivos · {raizes} · {andamento}",
+                    inteiro_pt_br(h.arquivos_hasheados),
+                    inteiro_pt_br(total)
+                ),
+            ));
+        }
+    }
+    (!f.is_empty())
+        .then(|| json!({"type": "section", "id": "progresso", "title": "Progresso", "children": f}))
+}
+
 fn secao_varredura(inst: &Instantaneo) -> Value {
     let mut f: Vec<Value> = Vec::new();
     let Some(e) = inst.ultima_execucao() else {
@@ -306,15 +380,6 @@ fn secao_varredura(inst: &Instantaneo) -> Value {
             h.bytes_hasheados,
             None,
         ));
-        let total = h.arquivos_hasheados + h.arquivos_pendentes;
-        if e.estado == EstadoExecucao::EmAndamento && total > 0 {
-            let pct = (h.arquivos_hasheados as f64 / total as f64 * 1000.0).round() / 10.0;
-            f.push(json!({
-                "type": "metric", "id": "varredura-progresso", "label": "Progresso do hash",
-                "value": pct, "unit": "%", "max": 100,
-                "caption": format!("{} de {} arquivos", h.arquivos_hasheados, total),
-            }));
-        }
     }
     f.push(metrica_inteira(
         "varredura-erros",

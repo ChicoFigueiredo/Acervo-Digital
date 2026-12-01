@@ -747,6 +747,7 @@ pub fn resumo(pendentes: i64) -> ResumoBiblioteca {
             concluidos: 100,
             falhos: 1,
             excecoes: 0,
+            aguardando_ia: 0,
         },
         revisoes_pendentes: 4,
         candidatos_duplicidade_abertos: 7,

@@ -1349,8 +1349,11 @@ impl crate::hub::FonteHub for Compartilhado {
     }
 
     fn chaves(&self) -> Vec<dag_hub::EstadoChave> {
+        // Chave Varredura desligada (ADR 0009) ou o trabalho da faixa Varredura pausado.
+        let faixa = &self.faixas[Faixa::Varredura.i()];
         vec![crate::hub::chave_varredura(
-            self.controle.estado() == EstadoControle::Pausado,
+            self.chaves.pausada(dag_core::Chave::Varredura)
+                || faixa.controle.estado() == EstadoControle::Pausado,
         )]
     }
 

@@ -35,6 +35,35 @@ pub struct ClienteHub {
     /// Para as esperas longas (long-poll da Caixa de Entrada e das Ações): prazo maior que o
     /// `waitMs` máximo do Gateway (30 s).
     http_longo: Http,
+    /// Intervalo mínimo entre pedidos ao Gateway, somado em todo o processo ([`esperar_vez`]).
+    ritmo: Duration,
+}
+
+/// Intervalo mínimo entre dois pedidos do DAG ao Gateway. O Caddy da VPS limita a 60 pedidos em
+/// 3 s por IP e o fail2ban bane o IP de casa (onde também rodam os outros plugins e o Serviço de
+/// Voz) quando passa disso: com 250 ms o DAG fica em no máximo 12 pedidos em 3 s, mesmo numa
+/// rajada de Alertas.
+pub const RITMO_PADRAO: Duration = Duration::from_millis(250);
+
+/// Espera até que tenha passado `ritmo` desde o último pedido de qualquer [`ClienteHub`] do
+/// processo e marca o pedido atual.
+fn esperar_vez(ritmo: Duration) {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static ULTIMO: Mutex<Option<Instant>> = Mutex::new(None);
+    if ritmo.is_zero() {
+        return;
+    }
+    let mut ultimo = ULTIMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(antes) = *ultimo {
+        let passou = antes.elapsed();
+        if passou < ritmo {
+            std::thread::sleep(ritmo - passou);
+        }
+    }
+    *ultimo = Some(Instant::now());
 }
 
 impl ClienteHub {
@@ -42,6 +71,13 @@ impl ClienteHub {
     /// Configuração inválida.
     pub fn novo(config: &ConfigHub, segredo: Credencial) -> Resultado<Self> {
         Self::com_relogio(config, segredo, relogio_real(), Duration::from_secs(20))
+    }
+
+    /// Espaça os pedidos deste cliente em pelo menos `ritmo` (contado no processo inteiro).
+    #[must_use]
+    pub fn com_ritmo(mut self, ritmo: Duration) -> Self {
+        self.ritmo = ritmo;
+        self
     }
 
     /// Como [`novo`](Self::novo), com relógio e prazo injetáveis (testes).
@@ -70,6 +106,7 @@ impl ClienteHub {
             token,
             http,
             http_longo,
+            ritmo: Duration::ZERO,
         })
     }
 
@@ -104,6 +141,7 @@ impl ClienteHub {
     ) -> Resultado<RespostaHttp> {
         let url = format!("{}{caminho}", self.base);
         for tentativa in 0..2 {
+            esperar_vez(self.ritmo);
             let t = self.token.obter()?;
             let auth = format!("Bearer {}", t.expor());
             let mut cab: Vec<(&str, &str)> =
@@ -419,5 +457,33 @@ fn erro_do_gateway(r: &RespostaHttp) -> ErroHub {
         status: r.status,
         codigo,
         mensagem,
+    }
+}
+
+#[cfg(test)]
+mod testes_ritmo {
+    use super::esperar_vez;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn pedidos_seguidos_respeitam_o_ritmo() {
+        let ritmo = Duration::from_millis(40);
+        let inicio = Instant::now();
+        for _ in 0..4 {
+            esperar_vez(ritmo);
+        }
+        assert!(
+            inicio.elapsed() >= ritmo * 3,
+            "4 pedidos levam ao menos 3 intervalos"
+        );
+    }
+
+    #[test]
+    fn ritmo_zero_nao_espera() {
+        let inicio = Instant::now();
+        for _ in 0..100 {
+            esperar_vez(Duration::ZERO);
+        }
+        assert!(inicio.elapsed() < Duration::from_millis(50));
     }
 }

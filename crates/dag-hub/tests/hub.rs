@@ -6,6 +6,7 @@ mod comum;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use comum::{CofreDeTeste, Falso, RelogioFalso, execucao, job, pedido};
 use dag_core::{EstadoExecucao, EstadoJob, TipoJob};
@@ -54,7 +55,10 @@ impl Cenario {
             &self.catalogo,
             Arc::new(CofreDeTeste(true)),
             self.relogio.relogio(),
-            Cadencia::default(),
+            Cadencia {
+                ritmo: Duration::ZERO,
+                ..Cadencia::default()
+            },
         )
     }
 }
@@ -132,7 +136,10 @@ fn cofre_trancado_vira_erro_registrado_e_nao_panico() {
         &c.catalogo,
         Arc::new(CofreDeTeste(false)),
         c.relogio.relogio(),
-        Cadencia::default(),
+        Cadencia {
+            ritmo: Duration::ZERO,
+            ..Cadencia::default()
+        },
     );
     let r = hub.ciclo(&Instantaneo::default());
     assert!(erro_do(&r).unwrap().contains("cofre"));
@@ -586,7 +593,10 @@ fn configuracao_nova_vale_sem_reiniciar() {
         cat,
         Arc::new(CofreDeTeste(true)),
         rel.relogio(),
-        Cadencia::default(),
+        Cadencia {
+            ritmo: Duration::ZERO,
+            ..Cadencia::default()
+        },
     );
     assert_eq!(
         hub.ciclo(&Instantaneo::default()),

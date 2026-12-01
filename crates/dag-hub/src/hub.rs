@@ -36,6 +36,8 @@ pub struct Cadencia {
     /// Primeira espera depois de uma falha (dobra a cada falha seguida).
     pub recuo_inicial: Duration,
     pub recuo_maximo: Duration,
+    /// Intervalo mínimo entre pedidos ao Gateway (ver [`crate::cliente::RITMO_PADRAO`]).
+    pub ritmo: Duration,
 }
 
 impl Default for Cadencia {
@@ -45,6 +47,7 @@ impl Default for Cadencia {
             parada: Duration::from_secs(15 * 60),
             recuo_inicial: Duration::from_secs(30),
             recuo_maximo: Duration::from_secs(15 * 60),
+            ritmo: crate::cliente::RITMO_PADRAO,
         }
     }
 }
@@ -228,7 +231,8 @@ impl Hub {
             segredo,
             Arc::clone(&self.relogio),
             Duration::from_secs(20),
-        )?;
+        )?
+        .com_ritmo(self.cadencia.ritmo);
         i.carregado = Some(Carregado {
             config: salva.config,
             cliente: Arc::new(cliente),

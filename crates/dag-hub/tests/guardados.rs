@@ -528,7 +528,10 @@ fn hub_publica_as_duas_telas_cada_uma_com_a_sua_versao() {
         &catalogo,
         Arc::new(CofreDeTeste(true)),
         relogio.relogio(),
-        Cadencia::default(),
+        Cadencia {
+            ritmo: Duration::ZERO,
+            ..Cadencia::default()
+        },
     );
     let inst = Instantaneo {
         guardados: Some(vistos()),
@@ -575,7 +578,10 @@ fn hub_publica_as_duas_telas_cada_uma_com_a_sua_versao() {
         &cat2,
         Arc::new(CofreDeTeste(true)),
         relogio.relogio(),
-        Cadencia::default(),
+        Cadencia {
+            ritmo: Duration::ZERO,
+            ..Cadencia::default()
+        },
     );
     hub2.ciclo(&Instantaneo::default());
     assert!(!falso2.est().telas.contains_key("guardados"));

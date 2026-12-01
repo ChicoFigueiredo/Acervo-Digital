@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.chico-hub.example.invalid/v1/tags.schema.json",
+  "title": "Chico Hub Plugin Tags v1",
+  "description": "The Tags a plugin backend knows (e.g. the catalog's categories). The backend replaces the whole list (PUT /v1/plugins/{id}/tags, M2M tags.publish); the host offers them in the share form next to 'create new'. Tags are compared case-insensitively after Unicode NFC normalization (checked by validateTagsPublish).",
+  "$defs": {
+    "tag": {
+      "type": "string",
+      "pattern": "^[^\\s,;<>\\u0000-\\u001F\\u007F]([^,;<>\\u0000-\\u001F\\u007F]{0,38}[^\\s,;<>\\u0000-\\u001F\\u007F])?$",
+      "description": "1..40 characters, no edge whitespace, no control characters and none of , ; < >."
+    },
+    "publish": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tags"],
+      "properties": {
+        "tags": { "type": "array", "maxItems": 500, "uniqueItems": true, "items": { "$ref": "#/$defs/tag" } }
+      }
+    },
+    "stored": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tags", "updatedAt"],
+      "properties": {
+        "tags": { "type": "array", "maxItems": 500, "uniqueItems": true, "items": { "$ref": "#/$defs/tag" } },
+        "updatedAt": { "type": ["string", "null"], "format": "date-time" },
+        "requestId": { "type": "string", "maxLength": 100 }
+      }
+    }
+  }
+}

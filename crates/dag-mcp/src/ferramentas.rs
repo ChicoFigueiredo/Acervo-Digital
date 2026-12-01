@@ -396,8 +396,59 @@ pub fn todas() -> Vec<Ferramenta> {
     v.push(f(
         "config_hash_definir",
         "config_hash",
-        "Define o paralelismo padrão do Hash Completo, persistido no Catálogo (threads_por_disco 1..8, padrão 1; max_discos 1..16, padrão 16). Vale a partir da próxima execução ou retomada; a que está rodando mantém o valor com que começou. Só muda o Catálogo.",
+        "Define o paralelismo padrão do Hash Completo, persistido no Catálogo (threads_por_disco 1..8, padrão 1; max_discos 1..16, padrão 16). Responde na hora; `max_discos` vale para o próximo disco a ligar, mesmo no hash em curso, e `threads_por_disco` a partir da próxima execução ou retomada. Só muda o Catálogo (ou use `controle_parametros_definir`).",
         objeto(opcoes_hash(), &[]),
+    ));
+    v.push(f(
+        "controle_obter",
+        "chaves_obter",
+        "Estado das três Chaves do agente (varredura, leitura_de_livros, ia): rodando, pausada_pelo_usuario, autopausa (com o motivo) ou erro. Somente leitura; responde na hora, mesmo com um trabalho longo em curso.",
+        objeto(json!({}), &[]),
+    ));
+    v.push(f(
+        "controle_definir",
+        "chave_definir",
+        "Liga (`ligada: true`) ou pausa (`ligada: false`) uma Chave: `varredura` (scan, hash, contêineres e a abertura), `leitura_de_livros` (extração e OCR da curadoria) ou `ia` (análise pela IA local; os livros lidos com a IA pausada ficam aguardando_ia, sem reler). Só muda o Catálogo e vale a partir do próximo ponto seguro; nenhum trabalho é cancelado. Responde na hora com o estado das três Chaves.",
+        objeto(
+            json!({
+                "chave": {"type": "string", "enum": ["varredura", "leitura_de_livros", "ia"], "description": "A Chave (`leitura` também é aceito)"},
+                "ligada": {"type": "boolean", "description": "true liga; false pausa"}
+            }),
+            &["chave", "ligada"],
+        ),
+    ));
+    v.push(f(
+        "controle_autopausa",
+        "autopausa_config",
+        "Regra de Autopausa da IA: sem argumentos só mostra os limites; com argumentos grava (no Catálogo, vale na hora). Se a IA local ficar abaixo de `min_tokens_por_seg` por `janela_min` minutos seguidos enquanto o processar envia lotes, a Chave `ia` entra em autopausa (os livros lidos ficam aguardando_ia, sem reler). Com a Chave em autopausa, a cada `verificar_retomada_min` minutos o agente confere se a VRAM livre (nvidia-smi) comporta o modelo (`vram_modelo_mib`) e religa; sem nvidia-smi não religa. Uma pausa do usuário nunca é religada sozinha.",
+        objeto(
+            json!({
+                "ativa": {"type": "boolean", "description": "Liga ou desliga a regra (padrão: ligada)"},
+                "min_tokens_por_seg": {"type": "integer", "minimum": 1, "description": "Abaixo disso a IA é lenta (padrão 20)"},
+                "janela_min": {"type": "integer", "minimum": 1, "description": "Minutos seguidos de lentidão até pausar (padrão 10)"},
+                "verificar_retomada_min": {"type": "integer", "minimum": 1, "description": "Minutos entre as conferências de retomada (padrão 15)"},
+                "vram_modelo_mib": {"type": "integer", "minimum": 1, "description": "VRAM do modelo em MiB que a VRAM livre precisa comportar (padrão 9216, gemma3:12b com contexto de 8k)"}
+            }),
+            &[],
+        ),
+    ));
+    v.push(f(
+        "controle_parametros_obter",
+        "parametros_obter",
+        "Parâmetros vivos de paralelismo e lote com valor atual, faixa e quando a mudança vale: scan.concorrencia, hash.max_discos, hash.threads_por_disco, max_discos_extracao, extracoes_por_dispositivo, ocr.paralelo e ia.lote. Somente leitura; responde na hora, mesmo com um trabalho longo em curso.",
+        objeto(json!({}), &[]),
+    ));
+    v.push(f(
+        "controle_parametros_definir",
+        "parametro_definir",
+        "Muda um parâmetro vivo de paralelismo ou lote sem reiniciar nada (veja `controle_parametros_obter` para nomes e faixas). Responde na hora, mesmo com a curadoria rodando; vale a partir do próximo item despachado (o que já está em voo termina) e, para `hash.threads_por_disco`, a partir do próximo trabalho. Persiste no Catálogo. Devolve todos os parâmetros.",
+        objeto(
+            json!({
+                "nome": {"type": "string", "enum": dag_core::PARAMETROS.iter().map(|p| p.nome).collect::<Vec<_>>(), "description": "O parâmetro"},
+                "valor": {"type": "integer", "minimum": 0, "maximum": 64, "description": "Novo valor (a faixa de cada parâmetro vem em `controle_parametros_obter`)"}
+            }),
+            &["nome", "valor"],
+        ),
     ));
     v.push(f(
         "erros_da_varredura",
@@ -495,6 +546,7 @@ pub fn todas() -> Vec<Ferramenta> {
         ),
     ));
     v.extend(crate::biblioteca::ferramentas());
+    v.extend(crate::guardados::ferramentas());
     v
 }
 
@@ -523,6 +575,7 @@ pub fn montar(nome: &str, args: &Value) -> Result<Comando, String> {
     obj.retain(|_, v| !v.is_null());
     match nome {
         n if n.starts_with("biblioteca_") => crate::biblioteca::preparar(n, &mut obj)?,
+        n if n.starts_with("guardados_") => crate::guardados::preparar(n, &mut obj)?,
         "scan_full" => {
             if !obj.contains_key("raizes") {
                 return Err("faltou o argumento `raizes`".into());
@@ -581,6 +634,14 @@ pub fn montar(nome: &str, args: &Value) -> Result<Comando, String> {
         }
         "verificar_integridade" => {
             obj.entry("raizes").or_insert_with(|| json!([]));
+        }
+        "controle_definir" => {
+            if obj.get("chave").and_then(Value::as_str) == Some("leitura") {
+                obj.insert("chave".into(), json!("leitura_de_livros"));
+            }
+            if !obj.get("ligada").is_some_and(Value::is_boolean) {
+                return Err("faltou o argumento `ligada` (booleano)".into());
+            }
         }
         "config_hash_definir" if obj.is_empty() => {
             return Err("informe `threads_por_disco` e/ou `max_discos`".into());

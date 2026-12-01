@@ -36,6 +36,7 @@ fn estado_info(e: store::EstadoJob) -> EstadoFilaInfo {
         store::EstadoJob::Concluido => EstadoFilaInfo::Concluido,
         store::EstadoJob::Falhou => EstadoFilaInfo::Falhou,
         store::EstadoJob::Excecao => EstadoFilaInfo::Excecao,
+        store::EstadoJob::AguardandoIa => EstadoFilaInfo::AguardandoIa,
     }
 }
 
@@ -46,6 +47,7 @@ fn estado_store(e: EstadoFilaInfo) -> store::EstadoJob {
         EstadoFilaInfo::Concluido => store::EstadoJob::Concluido,
         EstadoFilaInfo::Falhou => store::EstadoJob::Falhou,
         EstadoFilaInfo::Excecao => store::EstadoJob::Excecao,
+        EstadoFilaInfo::AguardandoIa => store::EstadoJob::AguardandoIa,
     }
 }
 
@@ -199,7 +201,7 @@ impl Agente {
                     if lote.is_empty() {
                         break;
                     }
-                    let tx = conn.unchecked_transaction()?;
+                    let tx = self.tx_imediata()?;
                     for a in &lote {
                         r.examinados += 1;
                         if !arquivo_elegivel(&tx, a.file_id, &a.nome, &cfg.extensoes_ignoradas)?
@@ -285,6 +287,7 @@ impl Agente {
                 concluidos: c.concluidos,
                 falhos: c.falhos,
                 excecoes: c.excecoes,
+                aguardando_ia: c.aguardando_ia,
             },
             itens,
             proximo_cursor: pag.proximo.map(|c| format!("{}:{}", c.ordem, c.id)),

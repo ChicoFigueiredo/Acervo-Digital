@@ -133,6 +133,9 @@ pub enum SituacaoVersao {
         agente: String,
         propria: String,
     },
+    /// Há um binário novo no disco, mas ele não lê o Catálogo: o agente o recusou e segue na
+    /// versão atual. Carrega o aviso completo.
+    AtualizacaoRecusada(String),
 }
 
 impl SituacaoVersao {
@@ -147,6 +150,7 @@ impl SituacaoVersao {
             Self::ClienteDesatualizado { agente, propria } => Some(format!(
                 "este programa é mais antigo que o agente (agente {agente}, você tem {propria}) — atualize e reabra"
             )),
+            Self::AtualizacaoRecusada(aviso) => Some(aviso.clone()),
         }
     }
 }
@@ -160,6 +164,9 @@ fn numeros(v: &str) -> Vec<u64> {
 /// Compara o agente (`info`) com a identidade de quem pergunta. Puro.
 #[must_use]
 pub fn comparar(info: &InfoServidor, propria: &IdentidadeBinario) -> SituacaoVersao {
+    if let Some(aviso) = &info.atualizacao_recusada {
+        return SituacaoVersao::AtualizacaoRecusada(aviso.clone());
+    }
     let (versao, commit, protocolo) = info.binario.as_ref().map_or_else(
         || (info.versao.as_str(), None, 0),
         |b| (b.versao.as_str(), b.commit.as_deref(), b.protocolo),
@@ -197,6 +204,64 @@ pub fn comparar(info: &InfoServidor, propria: &IdentidadeBinario) -> SituacaoVer
         return SituacaoVersao::AgenteDesatualizado {
             agente,
             propria: novo.clone(),
+        };
+    }
+    SituacaoVersao::Igual
+}
+
+/// Compara o agente com o executável instalado, para clientes que NÃO são o `dag` (a Bancada): o
+/// build do cliente não entra na conta, porque o agente reexecuta o `dag` instalado, não o
+/// cliente. Só avisa se o agente recusou o binário novo, se ele mesmo informa atualização
+/// pendente, se o executável instalado (`no_disco`, lido do caminho do agente) difere do que o
+/// agente roda, ou se o protocolo é incompatível. Puro.
+#[must_use]
+pub fn comparar_instalado(
+    info: &InfoServidor,
+    propria: &IdentidadeBinario,
+    no_disco: Option<Assinatura>,
+) -> SituacaoVersao {
+    if let Some(aviso) = &info.atualizacao_recusada {
+        return SituacaoVersao::AtualizacaoRecusada(aviso.clone());
+    }
+    let Some(b) = info.binario.as_ref() else {
+        return info
+            .atualizacao_pendente
+            .as_ref()
+            .map_or(SituacaoVersao::Igual, |novo| {
+                SituacaoVersao::AgenteDesatualizado {
+                    agente: info.versao.clone(),
+                    propria: novo.clone(),
+                }
+            });
+    };
+    let agente = b.rotulo();
+    if b.protocolo != 0 && b.protocolo != propria.protocolo {
+        let propria_txt = propria.rotulo();
+        return if b.protocolo < propria.protocolo {
+            SituacaoVersao::AgenteDesatualizado {
+                agente,
+                propria: propria_txt,
+            }
+        } else {
+            SituacaoVersao::ClienteDesatualizado {
+                agente,
+                propria: propria_txt,
+            }
+        };
+    }
+    if let Some(novo) = &info.atualizacao_pendente {
+        return SituacaoVersao::AgenteDesatualizado {
+            agente,
+            propria: novo.clone(),
+        };
+    }
+    if let Some(d) = no_disco.filter(Assinatura::valida)
+        && b.mtime_ns != 0
+        && d != b.assinatura()
+    {
+        return SituacaoVersao::AgenteDesatualizado {
+            agente,
+            propria: "binário instalado mais novo".to_string(),
         };
     }
     SituacaoVersao::Igual
@@ -341,12 +406,19 @@ impl DetectorTroca {
     }
 }
 
-/// Confere que o executável novo roda (`<exe> --version` sai com sucesso em até 10 s) e devolve a
-/// versão que ele diz ter (último token da primeira linha, ex.: `dag 0.2.0` → `0.2.0`).
+/// Argumento oculto do `dag` que imprime só a maior versão de esquema do Catálogo que ele lê.
+pub const ARG_ESQUEMA_MAX: &str = "--esquema-max";
+
+/// Maior versão de esquema que este binário lê (o que `--esquema-max` imprime).
 #[must_use]
-pub fn validar_executavel(caminho: &Path) -> Option<String> {
+pub fn esquema_max_proprio() -> u32 {
+    dag_store::versao_do_esquema()
+}
+
+/// Roda `<exe> <arg>` (até 10 s) e devolve a saída se sair com sucesso.
+fn rodar(caminho: &Path, arg: &str) -> Option<String> {
     let mut filho = Command::new(caminho)
-        .arg("--version")
+        .arg(arg)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -367,7 +439,66 @@ pub fn validar_executavel(caminho: &Path) -> Option<String> {
     }
     let mut saida = String::new();
     std::io::Read::read_to_string(&mut filho.stdout.take()?, &mut saida).ok()?;
-    versao_da_saida(&saida)
+    Some(saida)
+}
+
+/// Confere que o executável novo roda (`<exe> --version` sai com sucesso em até 10 s) e devolve a
+/// versão que ele diz ter (último token da primeira linha, ex.: `dag 0.2.0` → `0.2.0`).
+#[must_use]
+pub fn validar_executavel(caminho: &Path) -> Option<String> {
+    versao_da_saida(&rodar(caminho, "--version")?)
+}
+
+/// Maior versão de esquema que o executável lê (`<exe> --esquema-max`); `None` se ele não sabe
+/// responder (binário anterior a este recurso, ou quebrado).
+#[must_use]
+pub fn esquema_max_do_executavel(caminho: &Path) -> Option<u32> {
+    rodar(caminho, ARG_ESQUEMA_MAX)?.trim().parse().ok()
+}
+
+/// `PRAGMA user_version` do Catálogo, aberto só para leitura; `None` se não dá para ler.
+#[must_use]
+pub fn esquema_do_catalogo(caminho: &Path) -> Option<u32> {
+    let c =
+        rusqlite::Connection::open_with_flags(caminho, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+    c.query_row("PRAGMA user_version", [], |l| l.get(0)).ok()
+}
+
+/// Esquema do Catálogo a partir do qual um binário sem `--esquema-max` (anterior ao commit que
+/// criou a flag, ad01cf5) deixa de ser confiável: ele não sabe informar o que lê, e o incidente
+/// real foi justamente um build antigo (só esquema 13) sobre um Catálogo no esquema 14. Com o
+/// Catálogo neste esquema ou acima, um binário mudo é recusado; abaixo, é aceito.
+pub const ESQUEMA_ANTES_DE_ESQUEMA_MAX: u32 = 14;
+
+/// O binário novo lê o Catálogo? Puro. `Err` traz o aviso para os clientes. Se o esquema do
+/// Catálogo não pôde ser lido, não há como recusar: segue (`Ok`). Binário que não informa o
+/// esquema (`novo_max` `None`) é recusado com o Catálogo em [`ESQUEMA_ANTES_DE_ESQUEMA_MAX`] ou
+/// acima.
+///
+/// # Errors
+/// O esquema do Catálogo é mais novo que o máximo que o binário novo entende (ou pode ser).
+pub fn checar_esquema(novo_max: Option<u32>, catalogo: Option<u32>) -> Result<(), String> {
+    match (novo_max, catalogo) {
+        (Some(max), Some(cat)) if max < cat => Err(format!(
+            "binário novo (esquema até {max}) não lê o Catálogo (esquema {cat}); continuo na versão atual — instale um build que entenda o esquema {cat}"
+        )),
+        (None, Some(cat)) if cat >= ESQUEMA_ANTES_DE_ESQUEMA_MAX => Err(format!(
+            "binário novo não informa o esquema (anterior a esta versão) e pode não ler o Catálogo (esquema {cat}); continuo na versão atual"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// [`checar_esquema`] com o executável em `exe` e o Catálogo em `catalogo` lidos agora.
+///
+/// # Errors
+/// Ver [`checar_esquema`].
+pub fn conferir_esquema(exe: &Path, catalogo: &Path) -> Result<(), String> {
+    checar_esquema(
+        esquema_max_do_executavel(exe),
+        esquema_do_catalogo(catalogo),
+    )
 }
 
 fn versao_da_saida(saida: &str) -> Option<String> {
@@ -420,6 +551,7 @@ mod testes {
                 protocolo: PROTOCOLO,
             }),
             atualizacao_pendente: None,
+            atualizacao_recusada: None,
             politica_atualizacao: None,
             iniciado_em: 0,
         }
@@ -490,6 +622,57 @@ mod testes {
         assert!(matches!(
             comparar(&i, &propria("0.1.0", None)),
             SituacaoVersao::AgenteDesatualizado { .. }
+        ));
+    }
+
+    #[test]
+    fn instalado_gui_mais_nova_com_agente_igual_ao_binario_nao_avisa() {
+        let i = info("0.1.0", Some("13151b1"));
+        let b = i.binario.clone().unwrap();
+        let p = propria("0.1.0", Some("622c0c9"));
+        assert_eq!(
+            comparar_instalado(&i, &p, Some(b.assinatura())),
+            SituacaoVersao::Igual
+        );
+        assert_eq!(comparar_instalado(&i, &p, None), SituacaoVersao::Igual);
+    }
+
+    #[test]
+    fn instalado_pendente_ou_binario_trocado_no_disco_avisa() {
+        let mut i = info("0.1.0", Some("13151b1"));
+        let b = i.binario.as_mut().unwrap();
+        (b.mtime_ns, b.tamanho, b.inode) = (1_000, 10, 7);
+        let p = propria("0.1.0", Some("622c0c9"));
+        let mut outra = b.assinatura();
+        outra.inode += 1;
+        outra.mtime_ns += 1;
+        assert!(matches!(
+            comparar_instalado(&i, &p, Some(outra)),
+            SituacaoVersao::AgenteDesatualizado { .. }
+        ));
+        i.atualizacao_pendente = Some("0.2.0".into());
+        assert!(matches!(
+            comparar_instalado(&i, &p, None),
+            SituacaoVersao::AgenteDesatualizado { .. }
+        ));
+    }
+
+    #[test]
+    fn instalado_protocolo_incompativel_avisa() {
+        let i = info("0.1.0", None);
+        let mut p = propria("0.1.0", None);
+        p.protocolo = i.binario.as_ref().unwrap().protocolo + 1;
+        assert!(matches!(
+            comparar_instalado(&i, &p, None),
+            SituacaoVersao::AgenteDesatualizado { .. }
+        ));
+        p.protocolo = 0;
+        let mut i2 = i;
+        i2.binario.as_mut().unwrap().protocolo = 5;
+        p.protocolo = 2;
+        assert!(matches!(
+            comparar_instalado(&i2, &p, None),
+            SituacaoVersao::ClienteDesatualizado { .. }
         ));
     }
 
@@ -615,5 +798,90 @@ mod testes {
     fn versao_da_saida_pega_o_ultimo_token() {
         assert_eq!(versao_da_saida("dag 0.2.0\n").as_deref(), Some("0.2.0"));
         assert_eq!(versao_da_saida(""), None);
+    }
+
+    #[test]
+    fn esquema_do_binario_novo_menor_que_o_do_catalogo_e_recusado() {
+        let msg = checar_esquema(Some(13), Some(14)).unwrap_err();
+        assert_eq!(
+            msg,
+            "binário novo (esquema até 13) não lê o Catálogo (esquema 14); continuo na versão atual — instale um build que entenda o esquema 14"
+        );
+        assert!(checar_esquema(Some(14), Some(14)).is_ok());
+        assert!(checar_esquema(Some(15), Some(14)).is_ok());
+        // Binário que não informa o esquema: recusado a partir do limiar, aceito abaixo dele.
+        assert!(
+            checar_esquema(None, Some(14))
+                .unwrap_err()
+                .contains("não informa o esquema")
+        );
+        assert!(checar_esquema(None, Some(15)).is_err());
+        assert!(checar_esquema(None, Some(ESQUEMA_ANTES_DE_ESQUEMA_MAX - 1)).is_ok());
+        // Catálogo ilegível: não há como recusar.
+        assert!(checar_esquema(Some(13), None).is_ok());
+        assert!(checar_esquema(None, None).is_ok());
+    }
+
+    #[test]
+    fn recusa_aparece_como_aviso_de_versao() {
+        let mut i = info("0.1.0", None);
+        i.atualizacao_recusada = Some("binário novo ...".into());
+        let s = comparar(&i, &propria("0.1.0", None));
+        assert_eq!(s.aviso().as_deref(), Some("binário novo ..."));
+    }
+
+    fn exe_falso(dir: &Path, nome: &str, script: &str) -> std::path::PathBuf {
+        let exe = dir.join(nome);
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    }
+
+    #[test]
+    fn esquema_max_vem_do_executavel_e_conferir_compara_com_o_catalogo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cat = tmp.path().join("c.sqlite");
+        {
+            let c = rusqlite::Connection::open(&cat).unwrap();
+            c.execute_batch("PRAGMA user_version = 14;").unwrap();
+        }
+        assert_eq!(esquema_do_catalogo(&cat), Some(14));
+        assert_eq!(esquema_do_catalogo(&tmp.path().join("nao-existe")), None);
+
+        let velho = exe_falso(
+            tmp.path(),
+            "velho",
+            "#!/bin/sh\n[ \"$1\" = --esquema-max ] && echo 13 || echo 'dag 0.1.0'\n",
+        );
+        let novo = exe_falso(
+            tmp.path(),
+            "novo",
+            "#!/bin/sh\n[ \"$1\" = --esquema-max ] && echo 14 || echo 'dag 0.2.0'\n",
+        );
+        // Binário anterior ao recurso: sai com erro para o argumento desconhecido.
+        let mudo = exe_falso(
+            tmp.path(),
+            "mudo",
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'dag 0.1.0' || exit 2\n",
+        );
+        assert_eq!(esquema_max_do_executavel(&velho), Some(13));
+        assert_eq!(esquema_max_do_executavel(&mudo), None);
+        assert!(
+            conferir_esquema(&velho, &cat)
+                .unwrap_err()
+                .contains("esquema 14")
+        );
+        assert!(conferir_esquema(&novo, &cat).is_ok());
+        assert_eq!(
+            conferir_esquema(&mudo, &cat).unwrap_err(),
+            "binário novo não informa o esquema (anterior a esta versão) e pode não ler o Catálogo (esquema 14); continuo na versão atual"
+        );
+        // Catálogo abaixo do limiar: o binário mudo é aceito.
+        let cat_baixo = tmp.path().join("baixo.sqlite");
+        rusqlite::Connection::open(&cat_baixo)
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 13;")
+            .unwrap();
+        assert!(conferir_esquema(&mudo, &cat_baixo).is_ok());
     }
 }

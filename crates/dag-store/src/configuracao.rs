@@ -1,12 +1,15 @@
 //! Configurações do usuário persistidas no Catálogo (tabela `configuracoes`, chave/valor).
 
-use dag_core::OpcoesHash;
+use dag_core::{Chave, ConfigAutopausa, EstadoChave, OpcoesHash, StatusChave};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Resultado;
 
 const CHAVE_THREADS: &str = "hash.threads_por_disco";
 const CHAVE_DISCOS: &str = "hash.max_discos";
+const CHAVE_CHAVES: &str = "controle.chaves";
+const CHAVE_AUTOPAUSA: &str = "controle.autopausa";
+const CHAVE_SCAN_CONCORRENCIA: &str = "scan.concorrencia";
 
 /// Valor de uma chave, se existir.
 ///
@@ -33,6 +36,14 @@ pub fn gravar(conn: &Connection, chave: &str, valor: &str) -> Resultado<()> {
         params![chave, valor],
     )?;
     Ok(())
+}
+
+/// Apaga uma chave. Devolve se ela existia.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn apagar(conn: &Connection, chave: &str) -> Resultado<bool> {
+    Ok(conn.execute("DELETE FROM configuracoes WHERE chave = ?1", [chave])? > 0)
 }
 
 fn ler_u32(conn: &Connection, chave: &str) -> Resultado<Option<u32>> {
@@ -62,4 +73,124 @@ pub fn gravar_hash(conn: &Connection, o: &OpcoesHash) -> Resultado<()> {
         gravar(conn, CHAVE_DISCOS, &d.to_string())?;
     }
     Ok(())
+}
+
+/// Threads de leitura de diretórios da varredura (`scan.concorrencia`); `None` = padrão.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn ler_scan_concorrencia(conn: &Connection) -> Resultado<Option<u32>> {
+    ler_u32(conn, CHAVE_SCAN_CONCORRENCIA)
+}
+
+/// Grava `scan.concorrencia`. O chamador valida antes.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn gravar_scan_concorrencia(conn: &Connection, n: u32) -> Resultado<()> {
+    gravar(conn, CHAVE_SCAN_CONCORRENCIA, &n.to_string())
+}
+
+/// Estado das três Chaves (ADR 0009). Chave ausente ou ilegível = `Rodando`; a lista volta
+/// sempre completa e na ordem de [`Chave::TODAS`].
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn ler_chaves(conn: &Connection) -> Resultado<Vec<StatusChave>> {
+    let gravadas: Vec<StatusChave> = ler(conn, CHAVE_CHAVES)?
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    Ok(Chave::TODAS
+        .into_iter()
+        .map(|chave| {
+            let estado = gravadas
+                .iter()
+                .find(|s| s.chave == chave)
+                .map_or(EstadoChave::Rodando, |s| s.estado.clone());
+            StatusChave { chave, estado }
+        })
+        .collect())
+}
+
+/// Grava o estado das Chaves (JSON em `controle.chaves`).
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn gravar_chaves(conn: &Connection, chaves: &[StatusChave]) -> Resultado<()> {
+    let json = serde_json::to_string(chaves).unwrap_or_else(|_| "[]".into());
+    gravar(conn, CHAVE_CHAVES, &json)
+}
+
+/// Limites da Regra de Autopausa da IA (JSON em `controle.autopausa`). Ausente, ilegível ou
+/// inválido: os padrões.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn ler_autopausa(conn: &Connection) -> Resultado<ConfigAutopausa> {
+    Ok(ler(conn, CHAVE_AUTOPAUSA)?
+        .and_then(|j| serde_json::from_str::<ConfigAutopausa>(&j).ok())
+        .filter(|c| c.validar().is_ok())
+        .unwrap_or_default())
+}
+
+/// Grava os limites da Regra de Autopausa.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn gravar_autopausa(conn: &Connection, cfg: &ConfigAutopausa) -> Resultado<()> {
+    let json = serde_json::to_string(cfg).unwrap_or_else(|_| "{}".into());
+    gravar(conn, CHAVE_AUTOPAUSA, &json)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn conn() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE configuracoes (chave TEXT PRIMARY KEY, valor TEXT NOT NULL)")
+            .unwrap();
+        c
+    }
+
+    #[test]
+    fn chaves_padrao_e_ida_e_volta() {
+        let c = conn();
+        let l = ler_chaves(&c).unwrap();
+        assert_eq!(l.len(), 3);
+        assert!(l.iter().all(|s| s.estado.rodando()));
+        let novo = vec![
+            StatusChave {
+                chave: Chave::Ia,
+                estado: EstadoChave::Autopausa {
+                    motivo: "lenta".into(),
+                },
+            },
+            StatusChave {
+                chave: Chave::Varredura,
+                estado: EstadoChave::PausadaPeloUsuario,
+            },
+        ];
+        gravar_chaves(&c, &novo).unwrap();
+        let l = ler_chaves(&c).unwrap();
+        assert_eq!(l[0].estado, EstadoChave::PausadaPeloUsuario);
+        assert!(l[1].estado.rodando());
+        assert_eq!(l[2].estado.motivo(), Some("lenta"));
+    }
+
+    #[test]
+    fn autopausa_padrao_e_ida_e_volta() {
+        let c = conn();
+        assert_eq!(ler_autopausa(&c).unwrap(), ConfigAutopausa::default());
+        let nova = ConfigAutopausa {
+            janela_min: 3,
+            ativa: false,
+            ..ConfigAutopausa::default()
+        };
+        gravar_autopausa(&c, &nova).unwrap();
+        assert_eq!(ler_autopausa(&c).unwrap(), nova);
+        gravar(&c, CHAVE_AUTOPAUSA, "lixo").unwrap();
+        assert_eq!(ler_autopausa(&c).unwrap(), ConfigAutopausa::default());
+    }
 }

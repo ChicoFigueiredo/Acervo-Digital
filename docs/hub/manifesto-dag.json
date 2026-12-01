@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "br.chico.dag",
+  "name": "DAG",
+  "version": "0.2.0",
+  "type": "declarative",
+  "homeScreen": "visao-geral",
+  "minHubVersion": "0.2.0",
+  "minSdkVersion": "0.2.0",
+  "requestedCapabilities": ["share.receive"],
+  "shareTargets": [
+    {
+      "id": "guardar",
+      "label": "Guardar no DAG",
+      "accepts": ["url"],
+      "tagsSource": true
+    }
+  ],
+  "enabled": true
+}

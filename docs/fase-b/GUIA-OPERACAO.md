@@ -159,6 +159,7 @@ que foi escrito ficam registrados no Catálogo.
 | Quero... | Comando |
 |---|---|
 | Ver o que mudou hoje | `dag biblioteca resumo` (ou `--desde 7d`, `--desde 2026-11-01`) |
+| Ver a Sessão de Curadoria (progresso, ritmo, estimativa, pausas) | `dag biblioteca sessao` (ou `--horas 6`) |
 | Ver alertas novos | `dag biblioteca alertas` (`--todos` inclui os vistos) |
 | Marcar alertas como vistos | `dag biblioteca visto 3 4 5` |
 | Listar as bibliotecas | `dag biblioteca listar` |

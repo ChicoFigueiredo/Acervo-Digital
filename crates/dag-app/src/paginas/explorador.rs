@@ -7,6 +7,7 @@ use crate::app::AppDag;
 use crate::cores::{rotulo_da_categoria, rotulo_da_finalidade};
 use crate::formato::{bytes_humanos, data_ns, inteiro_pt_br};
 use crate::leitor::{Carga, Leitor, Pendente, erro};
+use bancada_casca::TamanhoAcao;
 use bancada_casca::egui;
 use dag_store::consulta_gui::{
     CursorPasta, InfoPasta, LinhaArquivo, NoPasta, PaginaArquivos, PaginaPastas, arquivos_da_pasta,
@@ -26,19 +27,27 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "explorador.navegar",
             rotulo: "Navegar",
+            icone: "explorador",
+            prioridade: 6,
             acoes: &[
                 DefAcao {
                     id: "explorador.expandir",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "expandir",
                     rotulo: "Expandir",
                     dica: "Expande a pasta selecionada",
                 },
                 DefAcao {
                     id: "explorador.recolher",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "recolher",
                     rotulo: "Recolher",
                     dica: "Recolhe toda a árvore",
                 },
                 DefAcao {
                     id: "explorador.filtrar",
+                    tamanho: TamanhoAcao::Pequeno,
+                    icone: "filtrar",
                     rotulo: "Filtrar",
                     dica: "Filtra a tabela de arquivos",
                 },
@@ -47,8 +56,12 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "explorador.item",
             rotulo: "Item",
+            icone: "propriedades",
+            prioridade: 2,
             acoes: &[DefAcao {
                 id: "explorador.propriedades",
+                tamanho: TamanhoAcao::Pequeno,
+                icone: "propriedades",
                 rotulo: "Propriedades",
                 dica: "Tamanho lógico e alocado, categoria, MIME, datas e atributos",
             }],
@@ -56,8 +69,12 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "explorador.saida",
             rotulo: "Saída",
+            icone: "exportar",
+            prioridade: 1,
             acoes: &[DefAcao {
                 id: "explorador.exportar",
+                tamanho: TamanhoAcao::Pequeno,
+                icone: "exportar",
                 rotulo: "Exportar relatório",
                 dica: "Exporta a visão atual",
             }],
@@ -556,5 +573,101 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
     }
     if let Some(m) = menu {
         app.tratar_escolha(ui.ctx(), m);
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use dag_store::consulta_gui::{LinhaArquivo, PaginaArquivos};
+
+    fn texto_do_quadro(ctx: &egui::Context, app: &mut AppDag) -> String {
+        fn coletar(f: &egui::Shape, t: &mut String) {
+            match f {
+                egui::Shape::Text(x) => {
+                    t.push_str(x.galley.text());
+                    t.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|x| coletar(x, t)),
+                _ => {}
+            }
+        }
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut texto = String::new();
+        let saida = ctx.run_ui(entrada, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::paginas::com_rolagem(ui, "pag", |ui| desenhar(ui, app));
+            });
+        });
+        for c in &saida.shapes {
+            coletar(&c.shape, &mut texto);
+        }
+        saida.drop_without_applying_deltas();
+        texto
+    }
+
+    fn pasta() -> NoPasta {
+        NoPasta {
+            id: 1,
+            volume_id: 1,
+            nome: "livros".into(),
+            caminho: "/livros".into(),
+            bytes_logicos: 0,
+            bytes_alocados: None,
+            arquivos: 75,
+            pastas: 0,
+            estado_agregado: None,
+            tem_subpastas: false,
+            mtime_ns: None,
+            marca: None,
+        }
+    }
+
+    #[test]
+    fn tabela_de_arquivos_desenha_as_linhas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = AppDag::novo(
+            crate::app::ConfigApp::com_caminho(tmp.path().join("dados/c.sqlite")).em_processo(),
+        );
+        let itens: Vec<LinhaArquivo> = (1..=75u64)
+            .map(|n| LinhaArquivo {
+                id: n as i64,
+                nome: format!("arquivo-{n:03}.pdf"),
+                tipo: "arquivo".into(),
+                bytes_logicos: 1000 * n,
+                bytes_alocados: None,
+                categoria: None,
+                mime: None,
+                finalidade: None,
+                confianca: None,
+                mtime_ns: None,
+                birthtime_ns: None,
+                tem_hash: false,
+                duplicado: false,
+                marcacao: None,
+                marca: None,
+                na_lixeira: false,
+                caminho: format!("/livros/arquivo-{n:03}.pdf"),
+            })
+            .collect();
+        app.explorador.vista = app.geracao;
+        app.explorador.arvore = vec![NoArvore::novo(pasta())];
+        app.explorador.selecionada = Some(pasta());
+        app.explorador.arquivos.dado = Some(PaginaArquivos {
+            itens,
+            proximo: None,
+        });
+        let ctx = egui::Context::default();
+        let mut t = String::new();
+        for _ in 0..3 {
+            t = texto_do_quadro(&ctx, &mut app);
+        }
+        assert!(t.contains("arquivo-001.pdf"), "sem linhas:\n{t}");
     }
 }

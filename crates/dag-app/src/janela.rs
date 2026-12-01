@@ -1,11 +1,10 @@
-//! Janela nativa: ícone do aplicativo e `app_id` (Wayland) / `WM_CLASS` (X11).
+//! Ícone da janela, entregue à casca em `ConfigCasca::icone_janela` (junto do `id_app`).
 //!
 //! O compositor casa a janela com o `dag-app.desktop` pelo `app_id`; sem isso o KDE e o GNOME
 //! mostram um ícone genérico (o "W" do Wayland) e agrupam mal na barra de tarefas.
 
-use bancada_casca::eframe::{self, egui};
-use bancada_casca::{AppCasca, Casca};
-use dag_platform_linux::atalho::{ID_APP, PNG_256};
+use bancada_casca::egui;
+use dag_platform_linux::atalho::PNG_256;
 
 /// Decodifica um PNG RGBA de 8 bits em dados de ícone da janela.
 ///
@@ -25,33 +24,10 @@ pub fn icone_de_png(bytes: &[u8]) -> Result<egui::IconData, png::DecodingError> 
     })
 }
 
-/// Opções da janela: título, tamanho, ícone embutido e `app_id` `dag-app`.
+/// Ícone embutido da janela (PNG 256), ou `None` se não decodificar.
 #[must_use]
-pub fn opcoes(titulo: &str) -> eframe::NativeOptions {
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title(titulo)
-        .with_app_id(ID_APP)
-        .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([720.0, 480.0]);
-    if let Ok(icone) = icone_de_png(PNG_256) {
-        viewport = viewport.with_icon(icone);
-    }
-    eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    }
-}
-
-/// Abre a janela e roda até fechar (no lugar de `Casca::executar`, que não expõe o `app_id`).
-///
-/// # Errors
-/// Falha do eframe ao criar a janela ou o contexto gráfico.
-pub fn executar<A: AppCasca + 'static>(casca: Casca<A>, titulo: &str) -> eframe::Result {
-    eframe::run_native(
-        titulo,
-        opcoes(titulo),
-        Box::new(move |_cc| Ok(Box::new(casca))),
-    )
+pub fn icone_embutido() -> Option<egui::IconData> {
+    icone_de_png(PNG_256).ok()
 }
 
 #[cfg(test)]
@@ -68,9 +44,12 @@ mod testes {
     }
 
     #[test]
-    fn app_id_casa_com_o_desktop() {
-        let o = opcoes("t");
-        assert_eq!(o.viewport.app_id.as_deref(), Some("dag-app"));
-        assert!(o.viewport.icon.is_some());
+    fn config_da_casca_leva_app_id_e_icone() {
+        let c = crate::app::config();
+        assert_eq!(
+            c.id_app.as_deref(),
+            Some(dag_platform_linux::atalho::ID_APP)
+        );
+        assert!(c.icone_janela.is_some());
     }
 }

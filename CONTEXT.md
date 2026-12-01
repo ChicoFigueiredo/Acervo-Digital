@@ -179,7 +179,7 @@ Rotina que o agente roda ao subir: retoma Execuções Interrompidas e passa Fast
 _Avoid_: inicialização, boot
 
 **Chave**:
-Interruptor persistente que libera ou pausa um subsistema inteiro do agente, independente de trabalho: **Varredura** (Full Scan, Fast Scan, hash, contêineres e monitor), **Leitura de Livros** (extração e OCR da curadoria) e **IA** (análise dos livros pelo modelo local).
+Interruptor persistente que libera ou pausa um subsistema inteiro do agente, independente de trabalho: **Varredura** (Full Scan, Fast Scan, hash, contêineres e monitor), **Leitura de Livros** (extração e OCR da curadoria), **IA** (análise dos livros pelo modelo local) e **Guardados** (consumo da **Caixa de Entrada** e a fila de download e **Transcrição**).
 _Avoid_: flag, toggle, liga/desliga (como substantivo)
 
 **Pausada pelo Usuário**:
@@ -198,9 +198,47 @@ _Avoid_: watchdog, gatilho
 Livro já lido (extração e OCR prontos) cuja análise pela IA espera a Chave **IA** voltar.
 _Avoid_: pendente (que é o estado de quem ainda não foi lido)
 
+**Sessão de Curadoria**:
+Período contínuo de trabalho da curadoria, do primeiro item processado até a fila ficar sem pendentes ou o usuário cancelar a curadoria. Pausa, Autopausa, reinício do agente e troca de binário não a encerram: ela continua quando o processamento volta. Guarda quando começou e terminou, quantos itens concluiu e o ritmo por hora.
+_Avoid_: lote, rodada, execução (que é da varredura)
+
 **Pasta Volátil**:
 Pasta cujo conteúdo muda o tempo todo e não interessa ao acervo (caches, `/tmp`, `/var`, logs). Fica fora da varredura por exclusão padrão editável, para que a Abertura convirja.
 _Avoid_: lixo, temporário (quando se quer dizer a pasta inteira)
+
+### Guardados
+
+**Guardado**:
+Um vídeo ou post da internet que o usuário compartilhou para guardar, com o link de origem, o texto dele, as **Tags**, a mídia baixada e a **Transcrição**. Não é **Arquivo** do acervo nem livro da **Biblioteca**.
+_Avoid_: utilidade, referência, asset, favorito
+
+**Guardados**:
+A coleção de todos os **Guardados**, pesquisável pela **Transcrição**, pelas **Tags** e pelo texto do usuário.
+_Avoid_: biblioteca de utilidades, biblioteca de assets (o termo **Biblioteca** é dos livros)
+
+**Pasta dos Guardados**:
+A única pasta onde o DAG cria arquivos: uma subpasta por **Guardado**. É varrida como qualquer **Raiz**.
+_Avoid_: downloads, pasta de vídeos
+
+**Tag**:
+Rótulo livre que agrupa **Guardados**; um **Guardado** pode ter várias.
+_Avoid_: pasta, categoria
+
+**Tag Sugerida**:
+**Tag** que a IA propôs a partir da **Transcrição** e que só vale como **Tag** depois que o usuário aceita.
+_Avoid_: tag automática
+
+**Transcrição**:
+O texto falado de um **Guardado**, com o instante de cada trecho, para achar o momento em que um assunto aparece.
+_Avoid_: legenda, resumo
+
+**Envio**:
+O link que o usuário compartilha pelo Chico Hub para virar **Guardado**, com **Tags** e texto. Fica na **Caixa de Entrada** do Hub, sem prazo, até o DAG gravá-lo e confirmar (ou recusá-lo com um motivo).
+_Avoid_: share, post
+
+**Caixa de Entrada**:
+A fila durável de **Envios** no Gateway do Chico Hub. O DAG a consome por conta própria e só confirma um **Envio** depois de gravar o **Guardado**; a entrega é "pelo menos uma vez", e reentregar o mesmo **Envio** não duplica nada.
+_Avoid_: inbox, fila de compartilhamento
 
 ## Relationships
 
@@ -227,10 +265,18 @@ _Avoid_: lixo, temporário (quando se quer dizer a pasta inteira)
 
 - Cada **Chave** tem um estado: rodando, **Pausada pelo Usuário**, **Autopausa** ou com erro; o estado fica no **Catálogo** e sobrevive a reinícios.
 - Com a **Chave** **IA** pausada, a **Leitura de Livros** continua: duplicatas exatas e exceções se resolvem, e os livros que precisam de IA ficam **Aguardando IA**.
+- Há no máximo uma **Sessão de Curadoria** aberta; ao processar a fila, o agente continua a aberta ou abre uma nova, e só a fila vazia ou o cancelamento explícito a fecham.
 - O agente roda ao mesmo tempo um trabalho por **Chave**: a curadoria não espera a **Abertura** nem uma varredura longa.
+
+- Um **Guardado** nasce de um link compartilhado pelo Chico Hub e fica com link e texto mesmo quando a mídia não pôde ser baixada.
+- Um **Guardado** tem zero ou mais **Tags** e no máximo uma **Transcrição**.
+- Um **Envio** só sai da **Caixa de Entrada** depois que o **Guardado** está gravado; o mesmo link enviado de novo junta texto e **Tags** ao **Guardado** que já existe.
+- Quando o texto do **Envio** foi ditado e reconhecido pelo próprio celular, o **Guardado** guarda esse selo de qualidade menor.
 
 ## Flagged ambiguities
 
 - "backup" foi usado para a cópia preservada e para a Fase C (backup gerenciado). Aqui, a cópia preservada é **Marcação de Backup**; a Fase C não está neste escopo.
 - "compactado" às vezes quer dizer qualquer coisa que se abre por dentro, inclusive imagens de disco. Aqui, o termo geral é **Contêiner**; **Compactado** e **Imagem de Disco** são os dois tipos.
 - "backup verificado" na spec da Fase B é a **Cobertura**; "lixeira" é a **Lixeira do Volume**.
+- "text-to-speech" foi dito para falar e ver o texto escrito; isso é ditado (fala vira texto). Leitura em voz alta não está no escopo.
+- "biblioteca de utilidades/assets" foi usado para os vídeos guardados; o termo é **Guardados**, porque **Biblioteca** já é a dos livros.

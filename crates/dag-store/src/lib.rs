@@ -11,6 +11,8 @@ pub mod consulta_gui;
 pub mod conteineres;
 pub mod duplicados;
 pub mod erros;
+pub mod espera;
+pub mod guardados;
 pub mod hashes;
 pub mod inventario;
 pub mod lixeira;
@@ -76,7 +78,47 @@ pub const MIGRACOES: &[Migracao] = &[
         "Curadoria Bibliográfica: impressão digital textual (MinHash/LSH) por item, evidência de mesma Edição",
         include_str!("../migrations/0013_impressao_textual.sql"),
     ),
+    Migracao::codigo(
+        "Chave IA: estado aguardando_ia dos jobs bibliográficos (lidos que esperam a IA)",
+        migrar_aguardando_ia,
+    ),
+    Migracao::sql(
+        "Grupos de Duplicados incrementais: chaves sujas mantidas por gatilhos",
+        include_str!("../migrations/0015_grupos_sujos.sql"),
+    ),
+    Migracao::sql(
+        "Sessão de Curadoria: sessões, pausas e uma linha por hora de ritmo",
+        include_str!("../migrations/0016_sessao_curadoria.sql"),
+    ),
+    Migracao::sql(
+        "Guardados (ADR 0010): fila, Tags, Tags Sugeridas, Transcrição, busca FTS5, cookies cifrados e alertas",
+        include_str!("../migrations/0017_guardados.sql"),
+    ),
+    Migracao::sql(
+        "Guardados do Chico Hub (ADR 0012): origem do texto, instante do envio e envios já gravados",
+        include_str!("../migrations/0018_guardados_envios.sql"),
+    ),
 ];
+
+/// Migração 0014: amplia o `CHECK` de `jobs_bibliograficos.estado` com `aguardando_ia` (mesmo
+/// procedimento da 0010: só se acrescenta um valor à lista `IN`, o formato em disco não muda) e
+/// recria o índice de job ativo.
+fn migrar_aguardando_ia(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let versao: i64 = tx.query_row("PRAGMA schema_version", [], |l| l.get(0))?;
+    tx.execute_batch("PRAGMA writable_schema = ON;")?;
+    tx.execute(
+        "UPDATE sqlite_master
+         SET sql = replace(sql, '''falhou'',''excecao''', '''falhou'',''excecao'',''aguardando_ia''')
+         WHERE type = 'table' AND name = 'jobs_bibliograficos' AND sql NOT LIKE '%aguardando_ia%'",
+        [],
+    )?;
+    tx.execute_batch(&format!(
+        "PRAGMA schema_version = {}; PRAGMA writable_schema = OFF;",
+        versao + 1
+    ))?;
+    tx.execute_batch(include_str!("../migrations/0014_aguardando_ia.sql"))?;
+    Ok(())
+}
 
 /// Migração 0012: coluna aditiva `titulo_principal` e preenchimento do que já está no espelho.
 fn migrar_titulo_principal(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
@@ -128,7 +170,9 @@ pub const LIMITE_WAL_BYTES: i64 = 256 * 1024 * 1024;
 
 fn pragmas() -> Pragmas {
     Pragmas {
-        espera_ocupado: Duration::from_secs(30),
+        // 5 min: com duas faixas gravando, a Leitura de Livros espera em vez de falhar enquanto a
+        // Varredura reconstrói os Grupos de Duplicados (uma transação longa; ADR 0009, inc. 4).
+        espera_ocupado: Duration::from_secs(300),
         ..Pragmas::default()
     }
 }

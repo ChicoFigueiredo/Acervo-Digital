@@ -22,10 +22,14 @@ mod processar;
 mod relatorios;
 mod revisao;
 mod segredo;
+mod sessao;
 mod vocab;
 pub(crate) mod watcher;
 
 pub use watcher::ResumoVigia;
+
+pub(crate) use bibliotecas::{endereco_local, mesclar};
+pub(crate) use segredo::{guardar_senha_servidor, tem_senha_servidor};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -72,6 +76,28 @@ pub(crate) struct ContextoBiblioteca {
     pub ultima_mensagem: Option<Instant>,
     /// Classificador de vocabulário treinado (cache; refeito quando o espelho ou as decisões mudam).
     pub vocab: Option<Arc<vocab::CacheVocab>>,
+    /// Chamadas e tokens da IA ainda não somados à Sessão de Curadoria.
+    pub ia_contador: Arc<crate::autopausa::ContadorIa>,
+    /// O `processar` em curso mantém a Sessão de Curadoria (pausas manuais valem para ela).
+    pub sessao_ativa: bool,
+}
+
+impl ContextoBiblioteca {
+    /// Cópia para um agente-par: os mesmos pontos de encaixe (extrator, IA, executor, relógio),
+    /// sem o estado de cadência de mensagens.
+    pub(crate) fn par(&self) -> Self {
+        Self {
+            extrator: Arc::clone(&self.extrator),
+            ia: self.ia.clone(),
+            executor: self.executor.clone(),
+            processos: self.processos.clone(),
+            relogio: self.relogio.clone(),
+            ultima_mensagem: None,
+            vocab: self.vocab.clone(),
+            ia_contador: Arc::default(),
+            sessao_ativa: false,
+        }
+    }
 }
 
 impl Default for ContextoBiblioteca {
@@ -84,6 +110,8 @@ impl Default for ContextoBiblioteca {
             relogio: None,
             ultima_mensagem: None,
             vocab: None,
+            ia_contador: Arc::default(),
+            sessao_ativa: false,
         }
     }
 }
@@ -142,8 +170,20 @@ impl Agente {
         self.catalogo.armazem().conexao()
     }
 
+    /// Transação `BEGIN IMMEDIATE` (lock de escrita já no início, esperando outra faixa sem
+    /// falhar enquanto o trabalho não for cancelado).
+    pub(crate) fn tx_imediata(&self) -> Result<rusqlite::Transaction<'_>, ErroAgente> {
+        let controle = self.controle.clone();
+        Ok(dag_store::espera::iniciar_imediata(
+            self.conexao(),
+            &move || controle.cancelado(),
+        )?)
+    }
+
+    /// A configuração viva: vem do registro compartilhado (atualizado na hora por
+    /// `BibliotecaConfigDefinir`), sem reabrir o Catálogo.
     pub(crate) fn config_biblioteca(&self) -> ConfigBiblioteca {
-        ler_config(self.conexao())
+        self.parametros.biblioteca()
     }
 
     /// A configuração como vai às respostas: `homologacao.senha_no_cofre` diz se há senha do
@@ -156,10 +196,22 @@ impl Agente {
 
     /// Fluxo do trabalho: segue, ou para (cancelado). Pausado espera sem consumir CPU.
     pub(crate) fn seguir_biblioteca(&self) -> bool {
+        let mut pausa_registrada = false;
         loop {
             match self.controle.estado() {
-                EstadoControle::Executando => return true,
-                EstadoControle::Pausado => std::thread::sleep(Duration::from_millis(100)),
+                EstadoControle::Executando => {
+                    if pausa_registrada {
+                        self.sessao_retomada();
+                    }
+                    return true;
+                }
+                EstadoControle::Pausado => {
+                    if !pausa_registrada {
+                        pausa_registrada = true;
+                        self.sessao_pausada(dag_core::biblioteca::MotivoPausaSessao::Manual, None);
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 EstadoControle::Cancelado => return false,
             }
         }
@@ -256,6 +308,11 @@ impl Agente {
                 limite,
                 cursor,
             } => self.duplicatas(raiz.as_deref(), limite, cursor.as_deref()),
+            Comando::BibliotecaDuplicatasGravadas {
+                raiz,
+                limite,
+                cursor,
+            } => self.duplicatas_gravadas(raiz.as_deref(), limite, cursor.as_deref()),
             Comando::BibliotecaEnfileirar { raizes, motivo } => {
                 self.enfileirar_biblioteca(&raizes, motivo)
             }
@@ -296,10 +353,16 @@ impl Agente {
                 biblioteca,
                 amostra,
             } => self.verificar_cobertura(&biblioteca, amostra),
+            Comando::BibliotecaSessao { horas } => self.sessao_biblioteca(horas),
             Comando::BibliotecaConfigObter => Ok(dados(DadosBiblioteca::Config {
                 config: self.config_biblioteca_publica(),
             })),
-            Comando::BibliotecaConfigDefinir { alteracoes } => self.definir_config(&alteracoes),
+            Comando::BibliotecaConfigDefinir { alteracoes } => {
+                let config = self
+                    .parametros
+                    .definir_config(&alteracoes, self.cofre.as_ref())?;
+                Ok(dados(DadosBiblioteca::Config { config }))
+            }
             _ => Err(ErroAgente::NaoImplementado(0)),
         }
     }
@@ -315,6 +378,7 @@ pub(crate) fn e_biblioteca(c: &Comando) -> bool {
             | Comando::BibliotecaPerfil { .. }
             | Comando::BibliotecaSincronizar { .. }
             | Comando::BibliotecaDuplicatas { .. }
+            | Comando::BibliotecaDuplicatasGravadas { .. }
             | Comando::BibliotecaEnfileirar { .. }
             | Comando::BibliotecaFila { .. }
             | Comando::BibliotecaPriorizar { .. }
@@ -332,6 +396,7 @@ pub(crate) fn e_biblioteca(c: &Comando) -> bool {
             | Comando::BibliotecaVerificarCobertura { .. }
             | Comando::BibliotecaConfigObter
             | Comando::BibliotecaConfigDefinir { .. }
+            | Comando::BibliotecaSessao { .. }
     )
 }
 
@@ -344,6 +409,7 @@ pub(crate) fn somente_leitura_biblioteca(c: &Comando) -> bool {
         c,
         Comando::BibliotecaListar
             | Comando::BibliotecaPerfil { .. }
+            | Comando::BibliotecaDuplicatasGravadas { .. }
             | Comando::BibliotecaFila { .. }
             | Comando::BibliotecaRevisao { .. }
             | Comando::BibliotecaCadastros { .. }
@@ -351,6 +417,7 @@ pub(crate) fn somente_leitura_biblioteca(c: &Comando) -> bool {
             | Comando::BibliotecaResumo { .. }
             | Comando::BibliotecaRelatorioEspaco { .. }
             | Comando::BibliotecaConfigObter
+            | Comando::BibliotecaSessao { .. }
     )
 }
 

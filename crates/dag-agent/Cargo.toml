@@ -14,6 +14,8 @@ dag-biblio-ia = { path = "../dag-biblio-ia" }
 dag-biblio-pdf = { path = "../dag-biblio-pdf" }
 dag-calibre = { path = "../dag-calibre" }
 dag-core.workspace = true
+dag-hub.workspace = true
+dag-guardados.workspace = true
 dag-monitor.workspace = true
 dag-platform-linux.workspace = true
 dag-scanner.workspace = true
@@ -34,6 +36,8 @@ bancada-segredos = { workspace = true, features = ["testes"] }
 zip.workspace = true
 dag-imagens.workspace = true
 flate2.workspace = true
+# Gateway falso (o mesmo do dag-hub) valida o que o agente envia contra os schemas do Hub.
+jsonschema = { version = "0.33", default-features = false }
 
 [lints]
 workspace = true

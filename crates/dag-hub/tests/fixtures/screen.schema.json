@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.chico-hub.example.invalid/v1/screen.schema.json",
+  "title": "Chico Hub Declarative Screen v1",
+  "description": "A whole Screen published by a plugin backend (M2M screens.publish) and rendered by the host with native Components. Sent whole on every update (no patches); version must increase; serialized size <= 256 KiB (checked by validateScreen). 0.2.0 adds the search and results Components and the ephemeral result Screen ($defs/resultScreen, returned by an Action result).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "screenId", "title", "version", "components"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "screenId": { "$ref": "#/$defs/screenId" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "components": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/component" } }
+  },
+  "$defs": {
+    "screenId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+    "componentId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+    "status": { "enum": ["ok", "attention", "critical", "unknown", "neutral"] },
+    "scalarMap": {
+      "type": "object",
+      "maxProperties": 10,
+      "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_]{0,39}$" },
+      "additionalProperties": { "type": ["string", "number", "boolean", "null"], "maxLength": 200 }
+    },
+    "text": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "text"],
+      "properties": {
+        "type": { "const": "text" },
+        "id": { "$ref": "#/$defs/componentId" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "style": { "enum": ["body", "title", "caption", "mono"] }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "label", "value"],
+      "properties": {
+        "type": { "const": "metric" },
+        "id": { "$ref": "#/$defs/componentId" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "value": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 16 },
+        "max": { "type": "number", "exclusiveMinimum": 0 },
+        "band": { "enum": ["ok", "attention", "critical"] },
+        "caption": { "type": "string", "maxLength": 200 }
+      }
+    },
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "items"],
+      "properties": {
+        "type": { "const": "list" },
+        "id": { "$ref": "#/$defs/componentId" },
+        "title": { "type": "string", "maxLength": 80 },
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title", "status"],
+            "properties": {
+              "id": { "$ref": "#/$defs/componentId" },
+              "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "subtitle": { "type": "string", "maxLength": 200 },
+              "status": { "$ref": "#/$defs/status" },
+              "trailing": { "type": "string", "maxLength": 40 }
+            }
+          }
+        }
+      }
+    },
+    "series": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "points"],
+      "properties": {
+        "type": { "const": "series" },
+        "id": { "$ref": "#/$defs/componentId" },
+        "title": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "maxLength": 16 },
+        "yMin": { "type": "number" },
+        "yMax": { "type": "number" },
+        "points": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["t", "v"],
+            "properties": { "t": { "type": "string", "format": "date-time" }, "v": { "type": "number" } }
+          }
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "actionId", "label"],
+      "properties": {
+        "type": { "const": "action" },
+        "id": { "$ref": "#/$defs/componentId" },
+        "actionId": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,63}$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "style": { "enum": ["primary", "secondary", "danger"] },
+        "confirm": { "type": "string", "maxLength": 200 },
+        "params": { "$ref": "#/$defs/scalarMap" }
+      }
+    },
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "actionId"],
+      "description": "Search field. Submitting it queues an Action with params = this component's params plus query (the typed or dictated term, 1..200 chars, set by the host). `query` is reserved and must not appear in params.",
+      "properties": {
+        "type": { "const": "search" },
+        "id": { "$ref": "#/$defs/componentId" },
+        "actionId": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,63}$" },
+        "placeholder": { "type": "string", "maxLength": 80 },
+        "dictation": { "type": "boolean", "description": "Offer the host's microphone button (default true)." },
+        "params": { "$ref": "#/$defs/scalarMap" }
+      }
+    },
+    "results": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "items"],
+      "description": "Search hits with snippet, subtitle and an external link. Only meaningful as a leaf of a Screen or of an ephemeral result Screen.",
+      "properties": {
+        "type": { "const": "results" },
+        "id": { "$ref": "#/$defs/componentId" },
+        "title": { "type": "string", "maxLength": 80 },
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title"],
+            "properties": {
+              "id": { "$ref": "#/$defs/componentId" },
+              "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "subtitle": { "type": "string", "maxLength": 200 },
+              "trailing": { "type": "string", "maxLength": 40 },
+              "snippet": { "$ref": "#/$defs/snippet" },
+              "link": { "$ref": "#/$defs/link" }
+            }
+          }
+        }
+      }
+    },
+    "snippet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "description": "Plain text; highlights are ranges in UTF-16 code units (JS string indices), sorted and non-overlapping (checked by validateScreen). Never markup.",
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "highlights": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start", "length"],
+            "properties": { "start": { "type": "integer", "minimum": 0, "maximum": 399 }, "length": { "type": "integer", "minimum": 1, "maximum": 400 } }
+          }
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "description": "External link opened by the host on tap (app or browser). https only, no credentials in the URL (checked by validateScreen).",
+      "properties": {
+        "url": { "type": "string", "format": "uri", "pattern": "^https://[^\\s]+$", "maxLength": 2048 },
+        "label": { "type": "string", "maxLength": 40 }
+      }
+    },
+    "leaf": { "oneOf": [{ "$ref": "#/$defs/text" }, { "$ref": "#/$defs/metric" }, { "$ref": "#/$defs/list" }, { "$ref": "#/$defs/series" }, { "$ref": "#/$defs/action" }, { "$ref": "#/$defs/search" }, { "$ref": "#/$defs/results" }] },
+    "passiveLeaf": { "oneOf": [{ "$ref": "#/$defs/text" }, { "$ref": "#/$defs/metric" }, { "$ref": "#/$defs/list" }, { "$ref": "#/$defs/series" }, { "$ref": "#/$defs/results" }] },
+    "section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "children"],
+      "properties": {
+        "type": { "const": "section" },
+        "id": { "$ref": "#/$defs/componentId" },
+        "title": { "type": "string", "maxLength": 80 },
+        "children": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/leaf" } }
+      }
+    },
+    "passiveSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "children"],
+      "properties": {
+        "type": { "const": "section" },
+        "id": { "$ref": "#/$defs/componentId" },
+        "title": { "type": "string", "maxLength": 80 },
+        "children": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/passiveLeaf" } }
+      }
+    },
+    "component": { "oneOf": [{ "$ref": "#/$defs/leaf" }, { "$ref": "#/$defs/section" }] },
+    "resultScreen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "title", "components"],
+      "description": "Ephemeral Screen returned inside an Action result (0.2.0). Not stored as a Screen, never replaces the stored one, has no screenId/version. Passive Components only (no action/search: the Gateway accepts only Actions offered by the stored Screen). Serialized size <= 64 KiB (checked by validateActionResult).",
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "components": { "type": "array", "maxItems": 100, "items": { "oneOf": [{ "$ref": "#/$defs/passiveLeaf" }, { "$ref": "#/$defs/passiveSection" }] } }
+      }
+    }
+  }
+}

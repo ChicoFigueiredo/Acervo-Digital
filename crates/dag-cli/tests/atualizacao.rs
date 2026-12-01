@@ -51,7 +51,8 @@ fn ambiente(arquivos: usize) -> Ambiente {
 
 fn cmd(a: &Ambiente, programa: &Path) -> Command {
     let mut c = Command::new(programa);
-    c.env_remove("DAG_CATALOGO")
+    c.env("DAG_SEM_SYSTEMD", "1")
+        .env_remove("DAG_CATALOGO")
         .env_remove("DAG_SOCKET")
         .arg("--catalogo")
         .arg(&a.catalogo)
@@ -278,4 +279,89 @@ fn executavel_novo_invalido_e_ignorado() {
     std::thread::sleep(Duration::from_secs(2));
     let (pid1, inode1) = inode_do_agente(&a).unwrap();
     assert_eq!((pid1, inode1), (pid, inode0));
+}
+
+#[test]
+fn binario_novo_que_nao_le_o_esquema_do_catalogo_nao_reexecuta() {
+    let a = ambiente(100);
+    let agente = Agente::iniciar(&a, "reiniciar-agora");
+    let pid = u64::from(agente.pid());
+    let (_, inode0) = esperar("agente informa o binário", Duration::from_secs(30), || {
+        inode_do_agente(&a)
+    });
+    // Como o incidente do `cargo install` de um commit antigo: responde `--version`, mas só
+    // entende o esquema 1 (o Catálogo está no esquema atual).
+    let tmp = a.exe.with_file_name(".dag.velho");
+    std::fs::write(
+        &tmp,
+        "#!/bin/sh\n[ \"$1\" = --esquema-max ] && echo 1 || echo 'dag 0.0.1'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&tmp, &a.exe).unwrap();
+
+    let j = esperar(
+        "aviso de binário recusado",
+        Duration::from_secs(30),
+        || {
+            let j = status(&a);
+            j["agente"]["atualizacao_recusada"].is_string().then_some(j)
+        },
+    );
+    let aviso = j["agente"]["aviso_versao"].as_str().unwrap();
+    assert!(
+        aviso.contains("binário novo (esquema até 1) não lê o Catálogo"),
+        "{aviso}"
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(inode_do_agente(&a).unwrap(), (pid, inode0), "não reexecuta");
+
+    // O pedido explícito (botão) também é recusado.
+    let mut s = UnixStream::connect(&a.socket).unwrap();
+    s.write_all(b"{\"id\":1,\"pedido\":{\"autor\":\"gui\",\"comando\":{\"comando\":\"reiniciar_agente\"}}}\n")
+        .unwrap();
+    let mut linha = String::new();
+    BufReader::new(&s).read_line(&mut linha).unwrap();
+    assert!(linha.contains("não lê o Catálogo"), "{linha}");
+
+    // Um binário compatível depois disso é aplicado e limpa o aviso.
+    let inode_novo = trocar_executavel(&a);
+    esperar("agente novo no ar", Duration::from_secs(60), || {
+        inode_do_agente(&a).filter(|(_, i)| *i == inode_novo)
+    });
+    assert!(status(&a)["agente"]["atualizacao_recusada"].is_null());
+}
+
+#[test]
+fn reexecucao_com_o_agente_ocioso_nao_abre_nova_abertura() {
+    let a = ambiente(100);
+    let agente = Agente::iniciar(&a, "reiniciar-agora");
+    let pid = u64::from(agente.pid());
+    let (_, inode0) = esperar("agente informa o binário", Duration::from_secs(30), || {
+        inode_do_agente(&a)
+    });
+    // Uma varredura completa e o agente fica ocioso (política de abertura padrão: `sempre`).
+    let o = dag(&a, &["scan", "--full", a.raiz.to_str().unwrap()]);
+    assert!(o.status.success(), "{o:?}");
+    let execucoes = |a: &Ambiente| status(a)["execucoes"].as_array().unwrap().len();
+    // Deixa qualquer rotina pendente acabar.
+    std::thread::sleep(Duration::from_secs(2));
+    let antes = execucoes(&a);
+    assert!(antes >= 1);
+
+    let inode_novo = trocar_executavel(&a);
+    assert_ne!(inode_novo, inode0);
+    let (pid1, _) = esperar("agente novo no ar", Duration::from_secs(60), || {
+        inode_do_agente(&a).filter(|(_, i)| *i == inode_novo)
+    });
+    assert_eq!(pid1, pid, "exec mantém o PID");
+
+    // Se a abertura do agente novo verificasse as Raízes, haveria uma execução `fast` a mais.
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(
+        execucoes(&a),
+        antes,
+        "reexecução planejada não abre nova Abertura: {}",
+        status(&a)
+    );
 }

@@ -49,6 +49,9 @@ pub struct InfoServidor {
     /// ou `esperar-trabalho` com trabalho em curso).
     #[serde(default)]
     pub atualizacao_pendente: Option<String>,
+    /// Aviso de que o binário novo no disco foi recusado por não ler o esquema do Catálogo.
+    #[serde(default)]
+    pub atualizacao_recusada: Option<String>,
     /// Política `--ao-atualizar` do agente.
     #[serde(default)]
     pub politica_atualizacao: Option<String>,

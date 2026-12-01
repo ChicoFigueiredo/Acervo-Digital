@@ -203,6 +203,67 @@ pub fn listar_candidatos_por_bytes(
     }))
 }
 
+/// Grupo gravado: os candidatos exatos abertos de um Formato homologado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrupoGravado {
+    pub formato_id: i64,
+    pub livro_id: i64,
+    /// Soma dos `bytes` dos candidatos abertos do grupo.
+    pub bytes: i64,
+    /// Arquivos candidatos, do maior para o menor.
+    pub file_ids: Vec<i64>,
+}
+
+/// Uma página (só leitura) dos grupos de candidatos exatos abertos de uma biblioteca, do maior
+/// para o menor total de bytes. Cursor keyset `(bytes do grupo, formato_id)` do último grupo.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn listar_grupos_gravados(
+    conn: &Connection,
+    biblioteca_id: i64,
+    apos: Option<(i64, i64)>,
+    limite: usize,
+) -> Resultado<Vec<GrupoGravado>> {
+    let (apos_bytes, apos_id) = apos.unwrap_or((i64::MAX, i64::MIN));
+    let mut st = conn.prepare(
+        "SELECT c.alvo_id, f.livro_id, SUM(c.bytes) AS total
+         FROM candidatos_duplicidade c
+         JOIN formatos_homologados f ON f.id = c.alvo_id
+         WHERE c.estado = 'aberto' AND c.tipo = 'exata' AND c.alvo_tipo = 'formato_homologado'
+           AND f.biblioteca_id = ?1
+         GROUP BY c.alvo_id
+         HAVING total < ?2 OR (total = ?2 AND c.alvo_id > ?3)
+         ORDER BY total DESC, c.alvo_id
+         LIMIT ?4",
+    )?;
+    let mut grupos = st
+        .query_map(
+            params![biblioteca_id, apos_bytes, apos_id, limite_de(limite) as i64],
+            |l| {
+                Ok(GrupoGravado {
+                    formato_id: l.get(0)?,
+                    livro_id: l.get(1)?,
+                    bytes: l.get(2)?,
+                    file_ids: Vec::new(),
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut arquivos = conn.prepare(
+        "SELECT file_id FROM candidatos_duplicidade
+         WHERE estado = 'aberto' AND tipo = 'exata' AND alvo_tipo = 'formato_homologado'
+           AND alvo_id = ?1
+         ORDER BY bytes DESC, id",
+    )?;
+    for g in &mut grupos {
+        g.file_ids = arquivos
+            .query_map([g.formato_id], |l| l.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(grupos)
+}
+
 /// Soma dos bytes dos candidatos **exatos abertos** (varredura só do índice
 /// `(estado, tipo, bytes)`; nunca soma `mesma_edicao`, `mesma_obra` nem `incerta`).
 ///

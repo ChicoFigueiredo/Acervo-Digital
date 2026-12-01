@@ -96,12 +96,19 @@ impl SondaTermica for SondaSistema {
     }
 }
 
-/// Maior temperatura entre as GPUs (uma por linha). `None` se nada legível.
+/// Maior temperatura entre as GPUs (uma por linha), arredondada. Alguns drivers devolvem
+/// decimais (`41.21`). `None` se nada legível.
 #[must_use]
 pub fn interpretar_temperatura_nvidia(saida: &str) -> Option<u32> {
     saida
         .lines()
-        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .filter_map(|l| l.trim().parse::<f32>().ok())
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .map(|t| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let c = t.round() as u32;
+            c
+        })
         .max()
 }
 
@@ -670,6 +677,8 @@ mod tests {
         assert_eq!(interpretar_temperatura_nvidia("61\n72\n"), Some(72));
         assert_eq!(interpretar_temperatura_nvidia("N/A\n"), None);
         assert_eq!(interpretar_temperatura_nvidia(""), None);
+        assert_eq!(interpretar_temperatura_nvidia("41.21\n"), Some(41));
+        assert_eq!(interpretar_temperatura_nvidia("41.5\n80.49\n"), Some(80));
     }
 
     fn escrever(dir: &Path, rel: &str, conteudo: &str) {

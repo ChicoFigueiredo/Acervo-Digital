@@ -202,6 +202,32 @@ _Avoid_: pendente (que é o estado de quem ainda não foi lido)
 Pasta cujo conteúdo muda o tempo todo e não interessa ao acervo (caches, `/tmp`, `/var`, logs). Fica fora da varredura por exclusão padrão editável, para que a Abertura convirja.
 _Avoid_: lixo, temporário (quando se quer dizer a pasta inteira)
 
+### Guardados
+
+**Guardado**:
+Um vídeo ou post da internet que o usuário compartilhou para guardar, com o link de origem, o texto dele, as **Tags**, a mídia baixada e a **Transcrição**. Não é **Arquivo** do acervo nem livro da **Biblioteca**.
+_Avoid_: utilidade, referência, asset, favorito
+
+**Guardados**:
+A coleção de todos os **Guardados**, pesquisável pela **Transcrição**, pelas **Tags** e pelo texto do usuário.
+_Avoid_: biblioteca de utilidades, biblioteca de assets (o termo **Biblioteca** é dos livros)
+
+**Pasta dos Guardados**:
+A única pasta onde o DAG cria arquivos: uma subpasta por **Guardado**. É varrida como qualquer **Raiz**.
+_Avoid_: downloads, pasta de vídeos
+
+**Tag**:
+Rótulo livre que agrupa **Guardados**; um **Guardado** pode ter várias.
+_Avoid_: pasta, categoria
+
+**Tag Sugerida**:
+**Tag** que a IA propôs a partir da **Transcrição** e que só vale como **Tag** depois que o usuário aceita.
+_Avoid_: tag automática
+
+**Transcrição**:
+O texto falado de um **Guardado**, com o instante de cada trecho, para achar o momento em que um assunto aparece.
+_Avoid_: legenda, resumo
+
 ## Relationships
 
 - Um **Grupo de Duplicados** contém dois ou mais arquivos físicos; caminhos do **Mesmo Arquivo Físico** contam como um só.
@@ -229,8 +255,13 @@ _Avoid_: lixo, temporário (quando se quer dizer a pasta inteira)
 - Com a **Chave** **IA** pausada, a **Leitura de Livros** continua: duplicatas exatas e exceções se resolvem, e os livros que precisam de IA ficam **Aguardando IA**.
 - O agente roda ao mesmo tempo um trabalho por **Chave**: a curadoria não espera a **Abertura** nem uma varredura longa.
 
+- Um **Guardado** nasce de um link compartilhado pelo Chico Hub e fica com link e texto mesmo quando a mídia não pôde ser baixada.
+- Um **Guardado** tem zero ou mais **Tags** e no máximo uma **Transcrição**.
+
 ## Flagged ambiguities
 
 - "backup" foi usado para a cópia preservada e para a Fase C (backup gerenciado). Aqui, a cópia preservada é **Marcação de Backup**; a Fase C não está neste escopo.
 - "compactado" às vezes quer dizer qualquer coisa que se abre por dentro, inclusive imagens de disco. Aqui, o termo geral é **Contêiner**; **Compactado** e **Imagem de Disco** são os dois tipos.
 - "backup verificado" na spec da Fase B é a **Cobertura**; "lixeira" é a **Lixeira do Volume**.
+- "text-to-speech" foi dito para falar e ver o texto escrito; isso é ditado (fala vira texto). Leitura em voz alta não está no escopo.
+- "biblioteca de utilidades/assets" foi usado para os vídeos guardados; o termo é **Guardados**, porque **Biblioteca** já é a dos livros.

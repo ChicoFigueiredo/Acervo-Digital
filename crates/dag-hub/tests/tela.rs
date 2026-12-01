@@ -79,7 +79,8 @@ fn tela_completa_obedece_ao_schema() {
         "Aguardando IA",
         "Pendentes na fila",
         "Espaço recuperável",
-        "Progresso do hash",
+        "Varredura (hash)",
+        "Curadoria do acervo",
         "Raiz: /mnt/e2",
         "autopausa",
         "antigo.7z",
@@ -177,4 +178,42 @@ fn o_validador_de_teste_recusa_tela_invalida() {
     let mut t2 = dag_hub::tela::finalizar(montar_tela(&Instantaneo::default()), 1, 0);
     t2["generatedAt"] = serde_json::json!("ontem");
     assert!(!erros_do_schema(&v, &t2).is_empty());
+}
+
+#[test]
+fn progresso_no_topo_e_fila_de_servico_por_ultimo() {
+    let t = montar_tela(&completo());
+    let secoes: Vec<&str> = t["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(secoes.first(), Some(&"progresso"));
+    assert_eq!(secoes.last(), Some(&"pedidos"));
+
+    let barras = t["components"][0]["children"].as_array().unwrap();
+    let ids: Vec<&str> = barras.iter().map(|b| b["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["progresso-acervo", "varredura-progresso"]);
+    for b in barras {
+        assert_eq!(b["max"], 100);
+        assert_eq!(
+            b["band"], "ok",
+            "barra de progresso não fica vermelha perto do fim"
+        );
+    }
+    // Hash da execução 3: 400 feitos de 1.000.
+    assert_eq!(barras[1]["value"], 40.0);
+    assert!(
+        barras[1]["caption"]
+            .as_str()
+            .unwrap()
+            .starts_with("400 de 1.000 arquivos")
+    );
+}
+
+#[test]
+fn sem_dados_nao_ha_secao_de_progresso() {
+    let t = montar_tela(&Instantaneo::default());
+    assert_ne!(t["components"][0]["id"], "progresso");
 }

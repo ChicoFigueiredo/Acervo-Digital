@@ -14,6 +14,7 @@ pub mod descoberta;
 pub mod duplicados;
 pub mod erros;
 pub mod formato;
+pub mod guardados;
 pub mod hash;
 pub mod ids;
 pub mod jobs;
@@ -62,6 +63,11 @@ pub use duplicados::{
     EspacoItem, FormatoExportacao, GrupoDuplicados, LIMITACOES_ESPACO, LinhaMarcacao,
     MarcacaoDaCopia, MarcacaoInfo, ModoPrincipal, NivelEspaco, OrdemDuplicados, ResultadoMarcacao,
     ResumoDuplicados, ResumoHash, ResumoVerificacao, TipoRelatorio,
+};
+pub use guardados::{
+    AcaoGuardados, AchadoBusca, AlertaGuardados, CausaFalha, ConfigGuardadosInfo, DadosGuardados,
+    EstadoGuardado, EstadoTranscricao, FilaGuardados, GuardadoInfo, GuardadoResumo, OrigemAchado,
+    ResumoProcessamentoGuardados,
 };
 pub use hash::{HashCompleto, HashInvalido};
 pub use ids::{ArquivoId, DispositivoId, ExecucaoId, GrupoId, MarcacaoId, PastaId, VolumeId};

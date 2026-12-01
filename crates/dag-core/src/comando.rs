@@ -403,6 +403,10 @@ pub enum Comando {
     BibliotecaConfigDefinir {
         alteracoes: serde_json::Value,
     },
+    /// Guardados (ADR 0010): vídeos e posts compartilhados, com Tags e Transcrição.
+    Guardados {
+        acao: crate::guardados::AcaoGuardados,
+    },
     /// Lê o conteúdo dos Contêineres pendentes (etapa "Conteúdo de contêineres"; trabalho longo).
     LerConteineres,
     /// Andamento da etapa de Contêineres e da Fila de Serviço.
@@ -800,6 +804,10 @@ pub enum Resposta {
     /// Resposta da Curadoria Bibliográfica (ver [`DadosBiblioteca`]).
     Biblioteca {
         dados: DadosBiblioteca,
+    },
+    /// Resposta dos Guardados (ver [`DadosGuardados`](crate::guardados::DadosGuardados)).
+    Guardados {
+        dados: crate::guardados::DadosGuardados,
     },
     /// Falha; `codigo` é estável para máquinas, `mensagem` é para humanos.
     Erro {

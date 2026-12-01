@@ -15,6 +15,7 @@ dag-biblio-pdf = { path = "../dag-biblio-pdf" }
 dag-calibre = { path = "../dag-calibre" }
 dag-core.workspace = true
 dag-hub.workspace = true
+dag-guardados.workspace = true
 dag-monitor.workspace = true
 dag-platform-linux.workspace = true
 dag-scanner.workspace = true

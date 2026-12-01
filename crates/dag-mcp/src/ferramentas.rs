@@ -495,6 +495,7 @@ pub fn todas() -> Vec<Ferramenta> {
         ),
     ));
     v.extend(crate::biblioteca::ferramentas());
+    v.extend(crate::guardados::ferramentas());
     v
 }
 
@@ -523,6 +524,7 @@ pub fn montar(nome: &str, args: &Value) -> Result<Comando, String> {
     obj.retain(|_, v| !v.is_null());
     match nome {
         n if n.starts_with("biblioteca_") => crate::biblioteca::preparar(n, &mut obj)?,
+        n if n.starts_with("guardados_") => crate::guardados::preparar(n, &mut obj)?,
         "scan_full" => {
             if !obj.contains_key("raizes") {
                 return Err("faltou o argumento `raizes`".into());

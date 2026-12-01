@@ -7,6 +7,7 @@
 mod biblioteca;
 mod escrita;
 mod hub;
+mod guardados;
 mod lixeira;
 mod modelos;
 mod ouro;
@@ -493,6 +494,9 @@ enum Sub {
     /// cadastro e homologação. A Biblioteca Homologada é só leitura
     #[command(subcommand)]
     Biblioteca(biblioteca::Biblioteca),
+    /// Guardados: vídeos e posts da internet com Tags e Transcrição pesquisável
+    #[command(subcommand)]
+    Guardados(guardados::Guardados),
     /// Modelos de IA local: perfis e benchmark (não usa o agente)
     #[command(subcommand)]
     Modelos(modelos::Modelos),
@@ -965,6 +969,7 @@ fn montar(sub: Sub) -> Option<Comando> {
         | Sub::Acompanhar
         | Sub::Desktop(_)
         | Sub::Biblioteca(_)
+        | Sub::Guardados(_)
         | Sub::Modelos(_)
         | Sub::Hub(_) => return None,
     })
@@ -1045,6 +1050,10 @@ fn executar(cli: Cli) -> Execucao {
                 fluxo = f;
                 c
             }
+            Err(e) => return sem(*e),
+        },
+        Sub::Guardados(g) => match guardados::preparar(g) {
+            Ok(c) => c,
             Err(e) => return sem(*e),
         },
         outro => match montar(outro) {

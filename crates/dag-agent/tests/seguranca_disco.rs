@@ -85,6 +85,18 @@ const PERMITIDOS: &[(&str, &[&str])] = &[
     ("dag-cli/src/escrita.rs", &[".write(true)", "create_new"]),
     // Pasta nova e vazia da biblioteca A Classificar (ADR 0008): só cria quando não existe.
     ("dag-calibre/src/calibredb.rs", &["create_dir"]),
+    // Configuração e estado do plugin do Hub (`<catálogo>.hub.json`, `.hub-estado.json`): arquivos
+    // do próprio DAG, gravados por temporário + rename atômico com modo 0600.
+    (
+        "dag-hub/src/config.rs",
+        &[
+            ".write(true)",
+            "create_new",
+            "remove_file",
+            "fs::rename",
+            "rename(",
+        ],
+    ),
     // `fs.rs` da Lixeira é a única porta de mover; ver a verificação dedicada abaixo.
     ("dag-agent/src/lixeira/fs.rs", &["renameat", "create_dir"]),
 ];

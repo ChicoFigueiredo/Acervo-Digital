@@ -53,7 +53,7 @@ const PAGINA_MAXIMA: u32 = 1000;
 const HEARTBEAT_VALIDO_S: i64 = 15;
 
 /// Diretório do arquivo de reserva do Cofre: ao lado do Catálogo.
-fn dir_do_cofre(catalogo: &Path) -> PathBuf {
+pub(crate) fn dir_do_cofre(catalogo: &Path) -> PathBuf {
     catalogo
         .parent()
         .map_or_else(|| PathBuf::from("segredos"), |p| p.join("segredos"))

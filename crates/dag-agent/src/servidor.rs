@@ -75,6 +75,21 @@ pub struct ConfigServidor {
     /// Vigia do próprio executável: `(intervalo entre leituras, tempo de estabilidade)`. `None`
     /// desliga a vigia.
     pub vigia_exe: Option<(Duration, Duration)>,
+    /// Publica a Tela de monitoração e os Alertas no Chico Hub, se `<catálogo>.hub.json` existir
+    /// (padrão: sim; sem configuração a thread não faz nada).
+    pub hub: bool,
+    /// Cofre do `client_secret` do Hub no lugar do cofre do sistema (testes; `None` = o do DAG).
+    pub cofre_hub: Option<CofreHub>,
+}
+
+/// Cofre alternativo para o Hub (só para testes: o padrão é o Cofre do DAG).
+#[derive(Clone)]
+pub struct CofreHub(pub Arc<dyn dag_scanner::Cofre>);
+
+impl std::fmt::Debug for CofreHub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CofreHub")
+    }
 }
 
 impl ConfigServidor {
@@ -90,6 +105,8 @@ impl ConfigServidor {
             opcoes_hash: dag_core::OpcoesHash::default(),
             politica_atualizacao: PoliticaAtualizacao::default(),
             vigia_exe: Some((INTERVALO_VIGIA_EXE, ESTABILIDADE_EXE)),
+            hub: true,
+            cofre_hub: None,
         }
     }
 }
@@ -183,6 +200,7 @@ pub struct Servidor {
     trabalhador: Option<JoinHandle<()>>,
     vigia: Option<JoinHandle<()>>,
     vigia_exe: Option<JoinHandle<()>>,
+    hub: Option<(JoinHandle<()>, Arc<dag_hub::Hub>)>,
 }
 
 impl std::fmt::Debug for Compartilhado {
@@ -284,6 +302,23 @@ impl Servidor {
             }
             None => None,
         };
+        let hub = if cfg.hub {
+            let cofre: Arc<dyn dag_scanner::Cofre> = match &cfg.cofre_hub {
+                Some(c) => Arc::clone(&c.0),
+                None => Arc::new(crate::cofre::cofre_do_catalogo(&cfg.catalogo)),
+            };
+            let hub = Arc::new(dag_hub::Hub::abrir(&cfg.catalogo, cofre));
+            dag_hub::registrar(Arc::clone(&hub));
+            let fonte: Arc<dyn crate::hub::FonteHub> = comp.clone();
+            let h = Arc::clone(&hub);
+            let fio = std::thread::Builder::new()
+                .name("dag-agente-hub".into())
+                .spawn(move || crate::hub::rodar(&fonte, &h))
+                .map_err(|e| ErroAgente::es("iniciar thread do Hub", e))?;
+            Some((fio, hub))
+        } else {
+            None
+        };
         let aceitador = {
             let comp = Arc::clone(&comp);
             std::thread::Builder::new()
@@ -304,6 +339,7 @@ impl Servidor {
             trabalhador: Some(trabalhador),
             vigia: Some(vigia),
             vigia_exe,
+            hub,
         })
     }
 
@@ -368,6 +404,10 @@ impl Servidor {
         }
         if let Some(t) = self.vigia_exe.take() {
             let _ = t.join();
+        }
+        if let Some((t, hub)) = self.hub.take() {
+            let _ = t.join();
+            dag_hub::desregistrar_se(&hub);
         }
         let fim = Instant::now() + ESPERA_CONEXOES;
         while self.comp.conexoes.load(Ordering::SeqCst) > 0 && Instant::now() < fim {
@@ -977,6 +1017,29 @@ impl Compartilhado {
             self.controle.cancelar();
         }
         Ok(())
+    }
+}
+
+impl crate::hub::FonteHub for Compartilhado {
+    fn consultar(&self, comando: Comando) -> Option<Resposta> {
+        self.imediato(&Pedido {
+            autor: dag_core::Autor::Cli,
+            comando,
+        })
+    }
+
+    fn jobs(&self) -> Vec<dag_core::JobInfo> {
+        self.registro.jobs()
+    }
+
+    fn chaves(&self) -> Vec<dag_hub::EstadoChave> {
+        vec![crate::hub::chave_varredura(
+            self.controle.estado() == EstadoControle::Pausado,
+        )]
+    }
+
+    fn encerrando(&self) -> bool {
+        self.parar.load(Ordering::SeqCst)
     }
 }
 

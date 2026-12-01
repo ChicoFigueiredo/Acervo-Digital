@@ -1491,6 +1491,48 @@ pub fn autopausa(c: &dag_core::ConfigAutopausa) -> String {
     )
 }
 
+fn grau(t: Option<u32>) -> String {
+    t.map_or_else(|| "?".to_string(), |t| format!("{t} °C"))
+}
+
+/// Os limites da Autopausa Térmica, numa linha.
+pub fn autopausa_termica(c: &dag_core::ConfigAutopausaTermica) -> String {
+    format!(
+        "Autopausa Térmica ({}): pausa com CPU >= {} °C ou GPU >= {} °C; religa com ambas <= {} °C por {} s; varredura {}; descanso entre lotes {} ms",
+        if c.ativa { "ativa" } else { "desligada" },
+        c.limite_cpu_c,
+        c.limite_gpu_c,
+        c.retomar_abaixo_c,
+        c.estabilidade_s,
+        if c.incluir_varredura {
+            "incluída"
+        } else {
+            "fora"
+        },
+        c.descanso_entre_lotes_ms
+    )
+}
+
+/// A linha do `dag status`: temperaturas atuais e se a Autopausa Térmica está pausando.
+pub fn termica_status(
+    c: &dag_core::ConfigAutopausaTermica,
+    cpu: Option<u32>,
+    gpu: Option<u32>,
+    pausando: bool,
+) -> String {
+    format!(
+        "Temperatura: CPU {}, GPU {}; Autopausa Térmica {}{}",
+        grau(cpu),
+        grau(gpu),
+        if c.ativa { "ativa" } else { "desligada" },
+        if pausando {
+            " (PAUSANDO por calor)"
+        } else {
+            ""
+        }
+    )
+}
+
 /// Parâmetros vivos de paralelismo e lote (`dag controle parametros`).
 pub fn parametros(parametros: &[dag_core::ParametroVivo]) -> String {
     let linhas: Vec<Vec<String>> = parametros
@@ -1674,6 +1716,15 @@ pub fn imprimir(r: &Resposta, todos: bool) {
         Resposta::Verificacao { resumo } => print!("{}", verificacao(resumo)),
         Resposta::Chaves { chaves: c } => print!("{}", chaves(c)),
         Resposta::Autopausa { config } => println!("{}", autopausa(config)),
+        Resposta::AutopausaTermica {
+            config,
+            cpu_c,
+            gpu_c,
+            pausando,
+        } => {
+            println!("{}", autopausa_termica(config));
+            println!("{}", termica_status(config, *cpu_c, *gpu_c, *pausando));
+        }
         Resposta::Parametros { parametros: p } => print!("{}", parametros(p)),
         Resposta::ConfigHash {
             threads_por_disco,

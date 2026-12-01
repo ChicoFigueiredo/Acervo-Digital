@@ -101,6 +101,7 @@ fn lista_todas_as_ferramentas_com_schema_valido() {
         "controle_obter",
         "controle_definir",
         "controle_autopausa",
+        "controle_autopausa_termica",
         "controle_parametros_obter",
         "controle_parametros_definir",
         "servico",

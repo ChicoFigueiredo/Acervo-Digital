@@ -328,6 +328,31 @@ enum ControleSub {
         #[arg(long, value_name = "true|false")]
         ativa: Option<bool>,
     },
+    /// Autopausa Térmica e descanso entre lotes: sem opções mostra os limites e as temperaturas
+    /// atuais; com opções grava (vale na hora)
+    Termica {
+        /// CPU a partir daqui (°C) pausa IA, Leitura e Varredura (padrão 80)
+        #[arg(long, value_name = "C")]
+        limite_cpu: Option<u32>,
+        /// GPU a partir daqui (°C) pausa (padrão 80)
+        #[arg(long, value_name = "C")]
+        limite_gpu: Option<u32>,
+        /// Só religa com CPU e GPU neste valor ou abaixo (padrão 70)
+        #[arg(long, value_name = "C")]
+        retomar_abaixo: Option<u32>,
+        /// Segundos seguidos frio até religar (padrão 120)
+        #[arg(long, value_name = "S")]
+        estabilidade_s: Option<u32>,
+        /// A Varredura (hash) também pausa pelo calor (padrão true)
+        #[arg(long, value_name = "true|false")]
+        incluir_varredura: Option<bool>,
+        /// Descanso depois de cada lote enviado à IA, em ms; 0 desliga (padrão 2000)
+        #[arg(long, value_name = "MS")]
+        descanso_ms: Option<u32>,
+        /// Liga ou desliga a regra
+        #[arg(long, value_name = "true|false")]
+        ativa: Option<bool>,
+    },
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy)]
@@ -1027,6 +1052,27 @@ fn montar(sub: Sub) -> Option<Comando> {
             vram_modelo_mib,
         },
         Sub::Controle {
+            sub:
+                Some(ControleSub::Termica {
+                    limite_cpu,
+                    limite_gpu,
+                    retomar_abaixo,
+                    estabilidade_s,
+                    incluir_varredura,
+                    descanso_ms,
+                    ativa,
+                }),
+            ..
+        } => Comando::AutopausaTermicaConfig {
+            ativa,
+            limite_cpu_c: limite_cpu,
+            limite_gpu_c: limite_gpu,
+            retomar_abaixo_c: retomar_abaixo,
+            estabilidade_s,
+            incluir_varredura,
+            descanso_entre_lotes_ms: descanso_ms,
+        },
+        Sub::Controle {
             sub: Some(ControleSub::Parametros),
             ..
         } => Comando::ParametrosObter,
@@ -1133,6 +1179,8 @@ struct Execucao {
     agente: Option<Option<dag_agent::InfoServidor>>,
     /// Só em `dag status` com agente: os trabalhos dele.
     jobs: Option<Vec<dag_core::JobInfo>>,
+    /// Só em `dag status` com agente: Autopausa Térmica e temperaturas.
+    termica: Option<Resposta>,
 }
 
 fn executar(cli: Cli) -> Execucao {
@@ -1140,6 +1188,7 @@ fn executar(cli: Cli) -> Execucao {
         resposta,
         agente: None,
         jobs: None,
+        termica: None,
     };
     // Mover para a Lixeira confirma duas vezes (flags dispensam), depois da simulação.
     let confirmacao = match &cli.comando {
@@ -1328,10 +1377,33 @@ fn executar(cli: Cli) -> Execucao {
             Resposta::Jobs { jobs } => Some(jobs),
             _ => None,
         });
+    let termica = (eh_status && conexao.eh_daemon())
+        .then(|| {
+            conexao
+                .enviar(
+                    Pedido {
+                        autor: Autor::Cli,
+                        comando: Comando::AutopausaTermicaConfig {
+                            ativa: None,
+                            limite_cpu_c: None,
+                            limite_gpu_c: None,
+                            retomar_abaixo_c: None,
+                            estabilidade_s: None,
+                            incluir_varredura: None,
+                            descanso_entre_lotes_ms: None,
+                        },
+                    },
+                    &mut |_| {},
+                )
+                .ok()
+        })
+        .flatten()
+        .filter(|r| matches!(r, Resposta::AutopausaTermica { .. }));
     Execucao {
         resposta,
         agente,
         jobs,
+        termica,
     }
 }
 
@@ -1598,6 +1670,7 @@ fn main() -> ExitCode {
         resposta,
         agente,
         jobs,
+        termica,
     } = executar(cli);
     let codigo = codigo_de_saida(&resposta);
     if json {
@@ -1617,6 +1690,12 @@ fn main() -> ExitCode {
                 serde_json::to_value(j).unwrap_or(serde_json::Value::Null),
             );
         }
+        if let (Some(t), Some(obj)) = (&termica, valor.as_object_mut()) {
+            obj.insert(
+                "termica".into(),
+                serde_json::to_value(t).unwrap_or(serde_json::Value::Null),
+            );
+        }
         println!("{valor}");
         if let Resposta::Erro { mensagem, .. } = &resposta {
             eprintln!("erro: {mensagem}");
@@ -1630,6 +1709,18 @@ fn main() -> ExitCode {
             print!("{}", agente_texto(info.as_ref(), monitor));
         }
         saida::imprimir(&resposta, todos);
+        if let Some(Resposta::AutopausaTermica {
+            config,
+            cpu_c,
+            gpu_c,
+            pausando,
+        }) = &termica
+        {
+            println!(
+                "\n{}",
+                saida::termica_status(config, *cpu_c, *gpu_c, *pausando)
+            );
+        }
         if let Some(j) = &jobs {
             let catalogo = match &resposta {
                 Resposta::Status { catalogo, .. } => Some(dag_core::painel::TotaisCatalogoPainel {

@@ -1,6 +1,8 @@
 //! Configurações do usuário persistidas no Catálogo (tabela `configuracoes`, chave/valor).
 
-use dag_core::{Chave, ConfigAutopausa, EstadoChave, OpcoesHash, StatusChave};
+use dag_core::{
+    Chave, ConfigAutopausa, ConfigAutopausaTermica, EstadoChave, OpcoesHash, StatusChave,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Resultado;
@@ -9,6 +11,7 @@ const CHAVE_THREADS: &str = "hash.threads_por_disco";
 const CHAVE_DISCOS: &str = "hash.max_discos";
 const CHAVE_CHAVES: &str = "controle.chaves";
 const CHAVE_AUTOPAUSA: &str = "controle.autopausa";
+const CHAVE_AUTOPAUSA_TERMICA: &str = "controle.autopausa_termica";
 const CHAVE_SCAN_CONCORRENCIA: &str = "scan.concorrencia";
 
 /// Valor de uma chave, se existir.
@@ -142,6 +145,27 @@ pub fn gravar_autopausa(conn: &Connection, cfg: &ConfigAutopausa) -> Resultado<(
     gravar(conn, CHAVE_AUTOPAUSA, &json)
 }
 
+/// Limites da Autopausa Térmica (JSON em `controle.autopausa_termica`). Ausente, ilegível ou
+/// inválido: os padrões.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn ler_autopausa_termica(conn: &Connection) -> Resultado<ConfigAutopausaTermica> {
+    Ok(ler(conn, CHAVE_AUTOPAUSA_TERMICA)?
+        .and_then(|j| serde_json::from_str::<ConfigAutopausaTermica>(&j).ok())
+        .filter(|c| c.validar().is_ok())
+        .unwrap_or_default())
+}
+
+/// Grava os limites da Autopausa Térmica.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn gravar_autopausa_termica(conn: &Connection, cfg: &ConfigAutopausaTermica) -> Resultado<()> {
+    let json = serde_json::to_string(cfg).unwrap_or_else(|_| "{}".into());
+    gravar(conn, CHAVE_AUTOPAUSA_TERMICA, &json)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -177,6 +201,27 @@ mod tests {
         assert_eq!(l[0].estado, EstadoChave::PausadaPeloUsuario);
         assert!(l[1].estado.rodando());
         assert_eq!(l[2].estado.motivo(), Some("lenta"));
+    }
+
+    #[test]
+    fn autopausa_termica_padrao_e_ida_e_volta() {
+        let c = conn();
+        assert_eq!(
+            ler_autopausa_termica(&c).unwrap(),
+            ConfigAutopausaTermica::default()
+        );
+        let nova = ConfigAutopausaTermica {
+            limite_cpu_c: 85,
+            descanso_entre_lotes_ms: 0,
+            ..ConfigAutopausaTermica::default()
+        };
+        gravar_autopausa_termica(&c, &nova).unwrap();
+        assert_eq!(ler_autopausa_termica(&c).unwrap(), nova);
+        gravar(&c, CHAVE_AUTOPAUSA_TERMICA, "lixo").unwrap();
+        assert_eq!(
+            ler_autopausa_termica(&c).unwrap(),
+            ConfigAutopausaTermica::default()
+        );
     }
 
     #[test]

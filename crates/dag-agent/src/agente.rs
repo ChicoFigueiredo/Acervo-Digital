@@ -44,6 +44,7 @@ use crate::exibir::progresso_stderr;
 use crate::explorar::explorar;
 use crate::finalidade::classificar_execucao;
 use crate::parametros::Parametros;
+use crate::termica::Termica;
 use crate::trava::GuardaEscritor;
 
 /// Destino dos eventos de progresso do agente.
@@ -92,6 +93,15 @@ pub fn somente_leitura(c: &Comando) -> bool {
                     verificar_retomada_min: None,
                     vram_modelo_mib: None
                 }
+                | Comando::AutopausaTermicaConfig {
+                    ativa: None,
+                    limite_cpu_c: None,
+                    limite_gpu_c: None,
+                    retomar_abaixo_c: None,
+                    estabilidade_s: None,
+                    incluir_varredura: None,
+                    descanso_entre_lotes_ms: None
+                }
                 | Comando::ParametrosObter
                 | Comando::ListarLixeira { .. }
                 | Comando::MoverParaLixeira { simular: true, .. }
@@ -137,6 +147,8 @@ pub struct Agente {
     pub(crate) chaves: Arc<Chaves>,
     /// Regra de Autopausa da Chave IA: limites, medição de tokens/s e retomada por VRAM.
     pub(crate) autopausa: Arc<Autopausa>,
+    /// Autopausa Térmica e descanso entre lotes da IA (ADR 0013).
+    pub(crate) termica: Arc<Termica>,
     /// Parâmetros vivos de paralelismo e lote, relidos a cada item (ADR 0009).
     pub(crate) parametros: Arc<Parametros>,
     pub(crate) progresso: Option<CallbackProgresso>,
@@ -243,6 +255,11 @@ impl Agente {
             caminho.clone(),
             Arc::clone(&chaves),
         );
+        let termica = Termica::carregar(
+            catalogo.armazem().conexao(),
+            caminho.clone(),
+            Arc::clone(&chaves),
+        );
         let parametros = Arc::new(Parametros::carregar(
             catalogo.armazem().conexao(),
             caminho.clone(),
@@ -255,6 +272,7 @@ impl Agente {
             controle: ControleScan::novo(),
             chaves,
             autopausa,
+            termica,
             parametros,
             progresso: Some(progresso_stderr()),
             volumes_fixos: None,
@@ -289,6 +307,7 @@ impl Agente {
             controle: ControleScan::novo(),
             chaves: Arc::clone(&self.chaves),
             autopausa: Arc::clone(&self.autopausa),
+            termica: Arc::clone(&self.termica),
             parametros: Arc::clone(&self.parametros),
             progresso: None,
             volumes_fixos: self.volumes_fixos.clone(),
@@ -418,6 +437,29 @@ impl Agente {
         Arc::clone(&self.autopausa)
     }
 
+    fn resposta_termica(&self, config: dag_core::ConfigAutopausaTermica) -> Resposta {
+        let (cpu_c, gpu_c) = self.termica.temperaturas();
+        Resposta::AutopausaTermica {
+            config,
+            cpu_c,
+            gpu_c,
+            pausando: self.termica.pausando(),
+        }
+    }
+
+    /// A Autopausa Térmica, compartilhada.
+    #[must_use]
+    pub fn termica(&self) -> Arc<Termica> {
+        Arc::clone(&self.termica)
+    }
+
+    /// Troca a sonda térmica (testes).
+    #[must_use]
+    pub fn com_sonda_termica(self, s: Arc<dyn crate::termica::SondaTermica>) -> Self {
+        self.termica.usar_sonda(s);
+        self
+    }
+
     /// Troca a sonda de VRAM da retomada da Autopausa (testes).
     #[must_use]
     pub fn com_sonda_vram(self, s: Arc<dyn crate::autopausa::SondaVram>) -> Self {
@@ -522,6 +564,27 @@ impl Agente {
                     c.vram_modelo_mib = vram_modelo_mib.unwrap_or(c.vram_modelo_mib);
                 })?,
             }),
+            Comando::AutopausaTermicaConfig {
+                ativa,
+                limite_cpu_c,
+                limite_gpu_c,
+                retomar_abaixo_c,
+                estabilidade_s,
+                incluir_varredura,
+                descanso_entre_lotes_ms,
+            } => {
+                let config = self.termica.alterar(|c| {
+                    c.ativa = ativa.unwrap_or(c.ativa);
+                    c.limite_cpu_c = limite_cpu_c.unwrap_or(c.limite_cpu_c);
+                    c.limite_gpu_c = limite_gpu_c.unwrap_or(c.limite_gpu_c);
+                    c.retomar_abaixo_c = retomar_abaixo_c.unwrap_or(c.retomar_abaixo_c);
+                    c.estabilidade_s = estabilidade_s.unwrap_or(c.estabilidade_s);
+                    c.incluir_varredura = incluir_varredura.unwrap_or(c.incluir_varredura);
+                    c.descanso_entre_lotes_ms =
+                        descanso_entre_lotes_ms.unwrap_or(c.descanso_entre_lotes_ms);
+                })?;
+                Ok(self.resposta_termica(config))
+            }
             Comando::ParametrosObter => Ok(Resposta::Parametros {
                 parametros: self.parametros.listar(),
             }),

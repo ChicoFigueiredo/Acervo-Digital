@@ -53,6 +53,9 @@ impl Chave {
     }
 }
 
+/// Começo do motivo de toda Autopausa Térmica: distingue-a da Autopausa por tokens/s.
+pub const PREFIXO_AUTOPAUSA_TERMICA: &str = "autopausa térmica";
+
 /// Situação de uma Chave.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "estado", rename_all = "snake_case")]
@@ -84,6 +87,12 @@ impl EstadoChave {
             Self::Autopausa { .. } => "autopausa",
             Self::Erro { .. } => "erro",
         }
+    }
+
+    /// A Chave está em Autopausa Térmica (e não na de tokens/s)?
+    #[must_use]
+    pub fn autopausa_termica(&self) -> bool {
+        matches!(self, Self::Autopausa { motivo } if motivo.starts_with(PREFIXO_AUTOPAUSA_TERMICA))
     }
 
     /// Motivo da Autopausa ou do erro.
@@ -153,9 +162,134 @@ impl ConfigAutopausa {
     }
 }
 
+/// Limites da Autopausa Térmica e o descanso entre lotes da IA (ADR 0013). Persistidos no
+/// Catálogo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigAutopausaTermica {
+    /// A regra está valendo?
+    pub ativa: bool,
+    /// CPU a partir daqui (°C) pausa as Chaves.
+    pub limite_cpu_c: u32,
+    /// GPU a partir daqui (°C) pausa as Chaves.
+    pub limite_gpu_c: u32,
+    /// Só religa com CPU e GPU neste valor (°C) ou abaixo.
+    pub retomar_abaixo_c: u32,
+    /// Segundos seguidos abaixo de `retomar_abaixo_c` até religar.
+    pub estabilidade_s: u32,
+    /// A Varredura (hash) também pausa pelo calor?
+    pub incluir_varredura: bool,
+    /// Descanso (ms) depois de cada lote enviado à IA; 0 desliga.
+    pub descanso_entre_lotes_ms: u32,
+}
+
+impl Default for ConfigAutopausaTermica {
+    fn default() -> Self {
+        Self {
+            ativa: true,
+            limite_cpu_c: 80,
+            limite_gpu_c: 80,
+            retomar_abaixo_c: 70,
+            estabilidade_s: 120,
+            incluir_varredura: true,
+            descanso_entre_lotes_ms: 2000,
+        }
+    }
+}
+
+impl ConfigAutopausaTermica {
+    /// Confere os limites.
+    ///
+    /// # Errors
+    /// Texto com o limite inválido.
+    pub fn validar(&self) -> Result<(), String> {
+        for (nome, v) in [
+            ("limite_cpu_c", self.limite_cpu_c),
+            ("limite_gpu_c", self.limite_gpu_c),
+        ] {
+            if !(40..=110).contains(&v) {
+                return Err(format!("{nome} deve estar entre 40 e 110 °C"));
+            }
+        }
+        if !(30..=105).contains(&self.retomar_abaixo_c) {
+            return Err("retomar_abaixo_c deve estar entre 30 e 105 °C".into());
+        }
+        if self.retomar_abaixo_c >= self.limite_cpu_c.min(self.limite_gpu_c) {
+            return Err("retomar_abaixo_c deve ser menor que os dois limites".into());
+        }
+        if self.estabilidade_s > 3600 {
+            return Err("estabilidade_s deve ser de no máximo 3600 segundos".into());
+        }
+        if self.descanso_entre_lotes_ms > 600_000 {
+            return Err("descanso_entre_lotes_ms deve ser de no máximo 600000 ms".into());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn termica_padrao_e_validacao() {
+        let c = ConfigAutopausaTermica::default();
+        assert!(c.validar().is_ok());
+        assert_eq!(
+            (
+                c.limite_cpu_c,
+                c.retomar_abaixo_c,
+                c.descanso_entre_lotes_ms
+            ),
+            (80, 70, 2000)
+        );
+        let j: ConfigAutopausaTermica = serde_json::from_str(r#"{"limite_cpu_c": 85}"#).unwrap();
+        assert_eq!((j.limite_cpu_c, j.limite_gpu_c), (85, 80));
+        assert!(
+            ConfigAutopausaTermica {
+                retomar_abaixo_c: 80,
+                ..c.clone()
+            }
+            .validar()
+            .is_err()
+        );
+        assert!(
+            ConfigAutopausaTermica {
+                limite_gpu_c: 20,
+                ..c.clone()
+            }
+            .validar()
+            .is_err()
+        );
+        assert!(
+            ConfigAutopausaTermica {
+                estabilidade_s: 9999,
+                ..c.clone()
+            }
+            .validar()
+            .is_err()
+        );
+        assert!(
+            ConfigAutopausaTermica {
+                descanso_entre_lotes_ms: 0,
+                ..c
+            }
+            .validar()
+            .is_ok()
+        );
+        assert!(
+            EstadoChave::Autopausa {
+                motivo: "autopausa térmica: CPU 84 °C".into()
+            }
+            .autopausa_termica()
+        );
+        assert!(
+            !EstadoChave::Autopausa {
+                motivo: "lenta".into()
+            }
+            .autopausa_termica()
+        );
+        assert!(!EstadoChave::PausadaPeloUsuario.autopausa_termica());
+    }
 
     #[test]
     fn autopausa_padrao_e_validacao() {

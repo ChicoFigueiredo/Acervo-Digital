@@ -955,6 +955,13 @@ impl Agente {
                     .unwrap_or_default();
                 res.resize_with(pedaco.len(), falha);
                 resultados.extend(res);
+                // Descanso para a GPU/CPU esfriarem entre pedidos ao Ollama (ADR 0013).
+                self.termica.descansar(&|| {
+                    matches!(
+                        self.controle.estado(),
+                        dag_scanner::EstadoControle::Cancelado
+                    ) || self.chaves.pausada(Chave::Ia)
+                });
             }
         }
         let cobertos = resultados.len();

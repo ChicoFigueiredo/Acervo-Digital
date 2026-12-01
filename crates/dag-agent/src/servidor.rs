@@ -46,6 +46,7 @@ use crate::exibir::progresso_stderr;
 use crate::parametros::Parametros;
 use crate::protocolo::{InfoServidor, Quadro, Requisicao, ler_quadro, linha};
 use crate::registro::Registro;
+use crate::termica::Termica;
 use crate::versao::{
     Acao, Assinatura, DetectorTroca, ESTABILIDADE_EXE, INTERVALO_VIGIA_EXE, IdentidadeBinario,
     PoliticaAtualizacao, Troca, conferir_esquema, decidir, reexecutar_no_lugar, validar_executavel,
@@ -261,6 +262,8 @@ struct Compartilhado {
     chaves: Arc<Chaves>,
     /// Regra de Autopausa da IA: limites editáveis, respondidos na hora.
     autopausa: Arc<Autopausa>,
+    /// Autopausa Térmica: limites editáveis e temperaturas, respondidos na hora.
+    termica: Arc<Termica>,
     /// Parâmetros vivos de paralelismo e lote (ADR 0009): também respostas imediatas, e os
     /// trabalhos os releem a cada item.
     parametros: Arc<Parametros>,
@@ -399,6 +402,7 @@ impl Servidor {
             ],
             chaves: agente.chaves(),
             autopausa: agente.autopausa(),
+            termica: agente.termica(),
             parametros: agente.parametros(),
             cofre: agente.cofre(),
             leitor: Mutex::new(
@@ -427,6 +431,8 @@ impl Servidor {
         });
         // Com a IA em Autopausa, confere a VRAM a cada `verificar_retomada_min`, mesmo ocioso.
         comp.autopausa.iniciar_vigia();
+        // Calor da CPU/GPU pausa as Chaves e só religa depois de esfriar (ADR 0013).
+        comp.termica.iniciar_vigia();
         // Mudança de Chave (usuário, Autopausa) vira evento para quem assina.
         {
             let fraca = Arc::downgrade(&comp);
@@ -948,6 +954,39 @@ impl Compartilhado {
                     .map_or_else(
                         |e| e.para_resposta(),
                         |config| Resposta::Autopausa { config },
+                    ),
+            ),
+            Comando::AutopausaTermicaConfig {
+                ativa,
+                limite_cpu_c,
+                limite_gpu_c,
+                retomar_abaixo_c,
+                estabilidade_s,
+                incluir_varredura,
+                descanso_entre_lotes_ms,
+            } => Some(
+                self.termica
+                    .alterar(|c| {
+                        c.ativa = ativa.unwrap_or(c.ativa);
+                        c.limite_cpu_c = limite_cpu_c.unwrap_or(c.limite_cpu_c);
+                        c.limite_gpu_c = limite_gpu_c.unwrap_or(c.limite_gpu_c);
+                        c.retomar_abaixo_c = retomar_abaixo_c.unwrap_or(c.retomar_abaixo_c);
+                        c.estabilidade_s = estabilidade_s.unwrap_or(c.estabilidade_s);
+                        c.incluir_varredura = incluir_varredura.unwrap_or(c.incluir_varredura);
+                        c.descanso_entre_lotes_ms =
+                            descanso_entre_lotes_ms.unwrap_or(c.descanso_entre_lotes_ms);
+                    })
+                    .map_or_else(
+                        |e| e.para_resposta(),
+                        |config| {
+                            let (cpu_c, gpu_c) = self.termica.temperaturas();
+                            Resposta::AutopausaTermica {
+                                config,
+                                cpu_c,
+                                gpu_c,
+                                pausando: self.termica.pausando(),
+                            }
+                        },
                     ),
             ),
             // Parâmetros vivos (ADR 0009): respondem na hora, fora da fila, mesmo com a

@@ -262,6 +262,24 @@ pub enum Comando {
         #[serde(default)]
         vram_modelo_mib: Option<u64>,
     },
+    /// Autopausa Térmica e descanso entre lotes (ADR 0013): sem campos só consulta (e devolve as
+    /// temperaturas); com campos grava os limites no Catálogo e vale na hora.
+    AutopausaTermicaConfig {
+        #[serde(default)]
+        ativa: Option<bool>,
+        #[serde(default)]
+        limite_cpu_c: Option<u32>,
+        #[serde(default)]
+        limite_gpu_c: Option<u32>,
+        #[serde(default)]
+        retomar_abaixo_c: Option<u32>,
+        #[serde(default)]
+        estabilidade_s: Option<u32>,
+        #[serde(default)]
+        incluir_varredura: Option<bool>,
+        #[serde(default)]
+        descanso_entre_lotes_ms: Option<u32>,
+    },
     /// Gerencia o serviço em segundo plano.
     Servico {
         acao: AcaoServico,
@@ -835,6 +853,14 @@ pub enum Resposta {
     Autopausa {
         config: crate::ConfigAutopausa,
     },
+    /// Autopausa Térmica (resposta de `AutopausaTermicaConfig`): limites, últimas temperaturas
+    /// lidas (`None`: sem sensor) e se alguma Chave está pausada pelo calor agora.
+    AutopausaTermica {
+        config: crate::ConfigAutopausaTermica,
+        cpu_c: Option<u32>,
+        gpu_c: Option<u32>,
+        pausando: bool,
+    },
     /// Resultado de mover ou restaurar (ou da simulação).
     Lixeira {
         resultado: crate::ResultadoLixeira,
@@ -968,6 +994,15 @@ mod tests {
                 janela_min: None,
                 verificar_retomada_min: Some(5),
                 vram_modelo_mib: None,
+            },
+            Comando::AutopausaTermicaConfig {
+                ativa: None,
+                limite_cpu_c: Some(82),
+                limite_gpu_c: None,
+                retomar_abaixo_c: None,
+                estabilidade_s: Some(60),
+                incluir_varredura: Some(false),
+                descanso_entre_lotes_ms: Some(0),
             },
             Comando::ErrosDaVarredura {
                 execucao: Some(ExecucaoId(7)),

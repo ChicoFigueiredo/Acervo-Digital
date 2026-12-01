@@ -37,6 +37,7 @@ pub mod protocolo;
 mod registro;
 pub mod servico;
 pub mod servidor;
+pub mod termica;
 mod trava;
 pub mod versao;
 
@@ -67,6 +68,7 @@ pub use observador::{EventoObservado, Observador, OpcoesObservador};
 pub use parametros::Parametros;
 pub use protocolo::InfoServidor;
 pub use servidor::{CofreHub, ConfigServidor, ReinicioPedido, Servidor, uid_autorizado};
+pub use termica::{SondaSistema, SondaTermica, Termica};
 pub use trava::GuardaEscritor;
 pub use versao::{
     DetectorTroca, IdentidadeBinario, PoliticaAtualizacao, SituacaoVersao, comparar,

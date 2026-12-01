@@ -429,6 +429,10 @@ impl Autopausa {
         let EstadoChave::Autopausa { motivo } = self.chaves.estado(Chave::Ia) else {
             return Retomada::NaoAplicavel;
         };
+        // A Autopausa Térmica tem a sua própria retomada: esta não a religa (ADR 0013).
+        if self.chaves.estado(Chave::Ia).autopausa_termica() {
+            return Retomada::NaoAplicavel;
+        }
         let necessario_mib = self.config().vram_modelo_mib;
         let sonda = Arc::clone(&travar(&self.sonda));
         match sonda.sondar() {

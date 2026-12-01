@@ -433,6 +433,23 @@ pub fn todas() -> Vec<Ferramenta> {
         ),
     ));
     v.push(f(
+        "controle_autopausa_termica",
+        "autopausa_termica_config",
+        "Autopausa Térmica e descanso entre lotes: sem argumentos mostra os limites e as últimas temperaturas lidas (CPU via hwmon, GPU via nvidia-smi); com argumentos grava (no Catálogo, vale na hora). Com CPU ou GPU a partir do limite, as Chaves `ia` e `leitura_de_livros` (e `varredura`, se `incluir_varredura`) entram em autopausa com motivo \"autopausa térmica\"; só religam com as duas temperaturas em `retomar_abaixo_c` ou menos por `estabilidade_s` segundos. Pausa do usuário e a autopausa por tokens/s nunca são religadas por esta regra. `descanso_entre_lotes_ms` é a espera depois de cada lote enviado à IA (0 desliga).",
+        objeto(
+            json!({
+                "ativa": {"type": "boolean", "description": "Liga ou desliga a regra (padrão: ligada)"},
+                "limite_cpu_c": {"type": "integer", "minimum": 40, "maximum": 110, "description": "CPU a partir daqui pausa (padrão 80)"},
+                "limite_gpu_c": {"type": "integer", "minimum": 40, "maximum": 110, "description": "GPU a partir daqui pausa (padrão 80)"},
+                "retomar_abaixo_c": {"type": "integer", "minimum": 30, "maximum": 105, "description": "Só religa com as duas neste valor ou menos (padrão 70)"},
+                "estabilidade_s": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "Segundos seguidos frio até religar (padrão 120)"},
+                "incluir_varredura": {"type": "boolean", "description": "A Varredura (hash) também pausa pelo calor (padrão sim)"},
+                "descanso_entre_lotes_ms": {"type": "integer", "minimum": 0, "maximum": 600000, "description": "Descanso depois de cada lote da IA, em ms (padrão 2000; 0 desliga)"}
+            }),
+            &[],
+        ),
+    ));
+    v.push(f(
         "controle_parametros_obter",
         "parametros_obter",
         "Parâmetros vivos de paralelismo e lote com valor atual, faixa e quando a mudança vale: scan.concorrencia, hash.max_discos, hash.threads_por_disco, max_discos_extracao, extracoes_por_dispositivo, ocr.paralelo e ia.lote. Somente leitura; responde na hora, mesmo com um trabalho longo em curso.",

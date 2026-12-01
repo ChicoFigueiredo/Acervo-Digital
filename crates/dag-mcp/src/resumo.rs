@@ -254,6 +254,28 @@ pub fn resumir(r: &Resposta) -> String {
             c.verificar_retomada_min,
             c.vram_modelo_mib
         ),
+        Resposta::AutopausaTermica {
+            config: c,
+            cpu_c,
+            gpu_c,
+            pausando,
+        } => format!(
+            "Autopausa Térmica ({}): pausa com CPU >= {} °C ou GPU >= {} °C, religa com ambas <= {} °C por {} s; varredura {}; descanso entre lotes {} ms. Agora: CPU {}, GPU {}{}.",
+            if c.ativa { "ativa" } else { "desligada" },
+            c.limite_cpu_c,
+            c.limite_gpu_c,
+            c.retomar_abaixo_c,
+            c.estabilidade_s,
+            if c.incluir_varredura {
+                "incluída"
+            } else {
+                "fora"
+            },
+            c.descanso_entre_lotes_ms,
+            cpu_c.map_or("?".to_string(), |t| format!("{t} °C")),
+            gpu_c.map_or("?".to_string(), |t| format!("{t} °C")),
+            if *pausando { " (pausando)" } else { "" }
+        ),
         Resposta::Parametros { parametros } => {
             let l: Vec<String> = parametros
                 .iter()

@@ -40,7 +40,10 @@ pub use biblioteca::{
     ResultadoCadastro, ResumoBiblioteca, ResumoCobertura, ResumoEnfileiramento,
     ResumoProcessamento, ResumoSincronizacao, SessaoCuradoria,
 };
-pub use chaves::{Chave, ConfigAutopausa, EstadoChave, StatusChave};
+pub use chaves::{
+    Chave, ConfigAutopausa, ConfigAutopausaTermica, EstadoChave, PREFIXO_AUTOPAUSA_TERMICA,
+    StatusChave,
+};
 pub use classificacao::{
     BYTES_RECOMENDADOS, CategoriaFormato, ClassificacaoFinalidade, ConsolidacaoPasta, Divergencia,
     EvidenciaFormato, IdentificacaoFormato, ProporcaoFinalidade, TipoFormato,

@@ -1001,6 +1001,8 @@ fn ingerir_confirma_o_que_gravou_e_nao_trava_em_link_ruim() {
         url: url.into(),
         texto: format!("texto {id}"),
         tags: vec!["ig".into()],
+        origem_texto: Some(if id == "e1" { "voice_device" } else { "typed" }.into()),
+        compartilhado_em: Some(1_796_000_000),
     };
     let mut fonte = FonteEmMemoria::novo(vec![
         envio("e1", "https://youtu.be/i1"),
@@ -1012,17 +1014,63 @@ fn ingerir_confirma_o_que_gravou_e_nao_trava_em_link_ruim() {
         (r.novos, r.repetidos, r.rejeitados, r.adiados),
         (1, 1, 1, 0)
     );
-    assert_eq!(fonte.confirmados().len(), 3);
+    assert_eq!(fonte.confirmados().len(), 2);
+    assert_eq!(
+        fonte.rejeitados().len(),
+        1,
+        "link ruim é recusado com motivo"
+    );
+    assert_eq!(fonte.rejeitados()[0].0, "e3");
     assert_eq!(fonte.restantes(), 0);
     let todos = db::listar(c.conn(), None, None, 10).unwrap();
     assert_eq!(todos.len(), 1);
-    assert!(
-        db::obter(c.conn(), todos[0].id)
-            .unwrap()
-            .unwrap()
-            .texto
-            .contains("texto e2")
+    let g = db::obter(c.conn(), todos[0].id).unwrap().unwrap();
+    assert!(g.texto.contains("texto e2"));
+    assert_eq!(
+        g.origem_texto.as_deref(),
+        Some("voice_device"),
+        "vale o pior selo entre os envios do mesmo link"
     );
+    assert_eq!(g.compartilhado_em, Some(1_796_000_000));
+}
+
+#[test]
+fn receber_e_idempotente_por_envio() {
+    let c = Cenario::novo();
+    let s = c.servico(c.deps());
+    let e = Envio {
+        id: "share-0000000001".into(),
+        url: "https://youtu.be/r1".into(),
+        texto: "ver depois".into(),
+        tags: vec!["F1".into()],
+        origem_texto: Some("voice_service".into()),
+        compartilhado_em: Some(1_796_000_000),
+    };
+    let a = s.receber(&e, T0).unwrap();
+    assert!(a.novo && !a.ja_recebido);
+    // Reentrega (lease vencido): mesmo Guardado, nada muda, nem com texto diferente.
+    let b = s
+        .receber(
+            &Envio {
+                texto: "outro texto".into(),
+                ..e.clone()
+            },
+            T0 + 400,
+        )
+        .unwrap();
+    assert_eq!((b.id, b.novo, b.ja_recebido), (a.id, false, true));
+    let g = db::obter(c.conn(), a.id).unwrap().unwrap();
+    assert_eq!(g.texto, "ver depois");
+    assert_eq!(g.tags, vec!["f1".to_string()]);
+    assert_eq!(db::listar(c.conn(), None, None, 10).unwrap().len(), 1);
+    // `metadados.json` guarda a origem do texto.
+    let meta = std::fs::read_to_string(
+        c.pasta()
+            .join(g.pasta.as_deref().unwrap())
+            .join("metadados.json"),
+    )
+    .unwrap();
+    assert!(meta.contains("voice_service"), "{meta}");
 }
 
 #[test]

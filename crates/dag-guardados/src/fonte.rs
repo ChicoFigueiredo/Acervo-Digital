@@ -1,5 +1,5 @@
-//! Caixa de entrada dos envios (a do Gateway do Chico Hub está sendo desenhada; aqui só o
-//! contrato e uma fonte em memória para teste e CLI).
+//! Caixa de entrada dos envios: o contrato e uma fonte em memória para teste e CLI. A do Gateway do
+//! Chico Hub vive em `dag-hub` (`FonteGateway`).
 
 use crate::erro::Resultado;
 
@@ -11,6 +11,10 @@ pub struct Envio {
     pub url: String,
     pub texto: String,
     pub tags: Vec<String>,
+    /// Como o texto foi escrito (`typed`, `voice_service`, `voice_device`), se a caixa diz.
+    pub origem_texto: Option<String>,
+    /// Instante (segundos Unix) em que o usuário enviou o link, se a caixa diz.
+    pub compartilhado_em: Option<i64>,
 }
 
 /// De onde vêm os envios. `proximos` não consome: só `confirmar` tira o envio da caixa, e só
@@ -27,6 +31,15 @@ pub trait FonteDeEnvios {
     /// # Errors
     /// Falha ao falar com a caixa de entrada.
     fn confirmar(&mut self, ids: &[String]) -> Resultado<()>;
+
+    /// Recusa o envio para sempre (link inválido): `motivo` aparece para o usuário. Por padrão
+    /// confirma, para fontes que não distinguem.
+    ///
+    /// # Errors
+    /// Falha ao falar com a caixa de entrada.
+    fn rejeitar(&mut self, id: &str, _motivo: &str) -> Resultado<()> {
+        self.confirmar(&[id.to_string()])
+    }
 }
 
 /// Fonte de teste: uma fila em memória.
@@ -34,6 +47,7 @@ pub trait FonteDeEnvios {
 pub struct FonteEmMemoria {
     pendentes: Vec<Envio>,
     confirmados: Vec<String>,
+    rejeitados: Vec<(String, String)>,
 }
 
 impl FonteEmMemoria {
@@ -42,12 +56,19 @@ impl FonteEmMemoria {
         Self {
             pendentes: envios,
             confirmados: Vec::new(),
+            rejeitados: Vec::new(),
         }
     }
 
     #[must_use]
     pub fn confirmados(&self) -> &[String] {
         &self.confirmados
+    }
+
+    /// Envios recusados, com o motivo.
+    #[must_use]
+    pub fn rejeitados(&self) -> &[(String, String)] {
+        &self.rejeitados
     }
 
     #[must_use]
@@ -64,6 +85,12 @@ impl FonteDeEnvios for FonteEmMemoria {
     fn confirmar(&mut self, ids: &[String]) -> Resultado<()> {
         self.pendentes.retain(|e| !ids.contains(&e.id));
         self.confirmados.extend(ids.iter().cloned());
+        Ok(())
+    }
+
+    fn rejeitar(&mut self, id: &str, motivo: &str) -> Resultado<()> {
+        self.pendentes.retain(|e| e.id != id);
+        self.rejeitados.push((id.to_string(), motivo.to_string()));
         Ok(())
     }
 }

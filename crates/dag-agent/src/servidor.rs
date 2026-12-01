@@ -80,6 +80,9 @@ pub struct ConfigServidor {
     pub hub: bool,
     /// Cofre do `client_secret` do Hub no lugar do cofre do sistema (testes; `None` = o do DAG).
     pub cofre_hub: Option<CofreHub>,
+    /// Tempos dos laços dos Guardados no Hub (Caixa de Entrada, Ações e agenda); só valem com
+    /// `hub`.
+    pub cadencia_guardados: crate::guardados_hub::CadenciaGuardados,
 }
 
 /// Cofre alternativo para o Hub (só para testes: o padrão é o Cofre do DAG).
@@ -107,6 +110,7 @@ impl ConfigServidor {
             vigia_exe: Some((INTERVALO_VIGIA_EXE, ESTABILIDADE_EXE)),
             hub: true,
             cofre_hub: None,
+            cadencia_guardados: crate::guardados_hub::CadenciaGuardados::default(),
         }
     }
 }
@@ -309,12 +313,17 @@ impl Servidor {
             };
             let hub = Arc::new(dag_hub::Hub::abrir(&cfg.catalogo, cofre));
             dag_hub::registrar(Arc::clone(&hub));
-            let fonte: Arc<dyn crate::hub::FonteHub> = comp.clone();
+            let fonte_hub: Arc<dyn crate::hub::FonteHub> = comp.clone();
+            let fonte = Arc::clone(&fonte_hub);
             let h = Arc::clone(&hub);
             let fio = std::thread::Builder::new()
                 .name("dag-agente-hub".into())
                 .spawn(move || crate::hub::rodar(&fonte, &h))
                 .map_err(|e| ErroAgente::es("iniciar thread do Hub", e))?;
+            // Os laços dos Guardados no Hub (Caixa de Entrada, Ações, agenda) ficam soltos: acabam
+            // sozinhos quando o agente encerra, no máximo uma espera longa depois.
+            crate::guardados_hub::iniciar(&fonte_hub, &hub, cfg.cadencia_guardados)
+                .map_err(|e| ErroAgente::es("iniciar os laços dos Guardados no Hub", e))?;
             Some((fio, hub))
         } else {
             None
@@ -1029,6 +1038,26 @@ impl crate::hub::FonteHub for Compartilhado {
             autor: dag_core::Autor::Cli,
             comando,
         })
+    }
+
+    fn executar(&self, comando: Comando) -> Resposta {
+        let pedido = Pedido {
+            autor: dag_core::Autor::Cli,
+            comando,
+        };
+        if let Some(r) = self.imediato(&pedido) {
+            return r;
+        }
+        let (tx, rx) = mpsc::channel();
+        if let Err(r) = self.enfileirar(pedido, tx) {
+            return *r;
+        }
+        while let Ok(s) = rx.recv() {
+            if let Saida::Resposta(r) = s {
+                return *r;
+            }
+        }
+        encerrando()
     }
 
     fn jobs(&self) -> Vec<dag_core::JobInfo> {

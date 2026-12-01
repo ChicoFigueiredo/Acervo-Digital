@@ -11,6 +11,7 @@ const LIMITE_RESPOSTA: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Metodo {
+    Get,
     Post,
     Put,
 }
@@ -48,6 +49,13 @@ impl Http {
         corpo: &str,
     ) -> Resultado<RespostaHttp> {
         let resultado = match metodo {
+            Metodo::Get => {
+                let mut r = self.agente.get(url);
+                for (k, v) in cabecalhos {
+                    r = r.header(*k, *v);
+                }
+                r.call()
+            }
             Metodo::Post => {
                 let mut r = self.agente.post(url);
                 for (k, v) in cabecalhos {

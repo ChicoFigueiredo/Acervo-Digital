@@ -66,7 +66,7 @@ pub use duplicados::{
 };
 pub use guardados::{
     AcaoGuardados, AchadoBusca, AlertaGuardados, CausaFalha, ConfigGuardadosInfo, DadosGuardados,
-    EstadoGuardado, EstadoTranscricao, GuardadoInfo, GuardadoResumo, OrigemAchado,
+    EstadoGuardado, EstadoTranscricao, FilaGuardados, GuardadoInfo, GuardadoResumo, OrigemAchado,
     ResumoProcessamentoGuardados,
 };
 pub use hash::{HashCompleto, HashInvalido};

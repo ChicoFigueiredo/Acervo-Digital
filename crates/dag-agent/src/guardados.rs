@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dag_core::{AcaoGuardados, Comando, DadosGuardados, Resposta};
-use dag_guardados::servico::CHAVE_GUARDADOS;
+use dag_guardados::servico::{CHAVE_GUARDADOS, CHAVE_IA};
 use dag_guardados::{Cifrador, Config, Dependencias, Lixeira, Servico};
 use dag_scanner::Cofre;
 use dag_store::guardados as db;
@@ -40,6 +40,8 @@ pub(crate) fn somente_leitura_guardados(c: &Comando) -> bool {
                 | AcaoGuardados::ConfigObter
                 | AcaoGuardados::CookiesListar
                 | AcaoGuardados::Alertas
+                | AcaoGuardados::Fila
+                | AcaoGuardados::TagsConhecidas
         }
     )
 }
@@ -210,6 +212,22 @@ impl Agente {
             AcaoGuardados::CookiesListar => dados(DadosGuardados::Cookies {
                 plataformas: db::plataformas_com_cookies(conn)?,
             }),
+            AcaoGuardados::Fila => {
+                let cfg = Config::ler(conn)?;
+                let pausada = !db::chave_liberada(conn, CHAVE_GUARDADOS)?;
+                let ia_livre = cfg.ia_modelo.is_some() && db::chave_liberada(conn, CHAVE_IA)?;
+                let mut fila =
+                    db::contar_fila(conn, agora, cfg.transcricao_url.is_some(), ia_livre)?;
+                fila.ligado = cfg.ligado();
+                fila.pausada = pausada;
+                if !fila.ligado || pausada {
+                    fila.prontos_agora = 0;
+                }
+                dados(DadosGuardados::Fila { fila })
+            }
+            AcaoGuardados::TagsConhecidas => dados(DadosGuardados::Tags {
+                tags: db::tags_conhecidas(conn, 500)?,
+            }),
             AcaoGuardados::Alertas => dados(DadosGuardados::Alertas {
                 alertas: db::alertas_abertos(conn)?,
             }),
@@ -251,6 +269,31 @@ impl Agente {
                 let r = s.adicionar(&url, &texto, &tags, None, agora)?;
                 dados(DadosGuardados::Guardado {
                     guardado: Box::new(s.detalhar(r.id)?),
+                })
+            }
+            AcaoGuardados::Receber {
+                envio_id,
+                url,
+                texto,
+                tags,
+                origem_texto,
+                compartilhado_em,
+            } => {
+                let r = s.receber(
+                    &dag_guardados::Envio {
+                        id: envio_id,
+                        url,
+                        texto,
+                        tags,
+                        origem_texto,
+                        compartilhado_em,
+                    },
+                    agora,
+                )?;
+                dados(DadosGuardados::Recebido {
+                    id: r.id,
+                    novo: r.novo,
+                    ja_recebido: r.ja_recebido,
                 })
             }
             AcaoGuardados::TagsAdicionar { id, tags } => {

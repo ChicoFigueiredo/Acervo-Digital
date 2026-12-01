@@ -8,13 +8,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dag_core::{Comando, DadosBiblioteca, JobInfo, Resposta};
-use dag_hub::{EstadoChave, Hub, Instantaneo, ResultadoCiclo, SituacaoChave, hub::Tela};
+use dag_core::{AcaoGuardados, Comando, DadosBiblioteca, DadosGuardados, JobInfo, Resposta};
+use dag_hub::{
+    EstadoChave, GuardadosVistos, Hub, Instantaneo, ResultadoCiclo, SituacaoChave, hub::Tela,
+};
 
 /// O que a thread do Hub precisa do agente.
 pub(crate) trait FonteHub: Send + Sync {
     /// Resposta a um comando só de leitura (`None` se o agente não o atende).
     fn consultar(&self, comando: Comando) -> Option<Resposta>;
+    /// Executa um comando (de leitura ou escrita) e espera a resposta. Escrita vai à fila do
+    /// escritor único: pode esperar atrás de um trabalho longo.
+    fn executar(&self, comando: Comando) -> Resposta;
     fn jobs(&self) -> Vec<JobInfo>;
     fn chaves(&self) -> Vec<EstadoChave>;
     fn encerrando(&self) -> bool;
@@ -53,7 +58,50 @@ pub(crate) fn coletar(f: &dyn FonteHub) -> Instantaneo {
     }) {
         i.pedidos = pedidos;
     }
+    i.guardados = coletar_guardados(f);
+    if let Some(g) = &i.guardados {
+        i.chaves.push(chave_guardados(g.fila.pausada));
+    }
     i
+}
+
+/// Os Guardados vistos pelo Hub: `None` com o recurso desligado (sem Pasta dos Guardados).
+fn coletar_guardados(f: &dyn FonteHub) -> Option<GuardadosVistos> {
+    let guardados = |acao| f.consultar(Comando::Guardados { acao });
+    let Some(Resposta::Guardados {
+        dados: DadosGuardados::Fila { fila },
+    }) = guardados(AcaoGuardados::Fila)
+    else {
+        return None;
+    };
+    if !fila.ligado {
+        return None;
+    }
+    let recentes = match guardados(AcaoGuardados::Listar {
+        estado: None,
+        tag: None,
+        limite: Some(60),
+    }) {
+        Some(Resposta::Guardados {
+            dados: DadosGuardados::Lista { itens },
+        }) => itens,
+        _ => Vec::new(),
+    };
+    Some(GuardadosVistos { fila, recentes })
+}
+
+/// Chave **Guardados** (a Pasta dos Guardados existe): rodando ou Pausada pelo Usuário.
+pub(crate) fn chave_guardados(pausada: bool) -> EstadoChave {
+    EstadoChave {
+        nome: "Guardados".into(),
+        situacao: if pausada {
+            SituacaoChave::PausadaPeloUsuario
+        } else {
+            SituacaoChave::Rodando
+        },
+        motivo: pausada.then(|| "fila dos Guardados congelada".to_string()),
+        desde: None,
+    }
 }
 
 /// Laço da thread: olha o relógio a cada 200 ms (barato) e só coleta quando o Hub manda.

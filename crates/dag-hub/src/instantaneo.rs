@@ -4,8 +4,8 @@
 //! `BibliotecaListar`, `BibliotecaResumo`, `ListarPedidos`, `ListarJobs`); o agente só os junta.
 
 use dag_core::{
-    BibliotecaInfo, EstadoExecucao, EstadoJob, JobInfo, PedidoInfo, ResumoBiblioteca,
-    ResumoCatalogo, StatusExecucao, TipoJob,
+    BibliotecaInfo, EstadoExecucao, EstadoJob, FilaGuardados, GuardadoResumo, JobInfo, PedidoInfo,
+    ResumoBiblioteca, ResumoCatalogo, StatusExecucao, TipoJob,
 };
 
 /// Situação de uma Chave (ADR 0009).
@@ -58,6 +58,17 @@ pub struct Instantaneo {
     /// `ListarPedidos` (só os abertos).
     pub pedidos: Vec<PedidoInfo>,
     pub chaves: Vec<EstadoChave>,
+    /// Os Guardados (fila e os mais recentes); `None` = recurso desligado ou ainda não lido: a
+    /// Tela `guardados` não é publicada.
+    pub guardados: Option<GuardadosVistos>,
+}
+
+/// O que a Tela `guardados` e a seção da `visao-geral` mostram.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GuardadosVistos {
+    pub fila: FilaGuardados,
+    /// Do mais recente ao mais antigo (a Tela mostra os primeiros).
+    pub recentes: Vec<GuardadoResumo>,
 }
 
 impl Instantaneo {

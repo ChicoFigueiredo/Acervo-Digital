@@ -56,6 +56,49 @@ pub fn iso_utc(segundos: i64) -> String {
     )
 }
 
+/// Segundos Unix de um instante ISO 8601 (`2026-12-01T10:20:30Z`, com frações de segundo e
+/// deslocamento `+hh:mm` aceitos). `None` se não for um instante.
+pub fn unix_de_iso(texto: &str) -> Option<i64> {
+    let t = texto.trim();
+    let (data, hora) = t.split_once(['T', 't', ' '])?;
+    let mut d = data.split('-');
+    let ano: i64 = d.next()?.parse().ok()?;
+    let mes: i64 = d.next()?.parse().ok()?;
+    let dia: i64 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&mes) || !(1..=31).contains(&dia) {
+        return None;
+    }
+    let (hms, deslocamento) = match hora.find(['Z', 'z', '+', '-']) {
+        Some(i) => (&hora[..i], &hora[i..]),
+        None => (hora, ""),
+    };
+    let hms = hms.split('.').next()?;
+    let mut h = hms.split(':');
+    let hh: i64 = h.next()?.parse().ok()?;
+    let mm: i64 = h.next()?.parse().ok()?;
+    let ss: i64 = h.next().unwrap_or("0").parse().ok()?;
+    if h.next().is_some() || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    let desloc = match deslocamento.as_bytes().first() {
+        None | Some(b'Z' | b'z') => 0,
+        Some(sinal) => {
+            let (oh, om) = deslocamento[1..].split_once(':')?;
+            let total = oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60;
+            if *sinal == b'-' { -total } else { total }
+        }
+    };
+    // Dias desde 1970-01-01 (algoritmo de Howard Hinnant).
+    let a = ano - i64::from(mes <= 2);
+    let era = a.div_euclid(400);
+    let yoe = a.rem_euclid(400);
+    let mp = (mes + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + dia - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let dias = era * 146_097 + doe - 719_468;
+    Some(dias * 86_400 + hh * 3600 + mm * 60 + ss - desloc)
+}
+
 /// Corta em `max` caracteres (o limite do schema conta pontos de código), com reticências.
 pub(crate) fn truncar(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -78,6 +121,23 @@ pub(crate) fn linha_segura(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn instante_iso_ida_e_volta() {
+        for s in [0, 1_796_000_000, 951_782_400, 4_102_444_800] {
+            assert_eq!(unix_de_iso(&iso_utc(s)), Some(s));
+        }
+        assert_eq!(
+            unix_de_iso("2026-12-01T10:20:30.123Z"),
+            unix_de_iso("2026-12-01T10:20:30Z")
+        );
+        assert_eq!(
+            unix_de_iso("2026-12-01T07:20:30-03:00"),
+            unix_de_iso("2026-12-01T10:20:30Z")
+        );
+        assert_eq!(unix_de_iso("ontem"), None);
+        assert_eq!(unix_de_iso("2026-13-01T00:00:00Z"), None);
+    }
 
     #[test]
     fn base64_confere_com_os_vetores_da_rfc() {

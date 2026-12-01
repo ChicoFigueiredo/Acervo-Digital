@@ -18,6 +18,6 @@ Decidido em 01/12/2026, a pedido do usuário (grilling do plugin do Chico Hub; n
 
 **Remover.** Move cada arquivo da subpasta para a `DAG-Lixeira` do Volume pela mesma porta de `rename` sem sobrescrever dos arquivos catalogados (ADR 0005); nunca apaga. A subpasta vazia permanece.
 
-**Entrada.** Trait `FonteDeEnvios` (a caixa de entrada durável do Gateway ainda está sendo desenhada); só existe a fonte em memória e a CLI (`dag guardados adicionar`). O envio só é confirmado depois de gravado no Catálogo; link inválido é confirmado e descartado para não travar a caixa.
+**Entrada.** Trait `FonteDeEnvios`: a fonte em memória e a CLI (`dag guardados adicionar`) aqui, e a Caixa de Entrada do Gateway em `dag-hub` (ADR 0012). O envio só é confirmado depois de gravado no Catálogo; link inválido é recusado com o motivo para não travar a caixa.
 
 **Consequências.** Migração 0014. Os testes de segurança de dados aceitam escrita só em `dag-guardados/src/pasta.rs` (sob a Pasta dos Guardados) e na `DAG-Lixeira`. Alternativas rejeitadas: cookies por pipe (o `yt-dlp` regrava o arquivo), extrair áudio para disco (nada é gravado fora da Pasta), transcrever dentro do processo do agente (a GPU é do serviço de voz do Chico Hub).

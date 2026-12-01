@@ -43,6 +43,7 @@ fn completo() -> Instantaneo {
             job(2, TipoJob::Monitor, EstadoJob::Executando),
         ],
         pedidos: vec![pedido(9, "pedido_senha", "/mnt/e2/Backups/antigo.7z")],
+        guardados: None,
         chaves: vec![
             EstadoChave {
                 nome: "Varredura".into(),

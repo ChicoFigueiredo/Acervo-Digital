@@ -1116,6 +1116,7 @@ dependencies = [
  "dag-store",
  "flate2",
  "getrandom 0.4.3",
+ "jsonschema",
  "rusqlite",
  "rustix 1.1.6",
  "serde",
@@ -1269,6 +1270,7 @@ name = "dag-hub"
 version = "0.1.0"
 dependencies = [
  "dag-core",
+ "dag-guardados",
  "dag-scanner",
  "jsonschema",
  "serde",

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 dag-core.workspace = true
+dag-guardados.workspace = true
 dag-scanner.workspace = true
 serde.workspace = true
 serde_json.workspace = true

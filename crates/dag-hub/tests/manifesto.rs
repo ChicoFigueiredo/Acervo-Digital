@@ -18,3 +18,19 @@ fn manifesto_e_valido_declarativo_e_aponta_para_a_tela_publicada() {
     assert_eq!(m["id"], dag_hub::PLUGIN_ID_PADRAO);
     assert_eq!(m["homeScreen"], dag_hub::TELA_VISAO_GERAL);
 }
+
+#[test]
+fn manifesto_pede_o_destino_de_envio_dos_guardados() {
+    let m: Value = serde_json::from_str(MANIFESTO).unwrap();
+    assert_eq!(
+        m["requestedCapabilities"],
+        serde_json::json!(["share.receive"])
+    );
+    assert_eq!(m["minHubVersion"], "0.2.0");
+    let alvo = &m["shareTargets"][0];
+    assert_eq!(alvo["id"], "guardar");
+    assert_eq!(alvo["label"], "Guardar no DAG");
+    assert_eq!(alvo["accepts"], serde_json::json!(["url"]));
+    assert_eq!(alvo["tagsSource"], true);
+    assert_eq!(m["shareTargets"].as_array().unwrap().len(), 1);
+}

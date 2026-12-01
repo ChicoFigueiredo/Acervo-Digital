@@ -20,6 +20,9 @@ pub enum ErroGuardados {
     SemLixeira,
     #[error("não consegui mover para a Lixeira: {0}")]
     Lixeira(String),
+    /// A caixa de entrada (Gateway do Chico Hub) não respondeu como devia.
+    #[error("caixa de entrada: {0}")]
+    Fonte(String),
     #[error("Catálogo: {0}")]
     Catalogo(#[from] dag_store::Erro),
     #[error("SQLite: {0}")]
@@ -42,6 +45,7 @@ impl ErroGuardados {
             Self::SemCofre => "sem_cofre",
             Self::SemLixeira | Self::Lixeira(_) => "lixeira",
             Self::Catalogo(_) | Self::Sqlite(_) => "catalogo",
+            Self::Fonte(_) => "caixa_de_entrada",
             Self::Es(_) => "es",
             Self::Json(_) => "json",
         }

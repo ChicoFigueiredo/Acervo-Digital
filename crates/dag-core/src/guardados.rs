@@ -142,6 +142,13 @@ pub struct GuardadoInfo {
     pub proxima_tentativa: Option<i64>,
     pub ultimo_erro: Option<String>,
     pub causa_erro: Option<CausaFalha>,
+    /// Como o texto do usuário foi escrito, quando veio do Chico Hub (`typed`, `voice_service`,
+    /// `voice_device`). `voice_device` (reconhecimento do celular) é o selo de qualidade menor.
+    #[serde(default)]
+    pub origem_texto: Option<String>,
+    /// Instante (segundos Unix) em que o usuário tocou em Enviar no celular, se veio do Hub.
+    #[serde(default)]
+    pub compartilhado_em: Option<i64>,
 }
 
 /// Item de listagem.
@@ -228,6 +235,30 @@ pub struct ResumoProcessamentoGuardados {
     pub recuperados: u32,
 }
 
+/// Contagens da fila dos Guardados.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilaGuardados {
+    /// Pasta dos Guardados configurada.
+    pub ligado: bool,
+    /// Chave `guardados` pausada.
+    pub pausada: bool,
+    /// Guardados que não foram removidos.
+    pub total: u32,
+    pub pendentes: u32,
+    pub baixando: u32,
+    pub com_midia: u32,
+    pub sem_midia: u32,
+    /// Com mídia e Transcrição ainda por fazer.
+    pub transcricao_pendente: u32,
+    /// Guardados com Tags Sugeridas esperando o usuário aceitar ou recusar.
+    pub com_tags_sugeridas: u32,
+    /// Itens que `Processar` trabalharia agora (já venceu a espera da retentativa, o serviço
+    /// da etapa existe e a Chave deixa). Zero = nada a fazer até o próximo horário.
+    pub prontos_agora: u32,
+    /// Próximo horário de retentativa (segundos Unix), se algo espera.
+    pub proxima_em: Option<i64>,
+}
+
 /// Configuração publicada (sem segredo algum).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigGuardadosInfo {
@@ -257,6 +288,26 @@ pub enum AcaoGuardados {
         #[serde(default)]
         tags: Vec<String>,
     },
+    /// Grava um Envio da Caixa de Entrada do Chico Hub como Guardado. Idempotente por
+    /// `envio_id` (o `shareId`): receber de novo o mesmo envio não duplica nem muda nada. O
+    /// agente só confirma o envio ao Hub depois desta resposta.
+    Receber {
+        envio_id: String,
+        url: String,
+        #[serde(default)]
+        texto: String,
+        #[serde(default)]
+        tags: Vec<String>,
+        /// `typed`, `voice_service` ou `voice_device`.
+        #[serde(default)]
+        origem_texto: Option<String>,
+        #[serde(default)]
+        compartilhado_em: Option<i64>,
+    },
+    /// Contagens da fila (e quantos itens já estão prontos para `Processar`).
+    Fila,
+    /// Todas as Tags conhecidas (as do usuário), as mais usadas primeiro.
+    TagsConhecidas,
     Listar {
         #[serde(default)]
         estado: Option<EstadoGuardado>,
@@ -351,6 +402,19 @@ pub enum DadosGuardados {
     Cookies {
         plataformas: Vec<String>,
     },
+    Recebido {
+        id: i64,
+        /// O link ainda não era um Guardado.
+        novo: bool,
+        /// O envio já tinha sido gravado antes (reentrega): nada mudou.
+        ja_recebido: bool,
+    },
+    Fila {
+        fila: FilaGuardados,
+    },
+    Tags {
+        tags: Vec<String>,
+    },
     Ok {
         mensagem: String,
     },
@@ -381,6 +445,16 @@ mod testes {
                 conteudo: "x".into(),
             },
             AcaoGuardados::Chave { pausada: true },
+            AcaoGuardados::Receber {
+                envio_id: "abcdefghijklmnop".into(),
+                url: "https://youtu.be/x".into(),
+                texto: String::new(),
+                tags: vec![],
+                origem_texto: Some("voice_device".into()),
+                compartilhado_em: Some(1),
+            },
+            AcaoGuardados::Fila,
+            AcaoGuardados::TagsConhecidas,
         ] {
             let j = serde_json::to_string(&a).unwrap();
             assert_eq!(serde_json::from_str::<AcaoGuardados>(&j).unwrap(), a);

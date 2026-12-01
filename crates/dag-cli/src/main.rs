@@ -6,8 +6,8 @@
 
 mod biblioteca;
 mod escrita;
-mod hub;
 mod guardados;
+mod hub;
 mod lixeira;
 mod modelos;
 mod ouro;

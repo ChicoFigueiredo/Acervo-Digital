@@ -179,7 +179,7 @@ Rotina que o agente roda ao subir: retoma Execuções Interrompidas e passa Fast
 _Avoid_: inicialização, boot
 
 **Chave**:
-Interruptor persistente que libera ou pausa um subsistema inteiro do agente, independente de trabalho: **Varredura** (Full Scan, Fast Scan, hash, contêineres e monitor), **Leitura de Livros** (extração e OCR da curadoria) e **IA** (análise dos livros pelo modelo local).
+Interruptor persistente que libera ou pausa um subsistema inteiro do agente, independente de trabalho: **Varredura** (Full Scan, Fast Scan, hash, contêineres e monitor), **Leitura de Livros** (extração e OCR da curadoria), **IA** (análise dos livros pelo modelo local) e **Guardados** (consumo da **Caixa de Entrada** e a fila de download e **Transcrição**).
 _Avoid_: flag, toggle, liga/desliga (como substantivo)
 
 **Pausada pelo Usuário**:
@@ -228,6 +228,14 @@ _Avoid_: tag automática
 O texto falado de um **Guardado**, com o instante de cada trecho, para achar o momento em que um assunto aparece.
 _Avoid_: legenda, resumo
 
+**Envio**:
+O link que o usuário compartilha pelo Chico Hub para virar **Guardado**, com **Tags** e texto. Fica na **Caixa de Entrada** do Hub, sem prazo, até o DAG gravá-lo e confirmar (ou recusá-lo com um motivo).
+_Avoid_: share, post
+
+**Caixa de Entrada**:
+A fila durável de **Envios** no Gateway do Chico Hub. O DAG a consome por conta própria e só confirma um **Envio** depois de gravar o **Guardado**; a entrega é "pelo menos uma vez", e reentregar o mesmo **Envio** não duplica nada.
+_Avoid_: inbox, fila de compartilhamento
+
 ## Relationships
 
 - Um **Grupo de Duplicados** contém dois ou mais arquivos físicos; caminhos do **Mesmo Arquivo Físico** contam como um só.
@@ -257,6 +265,8 @@ _Avoid_: legenda, resumo
 
 - Um **Guardado** nasce de um link compartilhado pelo Chico Hub e fica com link e texto mesmo quando a mídia não pôde ser baixada.
 - Um **Guardado** tem zero ou mais **Tags** e no máximo uma **Transcrição**.
+- Um **Envio** só sai da **Caixa de Entrada** depois que o **Guardado** está gravado; o mesmo link enviado de novo junta texto e **Tags** ao **Guardado** que já existe.
+- Quando o texto do **Envio** foi ditado e reconhecido pelo próprio celular, o **Guardado** guarda esse selo de qualidade menor.
 
 ## Flagged ambiguities
 

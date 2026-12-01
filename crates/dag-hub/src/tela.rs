@@ -25,6 +25,9 @@ pub fn montar(inst: &Instantaneo) -> Value {
         secao_chaves(&inst.chaves),
         secao_pedidos(inst),
     ];
+    if let Some(g) = &inst.guardados {
+        componentes.push(crate::tela_guardados::secao_visao_geral(g));
+    }
     if let Some(s) = secao_trabalhos(inst) {
         componentes.push(s);
     }

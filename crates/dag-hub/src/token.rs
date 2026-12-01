@@ -16,7 +16,14 @@ use crate::util::{base64, codificar_componente, linha_segura};
 pub const FOLGA_RENOVACAO: Duration = Duration::from_secs(30);
 
 /// Escopos que o DAG pede (o Gateway entrega a interseção com os da credencial).
-pub const ESCOPOS: [&str; 3] = ["alerts.publish", "alerts.resolve", "screens.publish"];
+pub const ESCOPOS: [&str; 6] = [
+    "alerts.publish",
+    "alerts.resolve",
+    "screens.publish",
+    "actions.consume",
+    "shares.consume",
+    "tags.publish",
+];
 
 /// Relógio injetável (os testes avançam o tempo sem dormir).
 pub type Relogio = Arc<dyn Fn() -> Instant + Send + Sync>;

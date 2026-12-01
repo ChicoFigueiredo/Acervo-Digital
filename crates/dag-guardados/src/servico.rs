@@ -21,7 +21,7 @@ use crate::cifrador::Cifrador;
 use crate::config::Config;
 use crate::cookies::parece_netscape;
 use crate::erro::{ErroGuardados, Resultado};
-use crate::fonte::FonteDeEnvios;
+use crate::fonte::{Envio, FonteDeEnvios};
 use crate::lixeira::Lixeira;
 use crate::pasta::PastaDosGuardados;
 use crate::sugestor::{EntradaSugestao, SugestorDeTags, SugestorIa};
@@ -105,6 +105,16 @@ pub struct ResultadoAdicao {
     pub novo: bool,
 }
 
+/// Resultado de [`Servico::receber`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResultadoRecebimento {
+    pub id: i64,
+    /// O link ainda não era um Guardado.
+    pub novo: bool,
+    /// O envio já tinha sido gravado (reentrega): nada foi alterado.
+    pub ja_recebido: bool,
+}
+
 /// Resultado de [`Servico::ingerir`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ResumoIngestao {
@@ -167,6 +177,19 @@ impl<'c> Servico<'c> {
         origem_externa: Option<&str>,
         agora: i64,
     ) -> Resultado<ResultadoAdicao> {
+        let r = self.adicionar_sem_metadados(url, texto, tags, origem_externa, agora)?;
+        self.escrever_metadados(r.id)?;
+        Ok(r)
+    }
+
+    fn adicionar_sem_metadados(
+        &self,
+        url: &str,
+        texto: &str,
+        tags: &[String],
+        origem_externa: Option<&str>,
+        agora: i64,
+    ) -> Resultado<ResultadoAdicao> {
         let (canonica, plataforma) = analisar(url)?;
         let ins = db::inserir(
             self.conn,
@@ -181,10 +204,48 @@ impl<'c> Servico<'c> {
         let info = self.obter(ins.id)?;
         let sub = self.subpasta_de(&info)?;
         self.pasta.garantir_subpasta(&sub)?;
-        self.escrever_metadados(ins.id)?;
         Ok(ResultadoAdicao {
             id: ins.id,
             novo: ins.novo,
+        })
+    }
+
+    /// Grava um envio da caixa de entrada (Chico Hub). **Idempotente por `envio_id`**: a entrega
+    /// do Gateway é "pelo menos uma vez" e uma reentrega (lease de 5 min vencido) devolve o mesmo
+    /// Guardado sem mexer em nada. Guarda como o texto foi escrito e quando o usuário enviou.
+    ///
+    /// # Errors
+    /// [`ErroGuardados::Invalido`] para link ruim; falhas de Catálogo e de pasta.
+    pub fn receber(&self, envio: &Envio, agora: i64) -> Resultado<ResultadoRecebimento> {
+        let envio_id = envio.id.as_str();
+        if let Some(id) = db::envio_recebido(self.conn, envio_id)? {
+            return Ok(ResultadoRecebimento {
+                id,
+                novo: false,
+                ja_recebido: true,
+            });
+        }
+        let a = self.adicionar_sem_metadados(
+            &envio.url,
+            &envio.texto,
+            &envio.tags,
+            Some(envio_id),
+            agora,
+        )?;
+        if !envio.texto.trim().is_empty()
+            && let Some(o) = envio.origem_texto.as_deref()
+        {
+            db::definir_origem_texto(self.conn, a.id, o)?;
+        }
+        if let Some(c) = envio.compartilhado_em {
+            db::definir_compartilhado_em(self.conn, a.id, c)?;
+        }
+        db::registrar_envio(self.conn, envio_id, a.id, agora)?;
+        self.escrever_metadados(a.id)?;
+        Ok(ResultadoRecebimento {
+            id: a.id,
+            novo: a.novo,
+            ja_recebido: false,
         })
     }
 
@@ -196,7 +257,7 @@ impl<'c> Servico<'c> {
         let mut r = ResumoIngestao::default();
         let mut confirmar = Vec::new();
         for e in fonte.proximos(500)? {
-            match self.adicionar(&e.url, &e.texto, &e.tags, Some(&e.id), agora) {
+            match self.receber(&e, agora) {
                 Ok(a) => {
                     if a.novo {
                         r.novos += 1;
@@ -205,9 +266,9 @@ impl<'c> Servico<'c> {
                     }
                     confirmar.push(e.id);
                 }
-                Err(ErroGuardados::Invalido(_)) => {
+                Err(ErroGuardados::Invalido(m)) => {
                     r.rejeitados += 1;
-                    confirmar.push(e.id);
+                    fonte.rejeitar(&e.id, &m)?;
                 }
                 Err(_) => r.adiados += 1,
             }
@@ -557,6 +618,8 @@ impl<'c> Servico<'c> {
             "texto": info.texto,
             "tags": info.tags,
             "tags_sugeridas": info.tags_sugeridas,
+            "origem_texto": info.origem_texto,
+            "compartilhado_em": info.compartilhado_em,
             "midia": info.midia,
             "estado": info.estado,
             "transcricao": info.transcricao,

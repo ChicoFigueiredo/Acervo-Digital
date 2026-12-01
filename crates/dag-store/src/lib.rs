@@ -81,6 +81,10 @@ pub const MIGRACOES: &[Migracao] = &[
         "Guardados (ADR 0010): fila, Tags, Tags Sugeridas, Transcrição, busca FTS5, cookies cifrados e alertas",
         include_str!("../migrations/0014_guardados.sql"),
     ),
+    Migracao::sql(
+        "Guardados do Chico Hub (ADR 0012): origem do texto, instante do envio e envios já gravados",
+        include_str!("../migrations/0015_guardados_envios.sql"),
+    ),
 ];
 
 /// Migração 0012: coluna aditiva `titulo_principal` e preenchimento do que já está no espelho.

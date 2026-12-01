@@ -24,8 +24,9 @@ mod erro;
 mod exibir;
 mod explorar;
 mod finalidade;
-mod hub;
 mod guardados;
+mod guardados_hub;
+mod hub;
 pub mod lancar;
 pub mod lixeira;
 pub mod observador;
@@ -52,6 +53,7 @@ pub use cliente::{
 };
 pub use erro::ErroAgente;
 pub use exibir::ExibidorStderr;
+pub use guardados_hub::CadenciaGuardados;
 pub use lancar::{OpcoesLancamento, garantir_agente, localizar_dag, sem_agente_do_ambiente};
 pub use observador::{EventoObservado, Observador, OpcoesObservador};
 pub use protocolo::InfoServidor;

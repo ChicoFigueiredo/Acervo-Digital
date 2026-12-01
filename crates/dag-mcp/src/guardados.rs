@@ -289,5 +289,16 @@ pub fn resumir_guardados(d: &DadosGuardados) -> String {
                 plataformas.join(", ")
             )
         }
+        DadosGuardados::Recebido { id, novo, .. } => {
+            format!(
+                "Envio gravado no Guardado #{id}{}.",
+                if *novo { "" } else { " (já existia)" }
+            )
+        }
+        DadosGuardados::Fila { fila: f } => format!(
+            "{} Guardado(s): {} pendente(s), {} baixando, {} com mídia, {} sem mídia; {} pronto(s) para processar.",
+            f.total, f.pendentes, f.baixando, f.com_midia, f.sem_midia, f.prontos_agora
+        ),
+        DadosGuardados::Tags { tags } => format!("{} Tag(s): {}.", tags.len(), tags.join(", ")),
     }
 }

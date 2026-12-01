@@ -6,8 +6,8 @@
 //! texto, Tags ou segmentos reindexa na mesma transação.
 
 use dag_core::{
-    AchadoBusca, AlertaGuardados, CausaFalha, EstadoGuardado, EstadoTranscricao, GuardadoInfo,
-    GuardadoResumo, OrigemAchado,
+    AchadoBusca, AlertaGuardados, CausaFalha, EstadoGuardado, EstadoTranscricao, FilaGuardados,
+    GuardadoInfo, GuardadoResumo, OrigemAchado,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -114,6 +114,178 @@ pub fn acrescentar_texto(conn: &Connection, id: i64, texto: &str) -> Resultado<(
     reindexar_texto(conn, id)
 }
 
+/// Qualidade de cada selo de origem do texto (maior = melhor).
+fn qualidade_origem(o: &str) -> u8 {
+    match o {
+        "typed" => 3,
+        "voice_service" => 2,
+        _ => 1,
+    }
+}
+
+/// Registra como o texto do usuário foi escrito. Com vários envios do mesmo link vale o **pior**
+/// selo (`voice_device` < `voice_service` < `typed`): o texto do Guardado mistura todos eles.
+/// Origem desconhecida é ignorada.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn definir_origem_texto(conn: &Connection, id: i64, origem: &str) -> Resultado<()> {
+    if !matches!(origem, "typed" | "voice_service" | "voice_device") {
+        return Ok(());
+    }
+    let atual: Option<String> = conn.query_row(
+        "SELECT origem_texto FROM guardados WHERE id = ?1",
+        [id],
+        |l| l.get(0),
+    )?;
+    if atual
+        .as_deref()
+        .is_none_or(|a| qualidade_origem(origem) < qualidade_origem(a))
+    {
+        conn.execute(
+            "UPDATE guardados SET origem_texto = ?2 WHERE id = ?1",
+            params![id, origem],
+        )?;
+    }
+    Ok(())
+}
+
+/// Grava o instante em que o usuário enviou o link (o primeiro envio vale).
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn definir_compartilhado_em(conn: &Connection, id: i64, instante: i64) -> Resultado<()> {
+    conn.execute(
+        "UPDATE guardados SET compartilhado_em = ?2 WHERE id = ?1 AND compartilhado_em IS NULL",
+        params![id, instante],
+    )?;
+    Ok(())
+}
+
+/// O Guardado a que este envio (`shareId`) já deu origem, se houver.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn envio_recebido(conn: &Connection, envio_id: &str) -> Resultado<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT guardado_id FROM guardados_envios WHERE envio_id = ?1",
+            [envio_id],
+            |l| l.get(0),
+        )
+        .optional()?)
+}
+
+/// Anota que este envio foi gravado no Guardado `id`.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn registrar_envio(conn: &Connection, envio_id: &str, id: i64, agora: i64) -> Resultado<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO guardados_envios (envio_id, guardado_id, recebido_em)
+         VALUES (?1, ?2, ?3)",
+        params![envio_id, id, agora],
+    )?;
+    Ok(())
+}
+
+/// Tags do usuário em uso por Guardados não removidos, as mais usadas primeiro (empate: ordem
+/// alfabética).
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn tags_conhecidas(conn: &Connection, limite: u32) -> Resultado<Vec<String>> {
+    let mut st = conn.prepare(
+        "SELECT t.tag FROM guardado_tags t JOIN guardados g ON g.id = t.guardado_id
+         WHERE g.estado <> 'removido'
+         GROUP BY t.tag ORDER BY COUNT(*) DESC, t.tag LIMIT ?1",
+    )?;
+    Ok(st
+        .query_map([i64::from(limite)], |l| l.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Contagens por estado (sem os removidos). `transcrever` e `sugerir` dizem se o serviço da
+/// etapa existe (sem ele a etapa não conta como pronta). Devolve a fila com `ligado` e `pausada`
+/// em falso: quem chama os preenche.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn contar_fila(
+    conn: &Connection,
+    agora: i64,
+    transcrever: bool,
+    sugerir: bool,
+) -> Resultado<FilaGuardados> {
+    let n = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> Resultado<u32> {
+        Ok(conn
+            .query_row(sql, p, |l| l.get::<_, i64>(0))?
+            .try_into()
+            .unwrap_or(u32::MAX))
+    };
+    let por_estado = |e: &str| {
+        n(
+            "SELECT COUNT(*) FROM guardados WHERE estado = ?1",
+            &[&e as &dyn rusqlite::ToSql],
+        )
+    };
+    let downloads = n(
+        "SELECT COUNT(*) FROM guardados
+         WHERE estado IN ('pendente','sem_midia') AND proxima_tentativa IS NOT NULL
+           AND proxima_tentativa <= ?1",
+        &[&agora],
+    )?;
+    let transcricoes = n(
+        "SELECT COUNT(*) FROM guardados
+         WHERE transcricao_estado = 'pendente' AND estado = 'com_midia'
+           AND COALESCE(transcricao_proxima, 0) <= ?1",
+        &[&agora],
+    )?;
+    let sugestoes = n(
+        "SELECT COUNT(*) FROM guardados
+         WHERE sugestao_pendente = 1 AND transcricao_estado = 'pronta' AND estado = 'com_midia'",
+        &[],
+    )?;
+    let proxima_em: Option<i64> = conn.query_row(
+        "SELECT MIN(t) FROM (
+             SELECT proxima_tentativa AS t FROM guardados
+              WHERE estado IN ('pendente','sem_midia') AND proxima_tentativa > ?1
+             UNION ALL
+             SELECT transcricao_proxima FROM guardados
+              WHERE transcricao_estado = 'pendente' AND estado = 'com_midia'
+                AND transcricao_proxima > ?1)",
+        [agora],
+        |l| l.get(0),
+    )?;
+    Ok(FilaGuardados {
+        ligado: false,
+        pausada: false,
+        total: n(
+            "SELECT COUNT(*) FROM guardados WHERE estado <> 'removido'",
+            &[],
+        )?,
+        pendentes: por_estado("pendente")?,
+        baixando: por_estado("baixando")?,
+        com_midia: por_estado("com_midia")?,
+        sem_midia: por_estado("sem_midia")?,
+        transcricao_pendente: n(
+            "SELECT COUNT(*) FROM guardados
+             WHERE transcricao_estado = 'pendente' AND estado = 'com_midia'",
+            &[],
+        )?,
+        com_tags_sugeridas: n(
+            "SELECT COUNT(DISTINCT s.guardado_id) FROM guardado_tags_sugeridas s
+             JOIN guardados g ON g.id = s.guardado_id
+             WHERE s.estado = 'sugerida' AND g.estado <> 'removido'",
+            &[],
+        )?,
+        prontos_agora: downloads
+            + if transcrever { transcricoes } else { 0 }
+            + if sugerir { sugestoes } else { 0 },
+        proxima_em,
+    })
+}
+
 /// Grava o nome da subpasta do Guardado.
 ///
 /// # Errors
@@ -177,6 +349,8 @@ fn linha_info(l: &Row<'_>) -> rusqlite::Result<GuardadoInfo> {
         proxima_tentativa: l.get("proxima_tentativa")?,
         ultimo_erro: l.get("ultimo_erro")?,
         causa_erro: causa.as_deref().and_then(CausaFalha::de_texto),
+        origem_texto: l.get("origem_texto")?,
+        compartilhado_em: l.get("compartilhado_em")?,
     })
 }
 

@@ -481,6 +481,23 @@ pub fn texto(d: &DadosGuardados) -> String {
                 );
             }
         }
+        DadosGuardados::Recebido { id, novo, .. } => {
+            let _ = writeln!(
+                s,
+                "Envio gravado no Guardado #{id}{}.",
+                if *novo { "" } else { " (já existia)" }
+            );
+        }
+        DadosGuardados::Fila { fila: f } => {
+            let _ = writeln!(
+                s,
+                "{} Guardado(s): {} pendente(s), {} baixando, {} com mídia, {} sem mídia; {} pronto(s) para processar.",
+                f.total, f.pendentes, f.baixando, f.com_midia, f.sem_midia, f.prontos_agora
+            );
+        }
+        DadosGuardados::Tags { tags } => {
+            let _ = writeln!(s, "{} Tag(s): {}", tags.len(), tags.join(", "));
+        }
     }
     s
 }

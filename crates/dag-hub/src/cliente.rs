@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::caixa::{AcaoHub, EnvioHub};
 use crate::config::{ConfigHub, Credencial};
 use crate::erro::{ErroHub, Resultado};
 use crate::http::{Http, Metodo, RespostaHttp};
@@ -13,6 +14,9 @@ use crate::util::linha_segura;
 
 /// Tamanho máximo da Tela serializada (contrato do Gateway: 256 KiB).
 pub const MAX_BYTES_TELA: usize = 256 * 1024;
+
+/// Maior `waitMs` que o Gateway aceita nos long-polls (`MAX_SHARE_WAIT_MS`, `MAX_ACTION_WAIT_MS`).
+pub const ESPERA_MAXIMA: Duration = Duration::from_secs(30);
 
 /// Resposta de `POST .../alerts`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +32,9 @@ pub struct ClienteHub {
     plugin_id: String,
     token: ProvedorToken,
     http: Http,
+    /// Para as esperas longas (long-poll da Caixa de Entrada e das Ações): prazo maior que o
+    /// `waitMs` máximo do Gateway (30 s).
+    http_longo: Http,
 }
 
 impl ClienteHub {
@@ -49,6 +56,7 @@ impl ClienteHub {
     ) -> Resultado<Self> {
         let config = config.clone().validada()?;
         let http = Http::novo(timeout);
+        let http_longo = Http::novo(timeout.max(ESPERA_MAXIMA + Duration::from_secs(15)));
         let token = ProvedorToken::novo(
             &config.url,
             &config.client_id,
@@ -61,6 +69,7 @@ impl ClienteHub {
             plugin_id: config.plugin_id,
             token,
             http,
+            http_longo,
         })
     }
 
@@ -82,17 +91,28 @@ impl ClienteHub {
         extra: &[(&str, &str)],
         corpo: &str,
     ) -> Resultado<RespostaHttp> {
+        self.com_token_em(&self.http, metodo, caminho, extra, corpo)
+    }
+
+    fn com_token_em(
+        &self,
+        http: &Http,
+        metodo: Metodo,
+        caminho: &str,
+        extra: &[(&str, &str)],
+        corpo: &str,
+    ) -> Resultado<RespostaHttp> {
         let url = format!("{}{caminho}", self.base);
         for tentativa in 0..2 {
             let t = self.token.obter()?;
             let auth = format!("Bearer {}", t.expor());
-            let mut cab: Vec<(&str, &str)> = vec![
-                ("Authorization", &auth),
-                ("Content-Type", "application/json"),
-                ("Accept", "application/json"),
-            ];
+            let mut cab: Vec<(&str, &str)> =
+                vec![("Authorization", &auth), ("Accept", "application/json")];
+            if metodo != Metodo::Get {
+                cab.push(("Content-Type", "application/json"));
+            }
             cab.extend_from_slice(extra);
-            let r = self.http.enviar(metodo, &url, &cab, corpo)?;
+            let r = http.enviar(metodo, &url, &cab, corpo)?;
             if r.status == 401 && tentativa == 0 {
                 self.token.invalidar();
                 continue;
@@ -187,6 +207,186 @@ impl ClienteHub {
             e => Err(e),
         }
     }
+
+    /// Long-poll da Caixa de Entrada (`GET .../shares/next?waitMs=`, escopo `shares.consume`):
+    /// o Envio mais antigo ainda sem desfecho, ou `None` se a espera acabou sem nada (204).
+    /// A entrega é "pelo menos uma vez": um envio sem ack em 5 min volta (`delivery_count` > 1).
+    ///
+    /// # Errors
+    /// Rede, credenciais ou recusa do Gateway (sem `share.receive` concedida: 403).
+    pub fn proximo_envio(&self, espera: Duration) -> Resultado<Option<EnvioHub>> {
+        let caminho = format!(
+            "/v1/plugins/{}/shares/next?waitMs={}",
+            self.plugin_id,
+            espera.min(ESPERA_MAXIMA).as_millis()
+        );
+        let r = self.com_token_em(&self.http_longo, Metodo::Get, &caminho, &[], "")?;
+        match r.status {
+            204 => Ok(None),
+            200..=299 => {
+                let v: Value = serde_json::from_str(&r.corpo)
+                    .map_err(|_| ErroHub::Invalido("resposta de envio ilegível".into()))?;
+                EnvioHub::de_json(v.get("share").unwrap_or(&Value::Null)).map(Some)
+            }
+            _ => Err(erro_do_gateway(&r)),
+        }
+    }
+
+    /// Confirma o Envio (`confirmed`: recebido e guardado de forma durável). Só depois de o
+    /// Guardado estar gravado no Catálogo.
+    ///
+    /// # Errors
+    /// `shareId` inválido, rede, credenciais ou recusa do Gateway.
+    pub fn confirmar_envio(&self, share_id: &str) -> Resultado<()> {
+        self.ack(share_id, &json!({"outcome": "confirmed"}))
+    }
+
+    /// Recusa o Envio para sempre (`rejected`); `mensagem` (1 a 200 caracteres) é mostrada ao
+    /// usuário no Hub.
+    ///
+    /// # Errors
+    /// Como [`confirmar_envio`](Self::confirmar_envio).
+    pub fn rejeitar_envio(&self, share_id: &str, mensagem: &str) -> Resultado<()> {
+        let m = linha_segura(mensagem, 200);
+        let m = if m.is_empty() {
+            "link recusado".into()
+        } else {
+            m
+        };
+        self.ack(share_id, &json!({"outcome": "rejected", "message": m}))
+    }
+
+    fn ack(&self, share_id: &str, corpo: &Value) -> Resultado<()> {
+        if !id_valido(share_id, 16, 64) {
+            return Err(ErroHub::Invalido("shareId inválido".into()));
+        }
+        let caminho = format!("/v1/plugins/{}/shares/{share_id}/ack", self.plugin_id);
+        let r = self.com_token(Metodo::Post, &caminho, &[], &corpo.to_string())?;
+        if (200..300).contains(&r.status) {
+            return Ok(());
+        }
+        Err(erro_do_gateway(&r))
+    }
+
+    /// Substitui a lista inteira de Tags do plugin (`PUT .../tags`, escopo `tags.publish`).
+    /// Tags fora do contrato (40 caracteres, sem `, ; < >`, sem controle) são descartadas e
+    /// repetidas (sem diferenciar maiúsculas) saem uma vez; no máximo 500.
+    ///
+    /// # Errors
+    /// Rede, credenciais ou recusa do Gateway.
+    pub fn publicar_tags(&self, tags: &[String]) -> Resultado<()> {
+        let validas = tags_publicaveis(tags);
+        let caminho = format!("/v1/plugins/{}/tags", self.plugin_id);
+        let r = self.com_token(
+            Metodo::Put,
+            &caminho,
+            &[],
+            &json!({"tags": validas}).to_string(),
+        )?;
+        if (200..300).contains(&r.status) {
+            return Ok(());
+        }
+        Err(erro_do_gateway(&r))
+    }
+
+    /// Long-poll das Ações (`GET .../actions/next?waitMs=`, escopo `actions.consume`): a mais
+    /// antiga pendente, ou `None` (204). Cada Ação expira em 120 s sem resposta.
+    ///
+    /// # Errors
+    /// Rede, credenciais ou recusa do Gateway.
+    pub fn proxima_acao(&self, espera: Duration) -> Resultado<Option<AcaoHub>> {
+        let caminho = format!(
+            "/v1/plugins/{}/actions/next?waitMs={}",
+            self.plugin_id,
+            espera.min(ESPERA_MAXIMA).as_millis()
+        );
+        let r = self.com_token_em(&self.http_longo, Metodo::Get, &caminho, &[], "")?;
+        match r.status {
+            204 => Ok(None),
+            200..=299 => {
+                let v: Value = serde_json::from_str(&r.corpo)
+                    .map_err(|_| ErroHub::Invalido("resposta de ação ilegível".into()))?;
+                AcaoHub::de_json(v.get("action").unwrap_or(&Value::Null)).map(Some)
+            }
+            _ => Err(erro_do_gateway(&r)),
+        }
+    }
+
+    /// Responde a Ação (`POST .../actions/{id}/result`). `tela` é a Tela efêmera (só com
+    /// `ok: true`, até 64 KiB, Componentes passivos): o Hub a mostra e não a guarda.
+    ///
+    /// # Errors
+    /// Tela efêmera grande demais ou com `ok: false`; rede, credenciais ou recusa do Gateway
+    /// (`ACTION_EXPIRED` se passou de 120 s).
+    pub fn responder_acao(
+        &self,
+        id: &str,
+        ok: bool,
+        mensagem: Option<&str>,
+        tela: Option<&Value>,
+    ) -> Resultado<()> {
+        if !id_valido(id, 1, 64) {
+            return Err(ErroHub::Invalido("actionRequestId inválido".into()));
+        }
+        let mut corpo = json!({"ok": ok});
+        if let Some(m) = mensagem {
+            corpo["message"] = json!(linha_segura(m, 200));
+        }
+        if let Some(t) = tela {
+            if !ok {
+                return Err(ErroHub::Invalido(
+                    "a Tela efêmera só vale com ok: true".into(),
+                ));
+            }
+            corpo["screen"] = t.clone();
+        }
+        let texto = corpo.to_string();
+        if texto.len() > MAX_BYTES_TELA_EFEMERA + 1024 {
+            return Err(ErroHub::Invalido(format!(
+                "a Tela efêmera tem {} bytes; o limite é {MAX_BYTES_TELA_EFEMERA}",
+                texto.len()
+            )));
+        }
+        let caminho = format!("/v1/plugins/{}/actions/{id}/result", self.plugin_id);
+        let r = self.com_token(Metodo::Post, &caminho, &[], &texto)?;
+        if (200..300).contains(&r.status) {
+            return Ok(());
+        }
+        Err(erro_do_gateway(&r))
+    }
+}
+
+/// Tamanho máximo da Tela efêmera de resultado (contrato do Gateway: 64 KiB).
+pub const MAX_BYTES_TELA_EFEMERA: usize = 64 * 1024;
+
+fn id_valido(id: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Tags que o Gateway aceita: 1 a 40 caracteres, sem espaço nas pontas, sem controle e sem
+/// `, ; < >`; sem repetição (maiúsculas e minúsculas valem igual); até 500.
+#[must_use]
+pub fn tags_publicaveis(tags: &[String]) -> Vec<String> {
+    let mut vistas = std::collections::BTreeSet::new();
+    let mut saida = Vec::new();
+    for t in tags {
+        let n = t.chars().count();
+        let valida = (1..=40).contains(&n)
+            && t.trim() == t
+            && !t
+                .chars()
+                .any(|c| c.is_control() || matches!(c, ',' | ';' | '<' | '>'));
+        if valida && vistas.insert(t.to_lowercase()) {
+            saida.push(t.clone());
+            if saida.len() == 500 {
+                break;
+            }
+        }
+    }
+    saida
 }
 
 /// Converte uma resposta de erro do Gateway (`{ error: { code, message } }` ou variantes).

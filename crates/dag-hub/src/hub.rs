@@ -23,6 +23,7 @@ use crate::config::{self, ConfigHub, caminho_config, caminho_estado};
 use crate::erro::{ErroHub, Resultado};
 use crate::instantaneo::Instantaneo;
 use crate::tela;
+use crate::tela_guardados;
 use crate::token::{Relogio, relogio_real};
 
 /// Intervalos da publicação.
@@ -66,6 +67,12 @@ pub struct EstadoHub {
     pub ultimo_erro: Option<String>,
     #[serde(default)]
     pub falhas_seguidas: u32,
+    /// Última `version` da Tela `guardados` aceita pelo Gateway (cada Tela tem a sua).
+    #[serde(default)]
+    pub versao_guardados: u64,
+    /// Segundos Unix da última Tela `guardados` publicada.
+    #[serde(default)]
+    pub tela_guardados_publicada_em: Option<i64>,
 }
 
 /// Lê o estado gravado pelo agente (vazio se não existe).
@@ -112,7 +119,7 @@ pub enum Efeito {
 
 struct Carregado {
     config: ConfigHub,
-    cliente: ClienteHub,
+    cliente: Arc<ClienteHub>,
     mtime: Option<SystemTime>,
 }
 
@@ -122,6 +129,8 @@ struct Interno {
     ultima_coleta: Option<Instant>,
     ultima_publicacao: Option<Instant>,
     ultimo_conteudo: Option<Value>,
+    ultima_publicacao_guardados: Option<Instant>,
+    ultimo_conteudo_guardados: Option<Value>,
     proxima_tentativa: Option<Instant>,
     trabalhando_antes: bool,
     auto: Vec<Alerta>,
@@ -183,6 +192,8 @@ impl Hub {
                 ultima_coleta: None,
                 ultima_publicacao: None,
                 ultimo_conteudo: None,
+                ultima_publicacao_guardados: None,
+                ultimo_conteudo_guardados: None,
                 proxima_tentativa: None,
                 trabalhando_antes: false,
                 auto: Vec::new(),
@@ -220,7 +231,7 @@ impl Hub {
         )?;
         i.carregado = Some(Carregado {
             config: salva.config,
-            cliente,
+            cliente: Arc::new(cliente),
             mtime,
         });
         // Configuração nova: tenta já, sem esperar recuo nem intervalo.
@@ -303,6 +314,21 @@ impl Hub {
                 }
             }
         }
+        if let Some(g) = &inst.guardados {
+            let conteudo = tela_guardados::montar(g);
+            let mudou = i.ultimo_conteudo_guardados.as_ref() != Some(&conteudo);
+            let vivo = i
+                .ultima_publicacao_guardados
+                .is_none_or(|t| agora.duration_since(t) >= self.cadencia.parada);
+            if (mudou || vivo)
+                && !parar
+                && let Err(e) = self.publicar_tela_guardados(&mut i, &conteudo)
+            {
+                parar = e.transitorio() || matches!(e, ErroHub::Credenciais);
+                erro.get_or_insert_with(|| e.to_string());
+                resultado_tela = Tela::Falhou;
+            }
+        }
         i.auto = alertas_do_instantaneo(inst);
         let alertas = if parar {
             ResumoAlertas::default()
@@ -344,6 +370,31 @@ impl Hub {
                     return Ok(versao);
                 }
                 // O Gateway guarda uma versão maior (relógio voltou, banco restaurado): sobe.
+                Err(ErroHub::VersaoAntiga { anterior }) if tentativa == 0 => {
+                    versao = anterior.saturating_add(1);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(ErroHub::Invalido("versão da Tela recusada".into()))
+    }
+
+    /// Publica a Tela `guardados` (versão própria: cada Tela tem a sua no Gateway).
+    fn publicar_tela_guardados(&self, i: &mut Interno, conteudo: &Value) -> Resultado<u64> {
+        let Some(c) = i.carregado.as_ref() else {
+            return Err(ErroHub::NaoConfigurado);
+        };
+        let mut versao = (i.estado.versao_guardados + 1).max(agora_ms());
+        for tentativa in 0..2 {
+            let corpo = tela::finalizar(conteudo.clone(), versao, agora_unix());
+            match c.cliente.publicar_tela(&corpo) {
+                Ok(()) => {
+                    i.estado.versao_guardados = versao;
+                    i.estado.tela_guardados_publicada_em = Some(agora_unix());
+                    i.ultimo_conteudo_guardados = Some(conteudo.clone());
+                    i.ultima_publicacao_guardados = Some((self.relogio)());
+                    return Ok(versao);
+                }
                 Err(ErroHub::VersaoAntiga { anterior }) if tentativa == 0 => {
                     versao = anterior.saturating_add(1);
                 }
@@ -425,6 +476,42 @@ impl Hub {
             Ok(_) => Efeito::Feito,
             Err(e) => Efeito::Pendente(e.to_string()),
         })
+    }
+
+    /// O cliente do Gateway da configuração em uso, para as esperas longas (Caixa de Entrada,
+    /// Ações) e demais chamadas fora do ciclo. É um `Arc`: o Hub não fica travado durante a
+    /// chamada, e uma troca de configuração vale a partir da próxima vez que se pedir o cliente.
+    /// `None` = sem configuração.
+    ///
+    /// # Errors
+    /// Configuração ilegível ou cofre indisponível.
+    pub fn cliente(&self) -> Resultado<Option<Arc<ClienteHub>>> {
+        let mut i = self.travar();
+        if !self.garantir(&mut i)? {
+            return Ok(None);
+        }
+        Ok(i.carregado.as_ref().map(|c| Arc::clone(&c.cliente)))
+    }
+
+    /// Pede que o próximo `deve_coletar` dê sim (algo mudou e a Tela deve refletir já, por
+    /// exemplo depois de aceitar uma Tag Sugerida).
+    pub fn forcar_coleta(&self) {
+        let mut i = self.travar();
+        i.ultima_coleta = None;
+    }
+
+    /// `eventId`s de Alertas de outros módulos que o Gateway já tem abertos e que começam por
+    /// `prefixo` (o agente os confere ao subir: o que fechou durante a queda é resolvido).
+    #[must_use]
+    pub fn alertas_externos_publicados(&self, prefixo: &str) -> Vec<String> {
+        self.travar()
+            .estado
+            .alertas
+            .publicados
+            .iter()
+            .filter(|(k, p)| p.externo && k.starts_with(prefixo))
+            .map(|(k, _)| k.clone())
+            .collect()
     }
 
     /// Configuração em uso (sem segredo), se houver.

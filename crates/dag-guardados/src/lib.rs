@@ -36,6 +36,6 @@ pub use erro::ErroGuardados;
 pub use fonte::{Envio, FonteDeEnvios, FonteEmMemoria};
 pub use lixeira::Lixeira;
 pub use pasta::PastaDosGuardados;
-pub use servico::{Dependencias, ResultadoAdicao, ResumoIngestao, Servico};
+pub use servico::{Dependencias, ResultadoAdicao, ResultadoRecebimento, ResumoIngestao, Servico};
 pub use sugestor::{EntradaSugestao, ErroSugestao, SugestorDeTags, SugestorIa};
 pub use transcritor::{ErroTranscricao, HttpTranscritor, Transcricao, Transcritor};

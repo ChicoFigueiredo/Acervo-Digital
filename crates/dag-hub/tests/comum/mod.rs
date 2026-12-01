@@ -20,6 +20,67 @@ use serde_json::{Value, json};
 
 pub const SCHEMA_TELA: &str = include_str!("../fixtures/screen.schema.json");
 pub const SCHEMA_ALERTA: &str = include_str!("../fixtures/alert-event.schema.json");
+pub const SCHEMA_ENVIO: &str = include_str!("../fixtures/share.schema.json");
+pub const SCHEMA_TAGS: &str = include_str!("../fixtures/tags.schema.json");
+
+/// Validador de uma definição (`$defs/<nome>`) de um schema do Hub, sem as outras (os schemas
+/// do Hub se referenciam por URL e só queremos a parte pedida).
+pub fn validador_def(schema: &str, defs: &[&str], principal: &str) -> Validator {
+    let doc: Value = serde_json::from_str(schema).unwrap();
+    let mut mini = serde_json::Map::new();
+    for d in defs {
+        mini.insert((*d).to_string(), doc["$defs"][*d].clone());
+    }
+    let s = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": mini,
+        "$ref": format!("#/$defs/{principal}"),
+    });
+    jsonschema::options()
+        .should_validate_formats(true)
+        .build(&s)
+        .unwrap()
+}
+
+/// Validador de uma definição do schema inteiro (as definições se referenciam entre si).
+pub fn validador_def_completo(schema: &str, principal: &str) -> Validator {
+    let doc: Value = serde_json::from_str(schema).unwrap();
+    let s = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": doc["$defs"].clone(),
+        "$ref": format!("#/$defs/{principal}"),
+    });
+    jsonschema::options()
+        .should_validate_formats(true)
+        .build(&s)
+        .unwrap()
+}
+
+/// Faixas de destaque: em UTF-16, ordenadas, sem sobreposição e dentro do texto.
+pub fn conferir_destaques(texto: &str, hl: &Value) {
+    let total = texto.encode_utf16().count();
+    let mut fim_anterior = 0usize;
+    for h in hl.as_array().unwrap() {
+        let (ini, len) = (
+            h["start"].as_u64().unwrap() as usize,
+            h["length"].as_u64().unwrap() as usize,
+        );
+        assert!(ini >= fim_anterior, "faixas fora de ordem ou sobrepostas");
+        assert!(len >= 1 && ini + len <= total, "faixa fora do texto");
+        fim_anterior = ini + len;
+    }
+}
+
+/// O link que o Host abriria: https, sem credencial nem espaço, até 2048.
+pub fn conferir_link(url: &str) {
+    assert!(url.starts_with("https://"), "{url}");
+    assert!(
+        url.len() <= 2048 && !url.contains(char::is_whitespace),
+        "{url}"
+    );
+    let autoridade = url[8..].split(['/', '?', '#']).next().unwrap();
+    assert!(!autoridade.is_empty() && !autoridade.contains('@'), "{url}");
+}
 
 pub fn validador(schema: &str) -> Validator {
     let s: Value = serde_json::from_str(schema).unwrap();
@@ -104,12 +165,35 @@ pub struct Estado {
     pub reqs: Vec<Req>,
     pub telas: HashMap<String, (u64, Value)>,
     pub alertas: Vec<AlertaFalso>,
+    /// Caixa de Entrada: cada Envio com seu estado (`pending`, `delivered`, `confirmed`,
+    /// `rejected`) e quantas vezes foi entregue.
+    pub envios: Vec<EnvioFalso>,
+    /// Entrega de novo o que está `delivered` sem ack (lease vencido).
+    pub reentregar: bool,
+    /// Falha o próximo ack com 500 (o agente grava, não consegue confirmar e recebe de novo).
+    pub falhar_acks: u32,
+    pub tags: Option<Vec<String>>,
+    pub publicacoes_de_tags: u32,
+    /// Ações pendentes (como o Gateway as entrega) e os resultados recebidos.
+    pub acoes: VecDeque<Value>,
+    pub resultados: Vec<(String, Value)>,
     /// Aceita a conexão e a derruba sem responder (rede caída).
     pub derrubar: bool,
     /// Status a devolver nas próximas chamadas autenticadas (injeção de falhas).
     pub falhar_proximas: VecDeque<u16>,
     tela_v: Validator,
     alerta_v: Validator,
+    ack_v: Validator,
+    tags_v: Validator,
+    tela_efemera_v: Validator,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnvioFalso {
+    pub registro: Value,
+    pub estado: String,
+    pub entregas: u32,
+    pub mensagem: Option<String>,
 }
 
 pub struct Falso {
@@ -136,10 +220,20 @@ impl Falso {
             reqs: Vec::new(),
             telas: HashMap::new(),
             alertas: Vec::new(),
+            envios: Vec::new(),
+            reentregar: false,
+            falhar_acks: 0,
+            tags: None,
+            publicacoes_de_tags: 0,
+            acoes: VecDeque::new(),
+            resultados: Vec::new(),
             derrubar: false,
             falhar_proximas: VecDeque::new(),
             tela_v: validador(SCHEMA_TELA),
             alerta_v: validador(SCHEMA_ALERTA),
+            ack_v: validador_def(SCHEMA_ENVIO, &["ack"], "ack"),
+            tags_v: validador_def(SCHEMA_TAGS, &["tag", "publish"], "publish"),
+            tela_efemera_v: validador_def_completo(SCHEMA_TELA, "resultScreen"),
         }));
         let parar = Arc::new(AtomicBool::new(false));
         let fio = {
@@ -173,6 +267,43 @@ impl Falso {
             .iter()
             .filter(|r| r.metodo == metodo && r.caminho.starts_with(prefixo))
             .count()
+    }
+
+    /// Põe um Envio na Caixa de Entrada (como o Host o criaria).
+    pub fn enviar(&self, share_id: &str, url: &str, tags: &[&str], nota: Option<(&str, &str)>) {
+        let mut r = json!({
+            "shareId": share_id, "pluginId": "br.chico.dag", "targetId": "guardar",
+            "kind": "url", "url": url, "tags": tags, "state": "pending",
+            "createdAt": "2026-12-01T10:00:00Z", "sharedAt": "2026-12-01T09:59:30Z",
+            "deliveredAt": null, "deliveryCount": 0, "resolvedAt": null,
+        });
+        if let Some((texto, origem)) = nota {
+            r["note"] = json!(texto);
+            r["noteSource"] = json!(origem);
+        }
+        self.est().envios.push(EnvioFalso {
+            registro: r,
+            estado: "pending".into(),
+            entregas: 0,
+            mensagem: None,
+        });
+    }
+
+    pub fn estado_do_envio(&self, share_id: &str) -> Option<(String, u32, Option<String>)> {
+        self.est()
+            .envios
+            .iter()
+            .find(|x| x.registro["shareId"] == share_id)
+            .map(|x| (x.estado.clone(), x.entregas, x.mensagem.clone()))
+    }
+
+    /// Põe uma Ação na fila (como o Host a criaria).
+    pub fn acao(&self, id: &str, acao_id: &str, params: Value) {
+        self.est().acoes.push_back(json!({
+            "actionRequestId": id, "pluginId": "br.chico.dag", "screenId": "guardados",
+            "actionId": acao_id, "params": params, "state": "pending",
+            "createdAt": "2026-12-01T10:00:00Z", "expiresAt": "2026-12-01T10:02:00Z",
+        }));
     }
 
     pub fn telas_publicadas(&self) -> usize {
@@ -245,10 +376,14 @@ fn atender(mut s: TcpStream, estado: &Arc<Mutex<Estado>>) {
         e.reqs.push(req.clone());
         tratar(&mut e, &req)
     };
-    let resp = format!(
-        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corpo}",
-        corpo.len()
-    );
+    let resp = if status == 204 {
+        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+    } else {
+        format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corpo}",
+            corpo.len()
+        )
+    };
     let _ = s.write_all(resp.as_bytes());
     let _ = s.flush();
 }
@@ -321,7 +456,7 @@ fn tratar(e: &mut Estado, req: &Req) -> (u16, String) {
         return (
             200,
             json!({"access_token": t, "token_type": "Bearer", "expires_in": e.expira_em,
-                   "scope": "alerts.publish alerts.resolve screens.publish"})
+                   "scope": "alerts.publish alerts.resolve screens.publish actions.consume shares.consume tags.publish"})
             .to_string(),
         );
     }
@@ -421,6 +556,114 @@ fn tratar(e: &mut Estado, req: &Req) -> (u16, String) {
             }
             None => erro(404, "NOT_FOUND", "Alert not found."),
         };
+    }
+    // ------------------------------------------------------------------ Caixa de Entrada
+    let (rota, _query) = resto.split_once('?').unwrap_or((resto, ""));
+    if rota == "shares/next" && req.metodo == "GET" {
+        let reentregar = e.reentregar;
+        let proximo = e
+            .envios
+            .iter_mut()
+            .find(|x| x.estado == "pending" || (reentregar && x.estado == "delivered"));
+        return match proximo {
+            Some(x) => {
+                x.estado = "delivered".into();
+                x.entregas += 1;
+                x.registro["state"] = json!("delivered");
+                x.registro["deliveryCount"] = json!(x.entregas);
+                (
+                    200,
+                    json!({"share": x.registro, "requestId": "r"}).to_string(),
+                )
+            }
+            None => (204, String::new()),
+        };
+    }
+    if let Some(id) = rota
+        .strip_prefix("shares/")
+        .and_then(|r| r.strip_suffix("/ack"))
+    {
+        let erros = erros_do_schema(&e.ack_v, &corpo);
+        if !erros.is_empty() {
+            return erro(400, "VALIDATION_ERROR", &erros.join("; "));
+        }
+        if e.falhar_acks > 0 {
+            e.falhar_acks -= 1;
+            return erro(500, "INTERNAL_ERROR", "Internal error.");
+        }
+        let Some(x) = e.envios.iter_mut().find(|x| x.registro["shareId"] == id) else {
+            return erro(404, "NOT_FOUND", "Share not found.");
+        };
+        let desfecho = corpo["outcome"].as_str().unwrap_or_default().to_string();
+        if x.estado == "confirmed" || x.estado == "rejected" {
+            if x.estado == desfecho {
+                return (200, json!({"share": x.registro}).to_string());
+            }
+            return erro(
+                409,
+                "IDEMPOTENCY_CONFLICT",
+                "Share already has a different outcome.",
+            );
+        }
+        x.estado = desfecho;
+        x.mensagem = corpo["message"].as_str().map(str::to_string);
+        x.registro["state"] = json!(x.estado);
+        return (200, json!({"share": x.registro}).to_string());
+    }
+    if rota == "tags" && req.metodo == "PUT" {
+        let erros = erros_do_schema(&e.tags_v, &corpo);
+        if !erros.is_empty() {
+            return erro(400, "VALIDATION_ERROR", &erros.join("; "));
+        }
+        let lista: Vec<String> = corpo["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap().to_string())
+            .collect();
+        let mut minusculas: Vec<String> = lista.iter().map(|t| t.to_lowercase()).collect();
+        minusculas.sort();
+        minusculas.dedup();
+        if minusculas.len() != lista.len() {
+            return erro(
+                400,
+                "VALIDATION_ERROR",
+                "Tags must be unique ignoring case.",
+            );
+        }
+        e.tags = Some(lista);
+        e.publicacoes_de_tags += 1;
+        return (
+            200,
+            json!({"tags": corpo["tags"], "updatedAt": "2026-12-01T00:00:00Z"}).to_string(),
+        );
+    }
+    // ------------------------------------------------------------------------------ Ações
+    if rota == "actions/next" && req.metodo == "GET" {
+        return match e.acoes.pop_front() {
+            Some(a) => (200, json!({"action": a, "requestId": "r"}).to_string()),
+            None => (204, String::new()),
+        };
+    }
+    if let Some(id) = rota
+        .strip_prefix("actions/")
+        .and_then(|r| r.strip_suffix("/result"))
+    {
+        let ok = corpo["ok"].is_boolean()
+            && corpo
+                .get("message")
+                .is_none_or(|m| m.as_str().is_some_and(|m| m.chars().count() <= 200));
+        if !ok {
+            return erro(400, "VALIDATION_ERROR", "invalid result");
+        }
+        if let Some(tela) = corpo.get("screen") {
+            let erros = erros_do_schema(&e.tela_efemera_v, tela);
+            if !erros.is_empty() || corpo["ok"] != true || req.corpo.len() > 64 * 1024 + 1024 {
+                return erro(400, "VALIDATION_ERROR", &erros.join("; "));
+            }
+        }
+        e.resultados.push((id.to_string(), corpo));
+        return (200, json!({"requestId": "r"}).to_string());
     }
     erro(404, "NOT_FOUND", "Route not found.")
 }

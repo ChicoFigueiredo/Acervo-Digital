@@ -45,25 +45,69 @@ pub struct ClienteHub {
 /// rajada de Alertas.
 pub const RITMO_PADRAO: Duration = Duration::from_millis(250);
 
-/// Espera até que tenha passado `ritmo` desde o último pedido de qualquer [`ClienteHub`] do
-/// processo e marca o pedido atual.
-fn esperar_vez(ritmo: Duration) {
-    use std::sync::Mutex;
-    use std::time::Instant;
-    static ULTIMO: Mutex<Option<Instant>> = Mutex::new(None);
-    if ritmo.is_zero() {
-        return;
-    }
-    let mut ultimo = ULTIMO
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(antes) = *ultimo {
-        let passou = antes.elapsed();
-        if passou < ritmo {
-            std::thread::sleep(ritmo - passou);
+/// Espera padrão quando o Gateway responde 429 sem `Retry-After`.
+pub const ESPERA_429_PADRAO: Duration = Duration::from_secs(10);
+
+/// Teto para um `Retry-After` (um valor absurdo não para o DAG por horas).
+const ESPERA_429_MAXIMA: Duration = Duration::from_secs(15 * 60);
+
+/// Ritmo e pausa por 429, valendo para todos os [`ClienteHub`] do processo.
+struct Vez {
+    ultimo: Option<std::time::Instant>,
+    /// Depois de um 429: nenhum pedido sai antes deste instante.
+    pausa_ate: Option<std::time::Instant>,
+}
+
+static VEZ: std::sync::Mutex<Vez> = std::sync::Mutex::new(Vez {
+    ultimo: None,
+    pausa_ate: None,
+});
+
+fn vez() -> std::sync::MutexGuard<'static, Vez> {
+    VEZ.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Pede a vez de mandar um pedido: recusa com [`ErroHub::Limite`] enquanto vale a pausa de um
+/// 429; senão espera até ter passado `ritmo` desde o último pedido do processo e marca este.
+fn esperar_vez(ritmo: Duration) -> Resultado<()> {
+    let mut v = vez();
+    let agora = std::time::Instant::now();
+    if let Some(ate) = v.pausa_ate {
+        if agora < ate {
+            return Err(ErroHub::Limite {
+                segundos: (ate - agora).as_secs().max(1),
+            });
         }
+        v.pausa_ate = None;
     }
-    *ultimo = Some(Instant::now());
+    if !ritmo.is_zero() {
+        if let Some(antes) = v.ultimo {
+            let passou = antes.elapsed();
+            if passou < ritmo {
+                std::thread::sleep(ritmo - passou);
+            }
+        }
+        v.ultimo = Some(std::time::Instant::now());
+    }
+    Ok(())
+}
+
+/// Registra um 429: pausa todos os pedidos do processo por `retry_after` (ou o padrão).
+fn pausar_por_429(retry_after: Option<u64>) -> ErroHub {
+    let espera = retry_after
+        .map_or(ESPERA_429_PADRAO, Duration::from_secs)
+        .min(ESPERA_429_MAXIMA);
+    vez().pausa_ate = Some(std::time::Instant::now() + espera);
+    ErroHub::Limite {
+        segundos: espera.as_secs().max(1),
+    }
+}
+
+/// Tira a pausa de 429 (testes).
+#[doc(hidden)]
+pub fn limpar_pausa_429() {
+    vez().pausa_ate = None;
 }
 
 impl ClienteHub {
@@ -141,7 +185,7 @@ impl ClienteHub {
     ) -> Resultado<RespostaHttp> {
         let url = format!("{}{caminho}", self.base);
         for tentativa in 0..2 {
-            esperar_vez(self.ritmo);
+            esperar_vez(self.ritmo)?;
             let t = self.token.obter()?;
             let auth = format!("Bearer {}", t.expor());
             let mut cab: Vec<(&str, &str)> =
@@ -151,6 +195,9 @@ impl ClienteHub {
             }
             cab.extend_from_slice(extra);
             let r = http.enviar(metodo, &url, &cab, corpo)?;
+            if r.status == 429 {
+                return Err(pausar_por_429(r.retry_after));
+            }
             if r.status == 401 && tentativa == 0 {
                 self.token.invalidar();
                 continue;
@@ -462,28 +509,46 @@ fn erro_do_gateway(r: &RespostaHttp) -> ErroHub {
 
 #[cfg(test)]
 mod testes_ritmo {
-    use super::esperar_vez;
+    use super::{esperar_vez, limpar_pausa_429, pausar_por_429};
+    use crate::erro::ErroHub;
     use std::time::{Duration, Instant};
 
+    // Um só teste: o estado é do processo e os testes do módulo rodam em paralelo.
     #[test]
-    fn pedidos_seguidos_respeitam_o_ritmo() {
+    fn ritmo_e_pausa_por_429() {
+        limpar_pausa_429();
+        let inicio = Instant::now();
+        for _ in 0..100 {
+            esperar_vez(Duration::ZERO).unwrap();
+        }
+        assert!(
+            inicio.elapsed() < Duration::from_millis(50),
+            "ritmo zero não espera"
+        );
+
         let ritmo = Duration::from_millis(40);
         let inicio = Instant::now();
         for _ in 0..4 {
-            esperar_vez(ritmo);
+            esperar_vez(ritmo).unwrap();
         }
         assert!(
             inicio.elapsed() >= ritmo * 3,
             "4 pedidos levam ao menos 3 intervalos"
         );
-    }
 
-    #[test]
-    fn ritmo_zero_nao_espera() {
-        let inicio = Instant::now();
-        for _ in 0..100 {
-            esperar_vez(Duration::ZERO);
-        }
-        assert!(inicio.elapsed() < Duration::from_millis(50));
+        assert!(matches!(
+            pausar_por_429(Some(30)),
+            ErroHub::Limite { segundos: 30 }
+        ));
+        assert!(matches!(
+            esperar_vez(Duration::ZERO),
+            Err(ErroHub::Limite { .. })
+        ));
+        assert!(matches!(
+            pausar_por_429(Some(999_999)),
+            ErroHub::Limite { segundos: 900 }
+        ));
+        limpar_pausa_429();
+        esperar_vez(Duration::ZERO).unwrap();
     }
 }

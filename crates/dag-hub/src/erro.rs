@@ -30,6 +30,9 @@ pub enum ErroHub {
     /// O Gateway já tem esse alerta resolvido (a recorrência pede outro `eventId`).
     #[error("o alerta já foi resolvido no Gateway")]
     JaResolvido,
+    /// O Gateway pediu para esperar (429 com `Retry-After`): nenhum pedido sai até lá.
+    #[error("o Gateway pediu para esperar {segundos} s (limite de pedidos)")]
+    Limite { segundos: u64 },
     #[error("alerta não encontrado no Gateway")]
     NaoEncontrado,
     #[error("conteúdo inválido: {0}")]
@@ -43,7 +46,7 @@ impl ErroHub {
     #[must_use]
     pub fn transitorio(&self) -> bool {
         match self {
-            Self::Rede(_) => true,
+            Self::Rede(_) | Self::Limite { .. } => true,
             Self::Gateway { status, .. } => *status == 429 || *status >= 500,
             _ => false,
         }

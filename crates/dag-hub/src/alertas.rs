@@ -122,24 +122,8 @@ pub fn alertas_do_instantaneo(inst: &Instantaneo) -> Vec<Alerta> {
             v.push(a);
         }
     }
-    for p in inst
-        .pedidos
-        .iter()
-        .filter(|p| p.estado == "aberto" && p.tipo == "pedido_senha")
-    {
-        let msg = format!(
-            "O contêiner {} está cifrado e nenhuma senha conhecida abriu. Informe a senha na \
-             Fila de Serviço do DAG; o trabalho segue sem ele.",
-            p.objeto.as_deref().unwrap_or("(sem caminho)")
-        );
-        if let Ok(a) = Alerta::novo(
-            format!("dag.pedido.{}", p.id),
-            Severidade::Importante,
-            "Contêiner pede senha",
-            &msg,
-        ) {
-            v.push(a);
-        }
+    if let Some(a) = alerta_de_pedidos_de_senha(inst) {
+        v.push(a);
     }
     for c in inst
         .chaves
@@ -176,6 +160,45 @@ pub fn alertas_do_instantaneo(inst: &Instantaneo) -> Vec<Alerta> {
         }
     }
     v
+}
+
+/// Um só Alerta para todos os Pedidos de Senha abertos (ADR 0013 do Hub: um por contêiner virava
+/// rajada de push). A chave leva o id do pedido aberto mais antigo: o alerta fica o mesmo enquanto
+/// ele estiver aberto, e o Gateway deduplica pelo `eventId`. A contagem do título é a da abertura;
+/// a atual está na Tela.
+fn alerta_de_pedidos_de_senha(inst: &Instantaneo) -> Option<Alerta> {
+    let abertos: Vec<_> = inst
+        .pedidos
+        .iter()
+        .filter(|p| p.estado == "aberto" && p.tipo == "pedido_senha")
+        .collect();
+    let mais_antigo = abertos.iter().min_by_key(|p| p.id)?;
+    let n = abertos.len();
+    let titulo = if n == 1 {
+        "1 pedido de senha aguardando".to_string()
+    } else {
+        format!("{n} pedidos de senha aguardando")
+    };
+    let exemplo = mais_antigo.objeto.as_deref().unwrap_or("(sem caminho)");
+    let msg = if n == 1 {
+        format!(
+            "O contêiner {exemplo} está cifrado e nenhuma senha conhecida abriu. Informe a senha \
+             na Fila de Serviço do DAG; o trabalho segue sem ele."
+        )
+    } else {
+        format!(
+            "{n} contêineres estão cifrados e nenhuma senha conhecida abriu (o mais antigo: \
+             {exemplo}). Informe as senhas na Fila de Serviço do DAG; o trabalho segue sem eles. \
+             A contagem atual está na Tela do DAG."
+        )
+    };
+    Alerta::novo(
+        format!("dag.pedidos-senha.{}", mais_antigo.id),
+        Severidade::Importante,
+        &titulo,
+        &msg,
+    )
+    .ok()
 }
 
 fn varredura_com_erro(e: &StatusExecucao) -> bool {
@@ -224,12 +247,21 @@ pub struct ResumoAlertas {
     pub erro: Option<String>,
 }
 
+/// Quantos alertas uma reconciliação publica, no máximo; o resto fica para o próximo ciclo. O
+/// Gateway aceita 20 por plugin a cada 10 s (ADR 0013 do Hub).
+pub const MAX_PUBLICACOES_POR_CICLO: usize = 10;
+
+/// Quantos alertas obsoletos uma reconciliação resolve, no máximo (resolver não gera push, mas
+/// cada um é um pedido ao Gateway).
+pub const MAX_RESOLUCOES_POR_CICLO: usize = 10;
+
 fn interrompe(e: &ErroHub) -> bool {
     e.transitorio() || matches!(e, ErroHub::Credenciais)
 }
 
-/// Publica o que falta (`auto` e `externos`) e resolve o que o retrato do DAG deixou de pedir.
-/// Para no primeiro erro transitório.
+/// Publica o que falta (`auto` e `externos`) e resolve o que o retrato do DAG deixou de pedir,
+/// até [`MAX_PUBLICACOES_POR_CICLO`] e [`MAX_RESOLUCOES_POR_CICLO`] por chamada. Para no primeiro
+/// erro transitório (inclusive o 429 do Gateway).
 pub fn reconciliar(
     cliente: &ClienteHub,
     estado: &mut EstadoAlertas,
@@ -244,6 +276,9 @@ pub fn reconciliar(
     for (a, externo) in desejados {
         if let Some(p) = estado.publicados.get_mut(&a.chave) {
             p.externo |= externo;
+            continue;
+        }
+        if r.publicados + r.deduplicados >= MAX_PUBLICACOES_POR_CICLO {
             continue;
         }
         match cliente.publicar_alerta(&a.evento()) {
@@ -283,6 +318,7 @@ pub fn reconciliar(
         .iter()
         .filter(|(k, p)| !p.externo && !auto.iter().any(|a| &a.chave == *k))
         .map(|(k, _)| k.clone())
+        .take(MAX_RESOLUCOES_POR_CICLO)
         .collect();
     for chave in obsoletos {
         match resolver_publicado(cliente, estado, &chave) {

@@ -338,7 +338,7 @@ fn pedido_de_senha_vira_alerta_idempotente_e_resolve_quando_some() {
     let c = Cenario::novo();
     let hub = c.hub();
     hub.ciclo(&com_pedido(7));
-    assert_eq!(alertas_abertos(&c), ["dag.pedido.7"]);
+    assert_eq!(alertas_abertos(&c), ["dag.pedidos-senha.7"]);
     assert_eq!(c.falso.contar("POST", "/v1/plugins/br.chico.dag/alerts"), 1);
     // O corpo é válido (o Gateway falso valida contra o schema) e não pede ação do usuário no Hub.
     assert_eq!(c.falso.est().alertas[0].corpo["ackRequired"], false);
@@ -386,7 +386,9 @@ fn estado_perdido_nao_duplica_alerta_no_gateway() {
     // E o novo estado já conhece o alertId.
     let e = ler_estado(&c.catalogo);
     assert_eq!(
-        e.alertas.publicados["dag.pedido.7"].alert_id.as_deref(),
+        e.alertas.publicados["dag.pedidos-senha.7"]
+            .alert_id
+            .as_deref(),
         Some("al_1")
     );
 }
@@ -618,4 +620,65 @@ fn configuracao_nova_vale_sem_reiniciar() {
         tela_do(&hub.ciclo(&Instantaneo::default())),
         Tela::Publicada(_)
     ));
+}
+
+#[test]
+fn muitos_pedidos_de_senha_viram_um_alerta_resumo() {
+    let c = Cenario::novo();
+    let hub = c.hub();
+    let muitos = Instantaneo {
+        pedidos: (10..250)
+            .map(|id| pedido(id, "pedido_senha", &format!("/mnt/x/{id}.7z")))
+            .collect(),
+        ..Instantaneo::default()
+    };
+    hub.ciclo(&muitos);
+    assert_eq!(alertas_abertos(&c), ["dag.pedidos-senha.10"]);
+    assert_eq!(c.falso.contar("POST", "/v1/plugins/br.chico.dag/alerts"), 1);
+    let corpo = c.falso.est().alertas[0].corpo.clone();
+    assert_eq!(corpo["title"], "240 pedidos de senha aguardando");
+
+    // Mais pedidos com o mesmo mais antigo: nada de novo no Hub.
+    let mut mais = muitos.clone();
+    mais.pedidos
+        .push(pedido(900, "pedido_senha", "/mnt/x/novo.7z"));
+    c.relogio.avancar(15 * 60);
+    hub.ciclo(&mais);
+    assert_eq!(c.falso.contar("POST", "/v1/plugins/br.chico.dag/alerts"), 1);
+
+    // O mais antigo foi respondido: o resumo antigo resolve e abre outro, um só.
+    mais.pedidos.retain(|p| p.id != 10);
+    c.relogio.avancar(15 * 60);
+    hub.ciclo(&mais);
+    assert_eq!(alertas_abertos(&c), ["dag.pedidos-senha.11"]);
+}
+
+#[test]
+fn publica_e_resolve_no_maximo_dez_alertas_por_ciclo() {
+    let c = Cenario::novo();
+    let hub = c.hub();
+    let raizes: Vec<String> = (0..25).map(|i| format!("/mnt/r{i}")).collect();
+    let ruins = Instantaneo {
+        execucoes: (0..25)
+            .map(|i| {
+                execucao(
+                    100 + i64::from(i),
+                    EstadoExecucao::Falhou,
+                    "falhou",
+                    &[raizes[i as usize].as_str()],
+                )
+            })
+            .collect(),
+        ..Instantaneo::default()
+    };
+    for esperado in [10, 20, 25] {
+        hub.ciclo(&ruins);
+        assert_eq!(alertas_abertos(&c).len(), esperado);
+        c.relogio.avancar(15 * 60);
+    }
+    for esperado in [15, 5, 0] {
+        hub.ciclo(&Instantaneo::default());
+        assert_eq!(alertas_abertos(&c).len(), esperado);
+        c.relogio.avancar(15 * 60);
+    }
 }

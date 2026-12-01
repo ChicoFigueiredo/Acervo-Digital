@@ -20,6 +20,8 @@ pub(crate) enum Metodo {
 pub(crate) struct RespostaHttp {
     pub status: u16,
     pub corpo: String,
+    /// `Retry-After` em segundos (só a forma numérica), quando o Gateway mandou.
+    pub retry_after: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,13 +75,22 @@ impl Http {
         };
         let mut resp = resultado.map_err(|e| mapear(&e))?;
         let status = resp.status().as_u16();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
         let corpo = resp
             .body_mut()
             .with_config()
             .limit(LIMITE_RESPOSTA)
             .read_to_string()
             .map_err(|e| mapear(&e))?;
-        Ok(RespostaHttp { status, corpo })
+        Ok(RespostaHttp {
+            status,
+            corpo,
+            retry_after,
+        })
     }
 }
 

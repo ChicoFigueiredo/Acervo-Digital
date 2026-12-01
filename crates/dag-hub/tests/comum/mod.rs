@@ -181,6 +181,8 @@ pub struct Estado {
     pub derrubar: bool,
     /// Status a devolver nas próximas chamadas autenticadas (injeção de falhas).
     pub falhar_proximas: VecDeque<u16>,
+    /// `Retry-After` mandado junto de cada 429 (`None`: sem o cabeçalho).
+    pub retry_after: Option<u64>,
     tela_v: Validator,
     alerta_v: Validator,
     ack_v: Validator,
@@ -229,6 +231,7 @@ impl Falso {
             resultados: Vec::new(),
             derrubar: false,
             falhar_proximas: VecDeque::new(),
+            retry_after: None,
             tela_v: validador(SCHEMA_TELA),
             alerta_v: validador(SCHEMA_ALERTA),
             ack_v: validador_def(SCHEMA_ENVIO, &["ack"], "ack"),
@@ -368,19 +371,24 @@ fn atender(mut s: TcpStream, estado: &Arc<Mutex<Estado>>) {
     let Some(req) = ler_requisicao(&mut s) else {
         return;
     };
-    let (status, corpo) = {
+    let (status, corpo, retry_after) = {
         let mut e = estado.lock().unwrap_or_else(PoisonError::into_inner);
         if e.derrubar {
             return; // fecha sem responder
         }
         e.reqs.push(req.clone());
-        tratar(&mut e, &req)
+        let (status, corpo) = tratar(&mut e, &req);
+        (status, corpo, e.retry_after)
+    };
+    let extra = match (status, retry_after) {
+        (429, Some(n)) => format!("Retry-After: {n}\r\n"),
+        _ => String::new(),
     };
     let resp = if status == 204 {
         "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
     } else {
         format!(
-            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corpo}",
+            "HTTP/1.1 {status} X\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corpo}",
             corpo.len()
         )
     };

@@ -11,6 +11,7 @@ pub mod consulta_gui;
 pub mod conteineres;
 pub mod duplicados;
 pub mod erros;
+pub mod guardados;
 pub mod hashes;
 pub mod inventario;
 pub mod lixeira;
@@ -75,6 +76,10 @@ pub const MIGRACOES: &[Migracao] = &[
     Migracao::sql(
         "Curadoria Bibliográfica: impressão digital textual (MinHash/LSH) por item, evidência de mesma Edição",
         include_str!("../migrations/0013_impressao_textual.sql"),
+    ),
+    Migracao::sql(
+        "Guardados (ADR 0010): fila, Tags, Tags Sugeridas, Transcrição, busca FTS5, cookies cifrados e alertas",
+        include_str!("../migrations/0014_guardados.sql"),
     ),
 ];
 

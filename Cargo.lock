@@ -1214,6 +1214,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dag-guardados"
+version = "0.1.0"
+dependencies = [
+ "dag-biblio-ia",
+ "dag-core",
+ "dag-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
+]
+
+[[package]]
 name = "dag-imagens"
 version = "0.1.0"
 dependencies = [

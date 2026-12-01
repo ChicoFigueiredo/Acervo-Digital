@@ -32,6 +32,8 @@ pub enum TipoJob {
     Conteineres,
     /// Curadoria bibliográfica (fila de livros, sincronização, duplicatas).
     Biblioteca,
+    /// Fila dos Guardados (download, Transcrição, Tags Sugeridas).
+    Guardados,
 }
 
 impl TipoJob {
@@ -47,6 +49,7 @@ impl TipoJob {
             Self::Duplicados => "Agrupando duplicados",
             Self::Conteineres => "Conteúdo de contêineres",
             Self::Biblioteca => "Curadoria bibliográfica",
+            Self::Guardados => "Guardados",
         }
     }
 }

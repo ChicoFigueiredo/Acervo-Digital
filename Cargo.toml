@@ -13,6 +13,7 @@ publish = false
 dag-agent = { path = "crates/dag-agent" }
 dag-conteineres = { path = "crates/dag-conteineres" }
 dag-imagens = { path = "crates/dag-imagens" }
+dag-guardados = { path = "crates/dag-guardados" }
 dag-core = { path = "crates/dag-core" }
 dag-mcp = { path = "crates/dag-mcp" }
 dag-monitor = { path = "crates/dag-monitor" }

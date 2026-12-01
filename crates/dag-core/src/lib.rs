@@ -14,6 +14,7 @@ pub mod descoberta;
 pub mod duplicados;
 pub mod erros;
 pub mod formato;
+pub mod guardados;
 pub mod hash;
 pub mod ids;
 pub mod jobs;
@@ -46,6 +47,11 @@ pub use comando::{
     AcaoServico, Alvo, Comando, EntradaExploracao, Pedido, Resposta, ResumoCatalogo,
     StatusConfianca, StatusDiscoHash, StatusExecucao, StatusHash, TipoEntradaExploracao,
     VolumeInfo,
+};
+pub use guardados::{
+    AcaoGuardados, AchadoBusca, AlertaGuardados, CausaFalha, ConfigGuardadosInfo, DadosGuardados,
+    EstadoGuardado, EstadoTranscricao, GuardadoInfo, GuardadoResumo, OrigemAchado,
+    ResumoProcessamentoGuardados,
 };
 pub use config_hash::{
     MAX_DISCOS_MAX, MAX_DISCOS_PADRAO, OpcoesHash, ParamsHash, THREADS_POR_DISCO_MAX,

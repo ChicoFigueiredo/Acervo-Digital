@@ -1,0 +1,41 @@
+//! Guardados do DAG (ADR 0010, 0011): vídeos e posts que o usuário compartilhou, com download
+//! (yt-dlp), Transcrição com instante de cada trecho, busca de texto completo, Tags e Tags
+//! Sugeridas.
+//!
+//! * [`servico::Servico`] orquestra a fila persistente (a tabela `guardados` do Catálogo): cadastro,
+//!   download com retentativas, Transcrição, Tags Sugeridas, remoção para a Lixeira do Volume.
+//! * [`pasta::PastaDosGuardados`] é a **única** porta de escrita em disco deste crate (e a única
+//!   pasta onde o DAG cria arquivos). Os testes de segurança de dados vigiam as duas coisas.
+//! * Tudo que fala com o mundo é trait injetável: [`baixador::Baixador`] (yt-dlp),
+//!   [`transcritor::Transcritor`] (API de transcrição compatível com a da OpenAI),
+//!   [`sugestor::SugestorDeTags`] (Ollama), [`fonte::FonteDeEnvios`] (caixa de entrada),
+//!   [`lixeira::Lixeira`], [`cifrador::Cifrador`] (Cofre).
+//!
+//! Só o agente grava (ADR 0004): este crate nunca abre o Catálogo por conta própria.
+
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
+pub mod baixador;
+pub mod cifrador;
+pub mod config;
+pub mod cookies;
+pub mod erro;
+pub mod executar;
+pub mod fonte;
+pub mod lixeira;
+pub mod pasta;
+pub mod servico;
+pub mod sugestor;
+pub mod transcritor;
+pub mod url;
+
+pub use baixador::{Baixador, ErroDownload, MidiaBaixada, PedidoDownload, YtDlp};
+pub use cifrador::Cifrador;
+pub use config::Config;
+pub use erro::ErroGuardados;
+pub use fonte::{Envio, FonteDeEnvios, FonteEmMemoria};
+pub use lixeira::Lixeira;
+pub use pasta::PastaDosGuardados;
+pub use servico::{Dependencias, ResultadoAdicao, ResumoIngestao, Servico};
+pub use sugestor::{EntradaSugestao, ErroSugestao, SugestorDeTags, SugestorIa};
+pub use transcritor::{ErroTranscricao, HttpTranscritor, Transcricao, Transcritor};

@@ -211,12 +211,29 @@ mod tests {
             ConfigAutopausaTermica::default()
         );
         let nova = ConfigAutopausaTermica {
-            limite_cpu_c: 85,
+            limite_cpu_c: 88,
+            janela_media_s: 300,
             descanso_entre_lotes_ms: 0,
             ..ConfigAutopausaTermica::default()
         };
         gravar_autopausa_termica(&c, &nova).unwrap();
         assert_eq!(ler_autopausa_termica(&c).unwrap(), nova);
+        // JSON gravado antes da janela da média: carrega com a janela padrão e mantém os limites.
+        gravar(
+            &c,
+            CHAVE_AUTOPAUSA_TERMICA,
+            r#"{"ativa":true,"limite_cpu_c":80,"limite_gpu_c":80,"retomar_abaixo_c":70,"estabilidade_s":120,"incluir_varredura":true,"descanso_entre_lotes_ms":2000}"#,
+        )
+        .unwrap();
+        let antiga = ler_autopausa_termica(&c).unwrap();
+        assert_eq!(
+            (
+                antiga.limite_cpu_c,
+                antiga.limite_gpu_c,
+                antiga.janela_media_s
+            ),
+            (80, 80, 120)
+        );
         gravar(&c, CHAVE_AUTOPAUSA_TERMICA, "lixo").unwrap();
         assert_eq!(
             ler_autopausa_termica(&c).unwrap(),

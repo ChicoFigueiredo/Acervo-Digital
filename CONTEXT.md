@@ -191,7 +191,7 @@ Estado de uma Chave que uma Regra de Autopausa desligou por lentidão. Volta soz
 _Avoid_: throttling, pausa automática
 
 **Autopausa Térmica**:
-Regra de Autopausa que desliga as Chaves IA e Leitura de Livros (e, por opção, Varredura) quando a CPU ou a GPU passa de um limite de temperatura, e só as religa depois de esfriar e ficar estável. Vem com um descanso entre os lotes enviados à IA. Nunca religa pausa do usuário nem a Autopausa por lentidão.
+Regra de Autopausa que desliga as Chaves IA e Leitura de Livros (e, por opção, Varredura) quando a média da temperatura da CPU ou da GPU numa janela (padrão 2 min) fica acima de um limite (padrão 85 °C), e só as religa depois de esfriar e ficar estável. Vem com um descanso entre os lotes enviados à IA. Nunca religa pausa do usuário nem a Autopausa por lentidão.
 
 **Regra de Autopausa**:
 Condição com limites editáveis que põe uma Chave em Autopausa e diz quando religar (ex.: IA abaixo de 20 tokens/s por 10 min; religa quando a VRAM livre comporta o modelo).

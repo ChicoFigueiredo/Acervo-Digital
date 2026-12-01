@@ -1,14 +1,17 @@
 //! Autopausa Térmica e descanso entre lotes (ADR 0013).
 //!
-//! - **Pausa:** CPU ou GPU a partir do limite pausa as Chaves IA e Leitura de Livros (e a
-//!   Varredura, se `incluir_varredura`) em [`EstadoChave::Autopausa`] com motivo
-//!   "autopausa térmica: CPU 84 °C".
+//! - **Pausa:** a MÉDIA das leituras de CPU ou de GPU nos últimos `janela_media_s` (padrão 2 min)
+//!   acima do limite (padrão 85 °C, estritamente maior) pausa as Chaves IA e Leitura de Livros (e
+//!   a Varredura, se `incluir_varredura`) em [`EstadoChave::Autopausa`] com motivo
+//!   "autopausa térmica: CPU média 2 min 86 °C". Um pico isolado não pausa, e a janela precisa
+//!   estar preenchida (partida a frio não pausa com uma leitura só).
 //! - **Retomada:** só quando as duas temperaturas ficam em `retomar_abaixo_c` ou menos por
 //!   `estabilidade_s` segundos seguidos. Leitura desconhecida nunca pausa e não impede a retomada.
 //! - **Independência:** só pausa Chave que está rodando e só religa a que ela mesma pausou (motivo
 //!   com [`PREFIXO_AUTOPAUSA_TERMICA`]): pausa do usuário e Autopausa por tokens/s não são tocadas.
 //! - **Descanso:** espera interrompível depois de cada lote enviado à IA.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -27,6 +30,44 @@ pub type Aviso = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Intervalo mínimo entre duas leituras dos sensores.
 pub const INTERVALO_LEITURA_MS: u64 = 20_000;
+
+/// Guarda a leitura e descarta as mais velhas que a janela.
+fn empurrar(janela: &mut VecDeque<(u64, u32)>, agora: u64, valor: u32, janela_ms: u64) {
+    janela.push_back((agora, valor));
+    while janela
+        .front()
+        .is_some_and(|(t, _)| agora.saturating_sub(*t) > janela_ms)
+    {
+        janela.pop_front();
+    }
+}
+
+/// Média da janela em °C. `None` se vazia.
+fn media(janela: &VecDeque<(u64, u32)>) -> Option<f64> {
+    if janela.is_empty() {
+        return None;
+    }
+    let soma: f64 = janela.iter().map(|(_, v)| f64::from(*v)).sum();
+    #[allow(clippy::cast_precision_loss)]
+    Some(soma / janela.len() as f64)
+}
+
+/// A janela cobre quase todo o tempo pedido? (a leitura mais velha tem pelo menos
+/// `janela − 1 intervalo` de idade.)
+fn janela_preenchida(janela: &VecDeque<(u64, u32)>, agora: u64, janela_ms: u64) -> bool {
+    janela.front().is_some_and(|(t, _)| {
+        agora.saturating_sub(*t) >= janela_ms.saturating_sub(INTERVALO_LEITURA_MS)
+    })
+}
+
+/// "2 min", "90 s" ou "2 min 30 s" para o motivo da pausa.
+fn rotulo_janela(s: u32) -> String {
+    match (s / 60, s % 60) {
+        (0, r) => format!("{r} s"),
+        (m, 0) => format!("{m} min"),
+        (m, r) => format!("{m} min {r} s"),
+    }
+}
 
 fn travar<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -195,6 +236,10 @@ struct Estado {
     ultima_leitura_ms: Option<u64>,
     cpu: Option<u32>,
     gpu: Option<u32>,
+    /// Leituras `(instante ms, °C)` da CPU dentro da janela da média.
+    janela_cpu: VecDeque<(u64, u32)>,
+    /// Leituras `(instante ms, °C)` da GPU dentro da janela da média.
+    janela_gpu: VecDeque<(u64, u32)>,
     /// Desde quando as duas temperaturas estão em `retomar_abaixo_c` ou menos.
     frio_desde_ms: Option<u64>,
     avisou_cpu: bool,
@@ -305,6 +350,17 @@ impl Termica {
         (e.cpu, e.gpu)
     }
 
+    /// Médias `(cpu, gpu)` das leituras na janela, arredondadas (`None`: sem leituras).
+    #[must_use]
+    pub fn medias(&self) -> (Option<u32>, Option<u32>) {
+        let e = travar(&self.estado);
+        let arred = |j: &VecDeque<(u64, u32)>| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            media(j).map(|m| m.round() as u32)
+        };
+        (arred(&e.janela_cpu), arred(&e.janela_gpu))
+    }
+
     /// Alguma Chave está em Autopausa Térmica agora?
     #[must_use]
     pub fn pausando(&self) -> bool {
@@ -333,10 +389,18 @@ impl Termica {
         }
         let sonda = Arc::clone(&travar(&self.sonda));
         let (cpu, gpu) = (sonda.cpu_c(), sonda.gpu_c());
+        let janela_ms = u64::from(self.config().janela_media_s) * 1000;
         let mut e = travar(&self.estado);
         e.ultima_leitura_ms = Some(agora);
         e.cpu = cpu;
         e.gpu = gpu;
+        // Leitura desconhecida não entra na janela (e nunca pausa).
+        if let Some(c) = cpu {
+            empurrar(&mut e.janela_cpu, agora, c, janela_ms);
+        }
+        if let Some(g) = gpu {
+            empurrar(&mut e.janela_gpu, agora, g, janela_ms);
+        }
         let mut avisos = Vec::new();
         if cpu.is_none() && !e.avisou_cpu {
             e.avisou_cpu = true;
@@ -364,16 +428,47 @@ impl Termica {
         }
         self.atualizar_leitura(agora);
         let (cpu, gpu) = self.temperaturas();
-        let quente_cpu = cpu.filter(|t| *t >= cfg.limite_cpu_c);
-        let quente_gpu = gpu.filter(|t| *t >= cfg.limite_gpu_c);
+        let janela_ms = u64::from(cfg.janela_media_s) * 1000;
+        // Média da janela acima do limite (estritamente) e janela já preenchida.
+        let (quente_cpu, quente_gpu) = {
+            let mut guarda = travar(&self.estado);
+            let e = &mut *guarda;
+            // Janela encolhida pela config: descarta o que passou do novo tamanho.
+            for j in [&mut e.janela_cpu, &mut e.janela_gpu] {
+                while j
+                    .front()
+                    .is_some_and(|(t, _)| agora.saturating_sub(*t) > janela_ms)
+                {
+                    j.pop_front();
+                }
+            }
+            let quente = |j: &VecDeque<(u64, u32)>, limite: u32| {
+                if !janela_preenchida(j, agora, janela_ms) {
+                    return None;
+                }
+                media(j).filter(|m| *m > f64::from(limite))
+            };
+            (
+                quente(&e.janela_cpu, cfg.limite_cpu_c),
+                quente(&e.janela_gpu, cfg.limite_gpu_c),
+            )
+        };
         if quente_cpu.is_some() || quente_gpu.is_some() {
             travar(&self.estado).frio_desde_ms = None;
             let mut partes = Vec::new();
             if let Some(t) = quente_cpu {
-                partes.push(format!("CPU {t} °C"));
+                partes.push(format!(
+                    "CPU média {} {} °C",
+                    rotulo_janela(cfg.janela_media_s),
+                    t.round()
+                ));
             }
             if let Some(t) = quente_gpu {
-                partes.push(format!("GPU {t} °C"));
+                partes.push(format!(
+                    "GPU média {} {} °C",
+                    rotulo_janela(cfg.janela_media_s),
+                    t.round()
+                ));
             }
             let motivo = format!("{PREFIXO_AUTOPAUSA_TERMICA}: {}", partes.join(", "));
             let mut alvos = vec![Chave::Ia, Chave::LeituraDeLivros];
@@ -532,41 +627,99 @@ mod tests {
     }
 
     #[test]
-    fn pausa_no_limite_com_motivo_termico() {
-        let c = Cena::nova(Some(79), Some(50));
+    fn media_sustentada_acima_do_limite_pausa_com_motivo_termico() {
+        let c = Cena::nova(Some(86), Some(50));
+        // Janela ainda vazia: nada de pausar com uma leitura só.
         c.t.passo();
         assert!(c.chaves.estado(Chave::Ia).rodando());
-        c.temp(Some(80), Some(50));
-        c.avancar(20);
+        c.avancar(90);
+        assert!(!c.t.pausando(), "janela de 2 min ainda não preenchida");
+        c.avancar(30);
         for ch in Chave::TODAS {
             let e = c.chaves.estado(ch);
             assert!(e.autopausa_termica(), "{ch:?}: {e:?}");
         }
         assert_eq!(
             c.chaves.estado(Chave::Ia).motivo(),
-            Some("autopausa térmica: CPU 80 °C")
+            Some("autopausa térmica: CPU média 2 min 86 °C")
         );
+        assert!(c.t.pausando());
+        assert_eq!(c.t.medias(), (Some(86), Some(50)));
+    }
+
+    #[test]
+    fn exatamente_no_limite_nao_pausa_e_acima_pausa() {
+        let c = Cena::nova(Some(85), Some(85));
+        c.avancar(300);
+        assert!(!c.t.pausando(), "85 não é acima de 85");
+        assert_eq!(c.t.medias(), (Some(85), Some(85)));
+        // Média 85,5 (alternando 85 e 86) passa do limite.
+        let c = Cena::nova(Some(85), None);
+        for i in 0..20 {
+            c.temp(Some(if i % 2 == 0 { 85 } else { 86 }), None);
+            c.avancar(20);
+        }
         assert!(c.t.pausando());
     }
 
     #[test]
-    fn gpu_quente_tambem_pausa_e_varredura_pode_ficar_de_fora() {
-        let c = Cena::nova(Some(50), Some(85));
+    fn media_abaixo_do_limite_nao_pausa_mesmo_com_picos() {
+        let c = Cena::nova(Some(70), Some(60));
+        c.avancar(200);
+        // Um pico isolado de 95 °C numa janela de 70 °C: média ~71, não pausa.
+        c.temp(Some(95), Some(60));
+        c.avancar(20);
+        c.temp(Some(70), Some(60));
+        c.avancar(200);
+        assert!(!c.t.pausando());
+        // Pico de 3 leituras (60 s) em 70 °C: média de ~80, abaixo do limite.
+        c.temp(Some(95), None);
+        c.avancar(60);
+        assert!(!c.t.pausando());
+    }
+
+    #[test]
+    fn gpu_pausa_independente_da_cpu_e_varredura_pode_ficar_de_fora() {
+        let c = Cena::nova(Some(50), Some(90));
         c.t.alterar(|x| x.incluir_varredura = false).unwrap();
-        c.t.passo();
+        c.avancar(130);
         assert!(c.chaves.estado(Chave::Ia).autopausa_termica());
         assert!(c.chaves.estado(Chave::LeituraDeLivros).autopausa_termica());
         assert!(c.chaves.estado(Chave::Varredura).rodando());
         assert_eq!(
             c.chaves.estado(Chave::Ia).motivo(),
-            Some("autopausa térmica: GPU 85 °C")
+            Some("autopausa térmica: GPU média 2 min 90 °C")
         );
     }
 
     #[test]
+    fn janela_configuravel_e_motivo_acompanha() {
+        let c = Cena::nova(Some(90), None);
+        c.t.alterar(|x| x.janela_media_s = 60).unwrap();
+        c.avancar(70);
+        assert_eq!(
+            c.chaves.estado(Chave::Ia).motivo(),
+            Some("autopausa térmica: CPU média 1 min 90 °C")
+        );
+        assert_eq!(rotulo_janela(90), "1 min 30 s");
+        assert_eq!(rotulo_janela(30), "30 s");
+    }
+
+    #[test]
+    fn leitura_desconhecida_nao_entra_na_janela() {
+        let c = Cena::nova(Some(90), None);
+        c.avancar(60);
+        c.temp(None, None);
+        c.avancar(100);
+        // Sem novas leituras a janela envelhece, mas None nunca pausa por si.
+        assert_eq!(c.t.medias().1, None);
+        assert_eq!(c.t.temperaturas(), (None, None));
+    }
+
+    #[test]
     fn histerese_e_janela_de_estabilidade() {
-        let c = Cena::nova(Some(84), None);
-        c.t.passo();
+        let c = Cena::nova(Some(90), None);
+        c.avancar(130);
         assert!(c.t.pausando());
         // Esfriou, mas ainda acima de 70: segue pausada.
         c.temp(Some(75), None);
@@ -609,7 +762,7 @@ mod tests {
                 },
             )
             .unwrap();
-        c.t.passo();
+        c.avancar(130);
         assert_eq!(c.chaves.estado(Chave::Ia), EstadoChave::PausadaPeloUsuario);
         assert!(!c.chaves.estado(Chave::LeituraDeLivros).autopausa_termica());
         assert!(c.chaves.estado(Chave::Varredura).autopausa_termica());
@@ -628,7 +781,7 @@ mod tests {
     #[test]
     fn usuario_que_religa_durante_a_pausa_termica_vale() {
         let c = Cena::nova(Some(90), None);
-        c.t.passo();
+        c.avancar(130);
         c.chaves.definir(Chave::Ia, true).unwrap();
         assert!(c.chaves.estado(Chave::Ia).rodando());
         // Segue quente: a política pausa de novo (proteção do hardware), mas só por estar quente.
@@ -639,7 +792,8 @@ mod tests {
     #[test]
     fn desligar_a_regra_libera_so_as_proprias() {
         let c = Cena::nova(Some(90), None);
-        c.t.passo();
+        c.avancar(130);
+        assert!(c.t.pausando());
         c.t.alterar(|x| x.ativa = false).unwrap();
         c.t.passo();
         assert!(!c.t.pausando());
@@ -652,11 +806,13 @@ mod tests {
         c.t.passo();
         c.temp(Some(95), None);
         c.agora.fetch_add(5000, Ordering::SeqCst);
-        c.t.passo(); // cache: ainda 50
-        assert!(!c.t.pausando());
+        c.t.passo(); // cache: ainda 50, nada novo na janela
+        assert_eq!(c.t.temperaturas().0, Some(50));
+        assert_eq!(c.t.medias().0, Some(50));
         c.agora.fetch_add(20_000, Ordering::SeqCst);
         c.t.passo();
-        assert!(c.t.pausando());
+        assert_eq!(c.t.temperaturas().0, Some(95));
+        assert_eq!(c.t.medias().0, Some(73)); // (50 + 95) / 2 = 72,5
     }
 
     #[test]

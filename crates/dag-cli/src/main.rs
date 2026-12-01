@@ -331,12 +331,15 @@ enum ControleSub {
     /// Autopausa Térmica e descanso entre lotes: sem opções mostra os limites e as temperaturas
     /// atuais; com opções grava (vale na hora)
     Termica {
-        /// CPU a partir daqui (°C) pausa IA, Leitura e Varredura (padrão 80)
+        /// Média da CPU na janela acima daqui (°C) pausa IA, Leitura e Varredura (padrão 85)
         #[arg(long, value_name = "C")]
         limite_cpu: Option<u32>,
-        /// GPU a partir daqui (°C) pausa (padrão 80)
+        /// Média da GPU na janela acima daqui (°C) pausa (padrão 85)
         #[arg(long, value_name = "C")]
         limite_gpu: Option<u32>,
+        /// Janela da média das temperaturas, em segundos: 20 a 1800 (padrão 120)
+        #[arg(long, value_name = "S")]
+        janela_media_s: Option<u32>,
         /// Só religa com CPU e GPU neste valor ou abaixo (padrão 70)
         #[arg(long, value_name = "C")]
         retomar_abaixo: Option<u32>,
@@ -1056,6 +1059,7 @@ fn montar(sub: Sub) -> Option<Comando> {
                 Some(ControleSub::Termica {
                     limite_cpu,
                     limite_gpu,
+                    janela_media_s,
                     retomar_abaixo,
                     estabilidade_s,
                     incluir_varredura,
@@ -1067,6 +1071,7 @@ fn montar(sub: Sub) -> Option<Comando> {
             ativa,
             limite_cpu_c: limite_cpu,
             limite_gpu_c: limite_gpu,
+            janela_media_s,
             retomar_abaixo_c: retomar_abaixo,
             estabilidade_s,
             incluir_varredura,
@@ -1387,6 +1392,7 @@ fn executar(cli: Cli) -> Execucao {
                             ativa: None,
                             limite_cpu_c: None,
                             limite_gpu_c: None,
+                            janela_media_s: None,
                             retomar_abaixo_c: None,
                             estabilidade_s: None,
                             incluir_varredura: None,
@@ -1713,12 +1719,19 @@ fn main() -> ExitCode {
             config,
             cpu_c,
             gpu_c,
+            media_cpu_c,
+            media_gpu_c,
             pausando,
         }) = &termica
         {
             println!(
                 "\n{}",
-                saida::termica_status(config, *cpu_c, *gpu_c, *pausando)
+                saida::termica_status(
+                    config,
+                    (*cpu_c, *media_cpu_c),
+                    (*gpu_c, *media_gpu_c),
+                    *pausando
+                )
             );
         }
         if let Some(j) = &jobs {

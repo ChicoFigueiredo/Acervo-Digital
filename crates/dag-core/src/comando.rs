@@ -272,6 +272,8 @@ pub enum Comando {
         #[serde(default)]
         limite_gpu_c: Option<u32>,
         #[serde(default)]
+        janela_media_s: Option<u32>,
+        #[serde(default)]
         retomar_abaixo_c: Option<u32>,
         #[serde(default)]
         estabilidade_s: Option<u32>,
@@ -859,6 +861,12 @@ pub enum Resposta {
         config: crate::ConfigAutopausaTermica,
         cpu_c: Option<u32>,
         gpu_c: Option<u32>,
+        /// Média da CPU na janela (`None`: sem leituras).
+        #[serde(default)]
+        media_cpu_c: Option<u32>,
+        /// Média da GPU na janela (`None`: sem leituras).
+        #[serde(default)]
+        media_gpu_c: Option<u32>,
         pausando: bool,
     },
     /// Resultado de mover ou restaurar (ou da simulação).
@@ -999,6 +1007,7 @@ mod tests {
                 ativa: None,
                 limite_cpu_c: Some(82),
                 limite_gpu_c: None,
+                janela_media_s: Some(90),
                 retomar_abaixo_c: None,
                 estabilidade_s: Some(60),
                 incluir_varredura: Some(false),

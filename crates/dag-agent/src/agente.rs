@@ -97,6 +97,7 @@ pub fn somente_leitura(c: &Comando) -> bool {
                     ativa: None,
                     limite_cpu_c: None,
                     limite_gpu_c: None,
+                    janela_media_s: None,
                     retomar_abaixo_c: None,
                     estabilidade_s: None,
                     incluir_varredura: None,
@@ -439,10 +440,13 @@ impl Agente {
 
     fn resposta_termica(&self, config: dag_core::ConfigAutopausaTermica) -> Resposta {
         let (cpu_c, gpu_c) = self.termica.temperaturas();
+        let (media_cpu_c, media_gpu_c) = self.termica.medias();
         Resposta::AutopausaTermica {
             config,
             cpu_c,
             gpu_c,
+            media_cpu_c,
+            media_gpu_c,
             pausando: self.termica.pausando(),
         }
     }
@@ -568,6 +572,7 @@ impl Agente {
                 ativa,
                 limite_cpu_c,
                 limite_gpu_c,
+                janela_media_s,
                 retomar_abaixo_c,
                 estabilidade_s,
                 incluir_varredura,
@@ -577,6 +582,7 @@ impl Agente {
                     c.ativa = ativa.unwrap_or(c.ativa);
                     c.limite_cpu_c = limite_cpu_c.unwrap_or(c.limite_cpu_c);
                     c.limite_gpu_c = limite_gpu_c.unwrap_or(c.limite_gpu_c);
+                    c.janela_media_s = janela_media_s.unwrap_or(c.janela_media_s);
                     c.retomar_abaixo_c = retomar_abaixo_c.unwrap_or(c.retomar_abaixo_c);
                     c.estabilidade_s = estabilidade_s.unwrap_or(c.estabilidade_s);
                     c.incluir_varredura = incluir_varredura.unwrap_or(c.incluir_varredura);

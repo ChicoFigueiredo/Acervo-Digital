@@ -1,5 +1,6 @@
 //! Resumo em português do Brasil de uma [`Resposta`].
 
+use dag_core::formato::inteiro_pt_br;
 use dag_core::{Progresso, Resposta};
 
 fn bytes(n: u64) -> String {
@@ -258,22 +259,27 @@ pub fn resumir(r: &Resposta) -> String {
             config: c,
             cpu_c,
             gpu_c,
+            media_cpu_c,
+            media_gpu_c,
             pausando,
         } => format!(
-            "Autopausa Térmica ({}): pausa com CPU >= {} °C ou GPU >= {} °C, religa com ambas <= {} °C por {} s; varredura {}; descanso entre lotes {} ms. Agora: CPU {}, GPU {}{}.",
+            "Autopausa Térmica ({}): pausa com a média de {} s da CPU acima de {} °C ou da GPU acima de {} °C, religa com ambas <= {} °C por {} s; varredura {}; descanso entre lotes {} ms. Agora: CPU {} (média {}), GPU {} (média {}){}.",
             if c.ativa { "ativa" } else { "desligada" },
+            inteiro_pt_br(u64::from(c.janela_media_s)),
             c.limite_cpu_c,
             c.limite_gpu_c,
             c.retomar_abaixo_c,
-            c.estabilidade_s,
+            inteiro_pt_br(u64::from(c.estabilidade_s)),
             if c.incluir_varredura {
                 "incluída"
             } else {
                 "fora"
             },
-            c.descanso_entre_lotes_ms,
+            inteiro_pt_br(u64::from(c.descanso_entre_lotes_ms)),
             cpu_c.map_or("?".to_string(), |t| format!("{t} °C")),
+            media_cpu_c.map_or("?".to_string(), |t| format!("{t} °C")),
             gpu_c.map_or("?".to_string(), |t| format!("{t} °C")),
+            media_gpu_c.map_or("?".to_string(), |t| format!("{t} °C")),
             if *pausando { " (pausando)" } else { "" }
         ),
         Resposta::Parametros { parametros } => {

@@ -435,12 +435,13 @@ pub fn todas() -> Vec<Ferramenta> {
     v.push(f(
         "controle_autopausa_termica",
         "autopausa_termica_config",
-        "Autopausa Térmica e descanso entre lotes: sem argumentos mostra os limites e as últimas temperaturas lidas (CPU via hwmon, GPU via nvidia-smi); com argumentos grava (no Catálogo, vale na hora). Com CPU ou GPU a partir do limite, as Chaves `ia` e `leitura_de_livros` (e `varredura`, se `incluir_varredura`) entram em autopausa com motivo \"autopausa térmica\"; só religam com as duas temperaturas em `retomar_abaixo_c` ou menos por `estabilidade_s` segundos. Pausa do usuário e a autopausa por tokens/s nunca são religadas por esta regra. `descanso_entre_lotes_ms` é a espera depois de cada lote enviado à IA (0 desliga).",
+        "Autopausa Térmica e descanso entre lotes: sem argumentos mostra os limites e as últimas temperaturas lidas (CPU via hwmon, GPU via nvidia-smi); com argumentos grava (no Catálogo, vale na hora). Com a MÉDIA da CPU ou da GPU nos últimos `janela_media_s` segundos (padrão 120) ACIMA do limite (padrão 85 °C; igual ao limite não pausa), as Chaves `ia` e `leitura_de_livros` (e `varredura`, se `incluir_varredura`) entram em autopausa com motivo \"autopausa térmica\"; só religam com as duas temperaturas em `retomar_abaixo_c` ou menos por `estabilidade_s` segundos. Pausa do usuário e a autopausa por tokens/s nunca são religadas por esta regra. `descanso_entre_lotes_ms` é a espera depois de cada lote enviado à IA (0 desliga).",
         objeto(
             json!({
                 "ativa": {"type": "boolean", "description": "Liga ou desliga a regra (padrão: ligada)"},
-                "limite_cpu_c": {"type": "integer", "minimum": 40, "maximum": 110, "description": "CPU a partir daqui pausa (padrão 80)"},
-                "limite_gpu_c": {"type": "integer", "minimum": 40, "maximum": 110, "description": "GPU a partir daqui pausa (padrão 80)"},
+                "limite_cpu_c": {"type": "integer", "minimum": 40, "maximum": 110, "description": "Média da CPU na janela acima daqui pausa (padrão 85)"},
+                "limite_gpu_c": {"type": "integer", "minimum": 40, "maximum": 110, "description": "Média da GPU na janela acima daqui pausa (padrão 85)"},
+                "janela_media_s": {"type": "integer", "minimum": 20, "maximum": 1800, "description": "Janela da média das temperaturas, em segundos (padrão 120)"},
                 "retomar_abaixo_c": {"type": "integer", "minimum": 30, "maximum": 105, "description": "Só religa com as duas neste valor ou menos (padrão 70)"},
                 "estabilidade_s": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "Segundos seguidos frio até religar (padrão 120)"},
                 "incluir_varredura": {"type": "boolean", "description": "A Varredura (hash) também pausa pelo calor (padrão sim)"},

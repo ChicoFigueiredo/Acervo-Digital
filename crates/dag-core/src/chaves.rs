@@ -169,10 +169,12 @@ impl ConfigAutopausa {
 pub struct ConfigAutopausaTermica {
     /// A regra está valendo?
     pub ativa: bool,
-    /// CPU a partir daqui (°C) pausa as Chaves.
+    /// Média da CPU na janela acima daqui (°C) pausa as Chaves.
     pub limite_cpu_c: u32,
-    /// GPU a partir daqui (°C) pausa as Chaves.
+    /// Média da GPU na janela acima daqui (°C) pausa as Chaves.
     pub limite_gpu_c: u32,
+    /// Janela (s) da média móvel das temperaturas que decide a pausa.
+    pub janela_media_s: u32,
     /// Só religa com CPU e GPU neste valor (°C) ou abaixo.
     pub retomar_abaixo_c: u32,
     /// Segundos seguidos abaixo de `retomar_abaixo_c` até religar.
@@ -187,8 +189,9 @@ impl Default for ConfigAutopausaTermica {
     fn default() -> Self {
         Self {
             ativa: true,
-            limite_cpu_c: 80,
-            limite_gpu_c: 80,
+            limite_cpu_c: 85,
+            limite_gpu_c: 85,
+            janela_media_s: 120,
             retomar_abaixo_c: 70,
             estabilidade_s: 120,
             incluir_varredura: true,
@@ -210,6 +213,9 @@ impl ConfigAutopausaTermica {
             if !(40..=110).contains(&v) {
                 return Err(format!("{nome} deve estar entre 40 e 110 °C"));
             }
+        }
+        if !(20..=1800).contains(&self.janela_media_s) {
+            return Err("janela_media_s deve estar entre 20 e 1800 segundos".into());
         }
         if !(30..=105).contains(&self.retomar_abaixo_c) {
             return Err("retomar_abaixo_c deve estar entre 30 e 105 °C".into());
@@ -240,13 +246,50 @@ mod tests {
                 c.retomar_abaixo_c,
                 c.descanso_entre_lotes_ms
             ),
-            (80, 70, 2000)
+            (85, 70, 2000)
         );
-        let j: ConfigAutopausaTermica = serde_json::from_str(r#"{"limite_cpu_c": 85}"#).unwrap();
-        assert_eq!((j.limite_cpu_c, j.limite_gpu_c), (85, 80));
+        assert_eq!((c.limite_gpu_c, c.janela_media_s), (85, 120));
+        // JSON gravado antes da janela: o campo novo cai no padrão e os limites ficam como estavam.
+        let j: ConfigAutopausaTermica = serde_json::from_str(r#"{"limite_cpu_c": 80}"#).unwrap();
+        assert_eq!(
+            (j.limite_cpu_c, j.limite_gpu_c, j.janela_media_s),
+            (80, 85, 120)
+        );
+        let antigo: ConfigAutopausaTermica = serde_json::from_str(
+            r#"{"ativa":true,"limite_cpu_c":80,"limite_gpu_c":80,"retomar_abaixo_c":70,"estabilidade_s":120,"incluir_varredura":true,"descanso_entre_lotes_ms":2000}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                antigo.limite_cpu_c,
+                antigo.limite_gpu_c,
+                antigo.janela_media_s
+            ),
+            (80, 80, 120)
+        );
+        for janela in [19, 1801] {
+            assert!(
+                ConfigAutopausaTermica {
+                    janela_media_s: janela,
+                    ..c.clone()
+                }
+                .validar()
+                .is_err()
+            );
+        }
+        for janela in [20, 1800] {
+            assert!(
+                ConfigAutopausaTermica {
+                    janela_media_s: janela,
+                    ..c.clone()
+                }
+                .validar()
+                .is_ok()
+            );
+        }
         assert!(
             ConfigAutopausaTermica {
-                retomar_abaixo_c: 80,
+                retomar_abaixo_c: 85,
                 ..c.clone()
             }
             .validar()

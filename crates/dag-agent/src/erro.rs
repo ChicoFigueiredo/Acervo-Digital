@@ -60,6 +60,12 @@ pub enum ErroAgente {
         codigo: &'static str,
         mensagem: String,
     },
+    /// Erro dos Guardados, com código estável (`guardados_desligado`, `sem_cofre`...).
+    #[error("{mensagem}")]
+    Guardados {
+        codigo: &'static str,
+        mensagem: String,
+    },
     /// Violação do protocolo do socket (quadro malformado, conexão cortada...).
     #[error("protocolo do agente: {0}")]
     Ipc(String),
@@ -96,7 +102,7 @@ impl ErroAgente {
             Self::SemAgente => "sem_agente",
             Self::NadaEmExecucao => "nada_em_execucao",
             Self::AgenteIndisponivel { .. } => "agente_indisponivel",
-            Self::Biblioteca { codigo, .. } => codigo,
+            Self::Biblioteca { codigo, .. } | Self::Guardados { codigo, .. } => codigo,
             Self::Ipc(_) => "ipc",
         }
     }
@@ -139,5 +145,14 @@ impl From<dag_calibre::ErroCalibre> for ErroAgente {
 impl From<ErroAgente> for Resposta {
     fn from(e: ErroAgente) -> Self {
         e.para_resposta()
+    }
+}
+
+impl From<dag_guardados::ErroGuardados> for ErroAgente {
+    fn from(e: dag_guardados::ErroGuardados) -> Self {
+        Self::Guardados {
+            codigo: e.codigo(),
+            mensagem: e.to_string(),
+        }
     }
 }

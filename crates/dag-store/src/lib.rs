@@ -12,6 +12,7 @@ pub mod conteineres;
 pub mod duplicados;
 pub mod erros;
 pub mod espera;
+pub mod guardados;
 pub mod hashes;
 pub mod inventario;
 pub mod lixeira;
@@ -88,6 +89,14 @@ pub const MIGRACOES: &[Migracao] = &[
     Migracao::sql(
         "Sessão de Curadoria: sessões, pausas e uma linha por hora de ritmo",
         include_str!("../migrations/0016_sessao_curadoria.sql"),
+    ),
+    Migracao::sql(
+        "Guardados (ADR 0010): fila, Tags, Tags Sugeridas, Transcrição, busca FTS5, cookies cifrados e alertas",
+        include_str!("../migrations/0017_guardados.sql"),
+    ),
+    Migracao::sql(
+        "Guardados do Chico Hub (ADR 0012): origem do texto, instante do envio e envios já gravados",
+        include_str!("../migrations/0018_guardados_envios.sql"),
     ),
 ];
 

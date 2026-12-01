@@ -6,6 +6,8 @@
 
 mod biblioteca;
 mod escrita;
+mod guardados;
+mod hub;
 mod lixeira;
 mod modelos;
 mod ouro;
@@ -565,9 +567,16 @@ enum Sub {
     /// cadastro e homologação. A Biblioteca Homologada é só leitura
     #[command(subcommand)]
     Biblioteca(biblioteca::Biblioteca),
+    /// Guardados: vídeos e posts da internet com Tags e Transcrição pesquisável
+    #[command(subcommand)]
+    Guardados(guardados::Guardados),
     /// Modelos de IA local: perfis e benchmark (não usa o agente)
     #[command(subcommand)]
     Modelos(modelos::Modelos),
+    /// Plugin do Chico Hub: configura a conexão com o Gateway e mostra o estado (não usa o
+    /// agente; ele relê a configuração sozinho)
+    #[command(subcommand)]
+    Hub(hub::Hub),
     /// Servidor MCP por stdio
     Mcp,
     /// Agente em segundo plano: único escritor do Catálogo, serve o socket local e monitora as
@@ -1070,7 +1079,9 @@ fn montar(sub: Sub) -> Option<Comando> {
         | Sub::Acompanhar
         | Sub::Desktop(_)
         | Sub::Biblioteca(_)
-        | Sub::Modelos(_) => return None,
+        | Sub::Guardados(_)
+        | Sub::Modelos(_)
+        | Sub::Hub(_) => return None,
     })
 }
 
@@ -1149,6 +1160,10 @@ fn executar(cli: Cli) -> Execucao {
                 fluxo = f;
                 c
             }
+            Err(e) => return sem(*e),
+        },
+        Sub::Guardados(g) => match guardados::preparar(g) {
+            Ok(c) => c,
             Err(e) => return sem(*e),
         },
         outro => match montar(outro) {
@@ -1563,6 +1578,9 @@ fn main() -> ExitCode {
     }
     if let Sub::Modelos(m) = cli.comando {
         return modelos::executar(m, cli.json);
+    }
+    if let Sub::Hub(h) = cli.comando {
+        return hub::executar(h, cli.catalogo.as_deref(), cli.json);
     }
     if let Sub::Biblioteca(biblioteca::Biblioteca::Ouro(biblioteca::Ouro::Avaliar { casos })) =
         cli.comando

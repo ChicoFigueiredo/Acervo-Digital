@@ -56,7 +56,7 @@ const PAGINA_MAXIMA: u32 = 1000;
 const HEARTBEAT_VALIDO_S: i64 = 15;
 
 /// Diretório do arquivo de reserva do Cofre: ao lado do Catálogo.
-fn dir_do_cofre(catalogo: &Path) -> PathBuf {
+pub(crate) fn dir_do_cofre(catalogo: &Path) -> PathBuf {
     catalogo
         .parent()
         .map_or_else(|| PathBuf::from("segredos"), |p| p.join("segredos"))
@@ -73,6 +73,7 @@ pub(crate) fn agora() -> i64 {
 #[must_use]
 pub fn somente_leitura(c: &Comando) -> bool {
     crate::biblioteca::somente_leitura_biblioteca(c)
+        || crate::guardados::somente_leitura_guardados(c)
         || matches!(
             c,
             Comando::Status { .. }
@@ -494,6 +495,9 @@ impl Agente {
         }
         if crate::biblioteca::e_biblioteca(&comando) {
             return self.executar_biblioteca(comando);
+        }
+        if crate::guardados::e_guardados(&comando) {
+            return self.executar_guardados(comando);
         }
         match comando {
             Comando::ChavesObter => Ok(Resposta::Chaves {

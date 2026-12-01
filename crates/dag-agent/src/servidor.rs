@@ -87,6 +87,24 @@ pub struct ConfigServidor {
     /// Vigia do próprio executável: `(intervalo entre leituras, tempo de estabilidade)`. `None`
     /// desliga a vigia.
     pub vigia_exe: Option<(Duration, Duration)>,
+    /// Publica a Tela de monitoração e os Alertas no Chico Hub, se `<catálogo>.hub.json` existir
+    /// (padrão: sim; sem configuração a thread não faz nada).
+    pub hub: bool,
+    /// Cofre do `client_secret` do Hub no lugar do cofre do sistema (testes; `None` = o do DAG).
+    pub cofre_hub: Option<CofreHub>,
+    /// Tempos dos laços dos Guardados no Hub (Caixa de Entrada, Ações e agenda); só valem com
+    /// `hub`.
+    pub cadencia_guardados: crate::guardados_hub::CadenciaGuardados,
+}
+
+/// Cofre alternativo para o Hub (só para testes: o padrão é o Cofre do DAG).
+#[derive(Clone)]
+pub struct CofreHub(pub Arc<dyn dag_scanner::Cofre>);
+
+impl std::fmt::Debug for CofreHub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CofreHub")
+    }
 }
 
 impl ConfigServidor {
@@ -102,6 +120,9 @@ impl ConfigServidor {
             opcoes_hash: dag_core::OpcoesHash::default(),
             politica_atualizacao: PoliticaAtualizacao::default(),
             vigia_exe: Some((INTERVALO_VIGIA_EXE, ESTABILIDADE_EXE)),
+            hub: true,
+            cofre_hub: None,
+            cadencia_guardados: crate::guardados_hub::CadenciaGuardados::default(),
         }
     }
 }
@@ -279,6 +300,7 @@ pub struct Servidor {
     trabalhadores: Vec<JoinHandle<()>>,
     vigia: Option<JoinHandle<()>>,
     vigia_exe: Option<JoinHandle<()>>,
+    hub: Option<(JoinHandle<()>, Arc<dag_hub::Hub>)>,
 }
 
 impl std::fmt::Debug for Compartilhado {
@@ -457,6 +479,28 @@ impl Servidor {
             }
             None => None,
         };
+        let hub = if cfg.hub {
+            let cofre: Arc<dyn dag_scanner::Cofre> = match &cfg.cofre_hub {
+                Some(c) => Arc::clone(&c.0),
+                None => Arc::new(crate::cofre::cofre_do_catalogo(&cfg.catalogo)),
+            };
+            let hub = Arc::new(dag_hub::Hub::abrir(&cfg.catalogo, cofre));
+            dag_hub::registrar(Arc::clone(&hub));
+            let fonte_hub: Arc<dyn crate::hub::FonteHub> = comp.clone();
+            let fonte = Arc::clone(&fonte_hub);
+            let h = Arc::clone(&hub);
+            let fio = std::thread::Builder::new()
+                .name("dag-agente-hub".into())
+                .spawn(move || crate::hub::rodar(&fonte, &h))
+                .map_err(|e| ErroAgente::es("iniciar thread do Hub", e))?;
+            // Os laços dos Guardados no Hub (Caixa de Entrada, Ações, agenda) ficam soltos: acabam
+            // sozinhos quando o agente encerra, no máximo uma espera longa depois.
+            crate::guardados_hub::iniciar(&fonte_hub, &hub, cfg.cadencia_guardados)
+                .map_err(|e| ErroAgente::es("iniciar os laços dos Guardados no Hub", e))?;
+            Some((fio, hub))
+        } else {
+            None
+        };
         let aceitador = {
             let comp = Arc::clone(&comp);
             std::thread::Builder::new()
@@ -477,6 +521,7 @@ impl Servidor {
             trabalhadores,
             vigia: Some(vigia),
             vigia_exe,
+            hub,
         })
     }
 
@@ -553,6 +598,10 @@ impl Servidor {
                 Ok(()) => {}
                 Err(e) => eprintln!("agente: não consegui registrar o reinício planejado: {e}"),
             }
+        }
+        if let Some((t, hub)) = self.hub.take() {
+            let _ = t.join();
+            dag_hub::desregistrar_se(&hub);
         }
         let fim = Instant::now() + ESPERA_CONEXOES;
         while self.comp.conexoes.load(Ordering::SeqCst) > 0 && Instant::now() < fim {
@@ -835,6 +884,9 @@ fn tipo_do_job(pedido: &Pedido) -> Option<(TipoJob, Vec<String>, Option<i64>)> {
         | Comando::CofreAdicionar { .. } => Some((TipoJob::Conteineres, Vec::new(), None)),
         c if crate::biblioteca::e_trabalho_longo_biblioteca(c) => {
             Some((TipoJob::Biblioteca, Vec::new(), None))
+        }
+        c if crate::guardados::e_trabalho_longo_guardados(c) => {
+            Some((TipoJob::Guardados, Vec::new(), None))
         }
         _ => None,
     }
@@ -1261,6 +1313,49 @@ impl Compartilhado {
             f.controle.cancelar();
         }
         Ok(())
+    }
+}
+
+impl crate::hub::FonteHub for Compartilhado {
+    fn consultar(&self, comando: Comando) -> Option<Resposta> {
+        self.imediato(&Pedido {
+            autor: dag_core::Autor::Cli,
+            comando,
+        })
+    }
+
+    fn executar(&self, comando: Comando) -> Resposta {
+        let pedido = Pedido {
+            autor: dag_core::Autor::Cli,
+            comando,
+        };
+        if let Some(r) = self.imediato(&pedido) {
+            return r;
+        }
+        let (tx, rx) = mpsc::channel();
+        if let Err(r) = self.enfileirar(pedido, tx) {
+            return *r;
+        }
+        while let Ok(s) = rx.recv() {
+            if let Saida::Resposta(r) = s {
+                return *r;
+            }
+        }
+        encerrando()
+    }
+
+    fn jobs(&self) -> Vec<dag_core::JobInfo> {
+        self.registro.jobs()
+    }
+
+    fn chaves(&self) -> Vec<dag_hub::EstadoChave> {
+        vec![crate::hub::chave_varredura(
+            self.controle.estado() == EstadoControle::Pausado,
+        )]
+    }
+
+    fn encerrando(&self) -> bool {
+        self.parar.load(Ordering::SeqCst)
     }
 }
 

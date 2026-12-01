@@ -26,6 +26,9 @@ mod erro;
 mod exibir;
 mod explorar;
 mod finalidade;
+mod guardados;
+mod guardados_hub;
+mod hub;
 pub mod lancar;
 pub mod lixeira;
 pub mod observador;
@@ -58,11 +61,12 @@ pub use cliente::{
 };
 pub use erro::ErroAgente;
 pub use exibir::ExibidorStderr;
+pub use guardados_hub::CadenciaGuardados;
 pub use lancar::{OpcoesLancamento, garantir_agente, localizar_dag, sem_agente_do_ambiente};
 pub use observador::{EventoObservado, Observador, OpcoesObservador};
 pub use parametros::Parametros;
 pub use protocolo::InfoServidor;
-pub use servidor::{ConfigServidor, ReinicioPedido, Servidor, uid_autorizado};
+pub use servidor::{CofreHub, ConfigServidor, ReinicioPedido, Servidor, uid_autorizado};
 pub use trava::GuardaEscritor;
 pub use versao::{
     DetectorTroca, IdentidadeBinario, PoliticaAtualizacao, SituacaoVersao, comparar,

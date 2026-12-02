@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use dag_core::VolumeDescoberto;
 use dag_scanner::{
-    Classificador, ControleScan, DesfechoScan, DirSujo, FastScan, RaizMonitorada, SemClassificacao,
-    reconciliar_diretorios,
+    Classificador, ControleScan, DesfechoScan, DirSujo, EstadoControle, FastScan, RaizMonitorada,
+    SemClassificacao, reconciliar_diretorios,
 };
 use dag_store::Catalogo;
 use dag_store::confianca;
@@ -425,6 +425,16 @@ impl Laco<'_> {
                 self.pendente_fast.extend(0..self.raizes.len());
                 proximo_periodico = self.cfg.reconciliar_a_cada.map(|d| Instant::now() + d);
             }
+            // Varredura pausada (usuário ou Autopausa, ADR 0009/0013): os eventos e lacunas
+            // continuam sendo coletados, mas nada de Fast Scan, lote nem hash até religar.
+            if parar.estado() == EstadoControle::Pausado {
+                // O CHECK da saúde não tem "pausado" (sem migração): fica "ativo", com
+                // heartbeat e backlog (Fast Scans pendentes) à vista.
+                self.estado = "ativo";
+                self.publicar_saude(cat, false)?;
+                self.esperar_pausado();
+                continue;
+            }
             // 3. Fast Scans pendentes.
             if let Some(raiz) = self.pendente_fast.pop_first() {
                 self.fast_scan(cat, parar, raiz)?;
@@ -445,6 +455,17 @@ impl Laco<'_> {
             self.publicar_saude(cat, false)?;
             self.esperar(proximo_periodico);
         }
+    }
+
+    /// Espera curta enquanto a Varredura está pausada: sem girar à toa e sem demorar a
+    /// perceber o fim da pausa ou o cancelamento.
+    fn esperar_pausado(&self) {
+        let e = self.fila.travar();
+        let _ = self
+            .fila
+            .acordar
+            .wait_timeout(e, Duration::from_millis(250))
+            .unwrap_or_else(|p| p.into_inner());
     }
 
     fn esperar(&self, proximo_periodico: Option<Instant>) {

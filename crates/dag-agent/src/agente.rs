@@ -1167,7 +1167,8 @@ impl Agente {
         }
         self.mensagem("monitorando (Ctrl-C para encerrar)...");
         let inicio = Instant::now();
-        let r = monitor.executar(&mut self.catalogo, &self.controle)?;
+        let controle = self.controle_varredura();
+        let r = monitor.executar(&mut self.catalogo, &controle)?;
         Ok(Resposta::MonitorEncerrado {
             resumo: ResumoMonitorInfo {
                 execucao: Some(ExecucaoId(r.execucao_id)),

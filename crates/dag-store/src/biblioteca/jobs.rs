@@ -151,8 +151,9 @@ pub fn enfileirar_job(
 /// erro contém `erro_contem` (sem diferenciar maiúsculas de minúsculas; sem filtro, todos do
 /// estado). Só vale o job mais recente do arquivo, e só se o arquivo não tiver job ativo: nunca
 /// ressuscita job antigo nem duplica. Zera tentativas, erro, etapa e checkpoint (recomeço limpo),
-/// mantém motivo e prioridade e reinicia o aging. Com `simular` só conta. Só mexe em linhas de
-/// `jobs_bibliograficos`; os contadores `biblio_jobs:*` seguem pelos gatilhos. Devolve quantos
+/// mantém motivo e prioridade e reinicia o aging. Também invalida a extração dos arquivos devolvidos
+/// (`extracoes.hash_arquivo = NULL`: deixa de ser vigente e o arquivo é relido; a linha, o resultado
+/// e as sugestões ficam). Com `simular` só conta. Só mexe em linhas do DAG (`jobs_bibliograficos`, `extracoes`); os contadores `biblio_jobs:*` seguem pelos gatilhos. Devolve quantos
 /// jobs voltaram (ou voltariam).
 ///
 /// # Errors
@@ -185,6 +186,16 @@ pub fn reenfileirar_jobs(
         )?;
         return Ok(n as u64);
     }
+    // Invalida (não apaga) a extração dos arquivos devolvidos: sem hash, ela deixa de ser
+    // "vigente" e o worker relê o arquivo. Linha, resultado e sugestões ficam para consulta.
+    conn.execute(
+        &format!(
+            "UPDATE extracoes SET hash_arquivo = NULL
+              WHERE hash_arquivo IS NOT NULL AND file_id IN
+                    (SELECT file_id FROM jobs_bibliograficos WHERE {onde})"
+        ),
+        params![texto, filtro],
+    )?;
     let n = conn.execute(
         &format!(
             "UPDATE jobs_bibliograficos

@@ -762,6 +762,8 @@ impl Agente {
             let mut completo = true;
             for (membro, ex) in &vigentes {
                 match ex.resultado_tipado().ok().flatten() {
+                    // Ferramenta ausente na época: o arquivo precisa ser relido.
+                    Some(r) if r.estado.ferramenta_ausente() => completo = false,
                     Some(r) => itens.push(ItemExtraido {
                         membro: membro.clone(),
                         formato: r.formato,

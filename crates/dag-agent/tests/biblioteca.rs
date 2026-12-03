@@ -575,6 +575,49 @@ fn ca_b11_reprocessar_tres_vezes_reaproveita() {
     assert_eq!(sugestoes(&mut a), pendentes);
 }
 
+/// Troca o estado da extração gravada por `nao_suportado` com o `motivo` dado (como ficou gravada
+/// quando o djvulibre faltava).
+fn simular_extracao_nao_suportada(bd: &Connection, motivo: &str) {
+    let n = bd
+        .execute(
+            "UPDATE extracoes SET estado = 'nao_suportado',
+                    resultado = CAST(json_set(CAST(resultado AS TEXT), '$.estado.estado', 'nao_suportado',
+                                              '$.estado.motivo', ?1) AS BLOB)
+             WHERE compressao = 'nenhuma'",
+            [motivo],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn extracao_de_ferramenta_ausente_nao_e_reaproveitada() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    fs::write(e.m.downloads.join("novo.pdf"), corpo(78, 30_000)).unwrap();
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Novo);
+    let r1 = processar(&mut a);
+    assert_eq!((r1.extraidos, r1.reaproveitados), (1, 0));
+    let bd = Connection::open(&e.m.catalogo).unwrap();
+
+    // Outro "não suportado" (formato) continua sendo reaproveitado.
+    simular_extracao_nao_suportada(&bd, "formato sem suporte");
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Reprocessar);
+    let r = processar(&mut a);
+    assert_eq!(r.extraidos, 0);
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 1);
+
+    // Ferramenta ausente na época: o arquivo é relido.
+    simular_extracao_nao_suportada(&bd, "djvulibre ausente (djvused, djvutxt, ddjvu)");
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Reprocessar);
+    let r = processar(&mut a);
+    assert_eq!(r.extraidos, 1);
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn ca_b13_processo_morto_retoma_do_catalogo() {
     let e = Ambiente::novo();
@@ -2709,6 +2752,7 @@ fn reenfileirar_devolve_so_as_excecoes_filtradas_e_simular_nao_muda_nada() {
     let id = registrar_homologada(&mut a, &e.m);
     sincronizar(&mut a, id);
     enfileirar(&mut a, &e.m.downloads, MotivoFila::Novo);
+    processar(&mut a);
     let bd = Connection::open(&e.m.catalogo).unwrap();
     for (nome, estado, erro) in [
         ("a.pdf", "excecao", "djvulibre ausente"),
@@ -2744,10 +2788,36 @@ fn reenfileirar_devolve_so_as_excecoes_filtradas_e_simular_nao_muda_nada() {
     );
     assert_eq!(fila(&mut a, EstadoFilaInfo::Pendente), 0);
     assert_eq!(fila(&mut a, EstadoFilaInfo::Excecao), 2);
+    let vigentes = |nome: &str| -> i64 {
+        bd.query_row(
+            "SELECT count(*) FROM extracoes WHERE hash_arquivo IS NOT NULL
+               AND file_id IN (SELECT id FROM files WHERE name_display = ?1)",
+            [nome],
+            |l| l.get(0),
+        )
+        .unwrap()
+    };
+    let total_extracoes = |bd: &Connection| -> i64 {
+        bd.query_row("SELECT count(*) FROM extracoes", [], |l| l.get(0))
+            .unwrap()
+    };
+    let (antes_a, antes_b, antes_total) =
+        (vigentes("a.pdf"), vigentes("b.pdf"), total_extracoes(&bd));
+    assert_eq!((antes_a, antes_b), (1, 1));
     let r = reenfileirar(&mut a, EstadoFilaInfo::Excecao, false);
     assert!(
         matches!(&r, Resposta::Ok { mensagem: Some(m) } if m.starts_with("1 ")),
         "{r:?}"
+    );
+    // Só a extração do job devolvido deixa de ser vigente; nada é apagado.
+    assert_eq!(
+        (
+            vigentes("a.pdf"),
+            vigentes("b.pdf"),
+            vigentes("c.pdf"),
+            total_extracoes(&bd)
+        ),
+        (0, 1, 1, antes_total)
     );
     assert_eq!(fila(&mut a, EstadoFilaInfo::Pendente), 1);
     assert_eq!(fila(&mut a, EstadoFilaInfo::Excecao), 1);

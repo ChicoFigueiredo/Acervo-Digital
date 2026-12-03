@@ -1355,6 +1355,45 @@ fn reenfileirar_devolve_so_as_excecoes_que_casam() {
 }
 
 #[test]
+fn reenfileirar_invalida_a_extracao_so_dos_jobs_devolvidos() {
+    let cat = cat();
+    let c = cat.armazem().conexao();
+    let f = arquivos(c, 3);
+    job_em(c, f[0], "excecao", Some("djvulibre ausente"));
+    job_em(c, f[1], "excecao", Some("DRM"));
+    job_em(c, f[2], "concluido", None);
+    for &id in &f {
+        c.execute(
+            "INSERT INTO extracoes (file_id, formato, estado, hash_arquivo, versao_regras, criado_em)
+             VALUES (?1, 'djvu', 'nao_suportado', zeroblob(32), 'v1', 1)",
+            [id],
+        )
+        .unwrap();
+    }
+    let vigente = |id: i64| -> bool {
+        c.query_row(
+            "SELECT hash_arquivo IS NOT NULL FROM extracoes WHERE file_id = ?1",
+            [id],
+            |l| l.get(0),
+        )
+        .unwrap()
+    };
+    // Simular não toca em nada.
+    reenfileirar_jobs(c, EstadoJob::Excecao, Some("djvulibre"), true, 100).unwrap();
+    assert!(f.iter().all(|&id| vigente(id)));
+    assert_eq!(
+        reenfileirar_jobs(c, EstadoJob::Excecao, Some("djvulibre"), false, 100).unwrap(),
+        1
+    );
+    assert_eq!(
+        f.iter().map(|&id| vigente(id)).collect::<Vec<_>>(),
+        [false, true, true]
+    );
+    // A linha da extração continua lá (só deixou de ser vigente).
+    assert_eq!(contar(c, "extracoes"), 3);
+}
+
+#[test]
 fn reenfileirar_simular_nao_altera_nada() {
     let cat = cat();
     let c = cat.armazem().conexao();

@@ -50,8 +50,15 @@ pub fn validador_def_completo(schema: &str, principal: &str) -> Validator {
         "$defs": doc["$defs"].clone(),
         "$ref": format!("#/$defs/{principal}"),
     });
+    // O schema de Envio referencia o de tags pelo $id; registra-o para não buscar na rede.
+    let tags: Value = serde_json::from_str(SCHEMA_TAGS).unwrap();
+    let recurso = jsonschema::Resource::from_contents(tags).unwrap();
     jsonschema::options()
         .should_validate_formats(true)
+        .with_resource(
+            "https://schemas.chico-hub.example.invalid/v1/tags.schema.json",
+            recurso,
+        )
         .build(&s)
         .unwrap()
 }

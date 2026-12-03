@@ -677,10 +677,9 @@ fn video_enviado_pelo_hub_e_transcrito_pela_fila() {
         (d.transcricao == EstadoTranscricao::Pronta).then_some(d)
     });
     assert_eq!(d.midia.as_deref(), Some("arquivo.mp4"));
-    assert_eq!(
-        m.falso.estado_do_envio("share-video-000001").unwrap().0,
-        "confirmed"
-    );
+    esperar("o envio de vídeo ser confirmado", || {
+        (m.falso.estado_do_envio("share-video-000001")?.0 == "confirmed").then_some(())
+    });
 }
 
 #[test]

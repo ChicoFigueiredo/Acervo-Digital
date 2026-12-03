@@ -87,7 +87,18 @@ fn coletar_guardados(f: &dyn FonteHub) -> Option<GuardadosVistos> {
         }) => itens,
         _ => Vec::new(),
     };
-    Some(GuardadosVistos { fila, recentes })
+    let falantes_sugeridos = match guardados(AcaoGuardados::FalantesSugeridos { limite: Some(20) })
+    {
+        Some(Resposta::Guardados {
+            dados: DadosGuardados::FalantesSugeridos { itens },
+        }) => itens,
+        _ => Vec::new(),
+    };
+    Some(GuardadosVistos {
+        fila,
+        recentes,
+        falantes_sugeridos,
+    })
 }
 
 /// Chave **Guardados** (a Pasta dos Guardados existe): rodando ou Pausada pelo Usuário.

@@ -13,6 +13,7 @@ pub mod duplicados;
 pub mod erros;
 pub mod espera;
 pub mod guardados;
+pub mod guardados_falantes;
 pub mod hashes;
 pub mod inventario;
 pub mod lixeira;
@@ -97,6 +98,10 @@ pub const MIGRACOES: &[Migracao] = &[
     Migracao::sql(
         "Guardados do Chico Hub (ADR 0012): origem do texto, instante do envio e envios já gravados",
         include_str!("../migrations/0018_guardados_envios.sql"),
+    ),
+    Migracao::sql(
+        "Falantes (diarização, nomes e embeddings) e Captura da Página dos Guardados (ADR 0015)",
+        include_str!("../migrations/0021_falantes_e_captura.sql"),
     ),
 ];
 

@@ -206,7 +206,8 @@ pub fn tags_conhecidas(conn: &Connection, limite: u32) -> Resultado<Vec<String>>
 }
 
 /// Contagens por estado (sem os removidos). `transcrever` e `sugerir` dizem se o serviço da
-/// etapa existe (sem ele a etapa não conta como pronta). Devolve a fila com `ligado` e `pausada`
+/// etapa existe (sem ele a etapa não conta como pronta); `separar_vozes` e `capturar` valem o
+/// mesmo para os Falantes e a Captura da Página (ADR 0015). Devolve a fila com `ligado` e `pausada`
 /// em falso: quem chama os preenche.
 ///
 /// # Errors
@@ -216,6 +217,8 @@ pub fn contar_fila(
     agora: i64,
     transcrever: bool,
     sugerir: bool,
+    separar_vozes: bool,
+    capturar: bool,
 ) -> Resultado<FilaGuardados> {
     let n = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> Resultado<u32> {
         Ok(conn
@@ -246,6 +249,24 @@ pub fn contar_fila(
          WHERE sugestao_pendente = 1 AND transcricao_estado = 'pronta' AND estado = 'com_midia'",
         &[],
     )?;
+    let falantes = n(
+        "SELECT COUNT(*) FROM guardados
+         WHERE falantes_estado = 'pendente' AND transcricao_estado = 'pronta'
+           AND estado = 'com_midia' AND COALESCE(falantes_proxima, 0) <= ?1",
+        &[&agora],
+    )?;
+    let sugestoes_de_voz = n(
+        "SELECT COUNT(*) FROM guardados
+         WHERE falantes_sugestao_pendente = 1 AND falantes_estado = 'pronta'
+           AND estado <> 'removido'",
+        &[],
+    )?;
+    let capturas = n(
+        "SELECT COUNT(*) FROM guardados
+         WHERE captura_estado = 'pendente' AND estado <> 'removido'
+           AND COALESCE(captura_proxima, 0) <= ?1",
+        &[&agora],
+    )?;
     let proxima_em: Option<i64> = conn.query_row(
         "SELECT MIN(t) FROM (
              SELECT proxima_tentativa AS t FROM guardados
@@ -253,7 +274,15 @@ pub fn contar_fila(
              UNION ALL
              SELECT transcricao_proxima FROM guardados
               WHERE transcricao_estado = 'pendente' AND estado = 'com_midia'
-                AND transcricao_proxima > ?1)",
+                AND transcricao_proxima > ?1
+             UNION ALL
+             SELECT falantes_proxima FROM guardados
+              WHERE falantes_estado = 'pendente' AND estado = 'com_midia'
+                AND falantes_proxima > ?1
+             UNION ALL
+             SELECT captura_proxima FROM guardados
+              WHERE captura_estado = 'pendente' AND estado <> 'removido'
+                AND captura_proxima > ?1)",
         [agora],
         |l| l.get(0),
     )?;
@@ -279,9 +308,29 @@ pub fn contar_fila(
              WHERE s.estado = 'sugerida' AND g.estado <> 'removido'",
             &[],
         )?,
+        falantes_pendentes: n(
+            "SELECT COUNT(*) FROM guardados
+             WHERE falantes_estado = 'pendente' AND transcricao_estado = 'pronta'
+               AND estado = 'com_midia'",
+            &[],
+        )?,
+        com_falantes_sugeridos: n(
+            "SELECT COUNT(DISTINCT s.guardado_id) FROM guardado_falantes_sugeridos s
+             JOIN guardados g ON g.id = s.guardado_id
+             WHERE s.estado = 'sugerido' AND g.estado <> 'removido'",
+            &[],
+        )?,
+        captura_pendente: n(
+            "SELECT COUNT(*) FROM guardados
+             WHERE captura_estado = 'pendente' AND estado <> 'removido'",
+            &[],
+        )?,
         prontos_agora: downloads
             + if transcrever { transcricoes } else { 0 }
-            + if sugerir { sugestoes } else { 0 },
+            + if sugerir { sugestoes } else { 0 }
+            + if separar_vozes { falantes } else { 0 }
+            + sugestoes_de_voz
+            + if capturar { capturas } else { 0 },
         proxima_em,
     })
 }
@@ -738,6 +787,18 @@ pub fn gravar_transcricao(
          WHERE id = ?1",
         params![id, idioma],
     )?;
+    // Transcrição nova: as vozes se separam de novo (ADR 0015); os Falantes antigos não valem.
+    tx.execute("DELETE FROM guardado_falantes WHERE guardado_id = ?1", [id])?;
+    tx.execute(
+        "DELETE FROM guardado_falantes_sugeridos WHERE guardado_id = ?1",
+        [id],
+    )?;
+    tx.execute(
+        "UPDATE guardados SET falantes_estado = 'pendente', falantes_tentativas = 0,
+            falantes_proxima = NULL, falantes_erro = NULL, falantes_sugestao_pendente = 0
+         WHERE id = ?1",
+        [id],
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -856,7 +917,8 @@ pub fn marcar_removido(conn: &Connection, id: i64) -> Resultado<()> {
     tx.execute("DELETE FROM guardados_fts WHERE guardado_id = ?1", [id])?;
     tx.execute(
         "UPDATE guardados SET estado = 'removido', proxima_tentativa = NULL,
-            transcricao_proxima = NULL, sugestao_pendente = 0 WHERE id = ?1",
+            transcricao_proxima = NULL, sugestao_pendente = 0, falantes_proxima = NULL,
+            falantes_sugestao_pendente = 0, captura_proxima = NULL WHERE id = ?1",
         [id],
     )?;
     tx.commit()?;
@@ -870,7 +932,20 @@ pub fn marcar_removido(conn: &Connection, id: i64) -> Resultado<()> {
 /// # Errors
 /// Falha do SQLite.
 pub fn reindexar_texto(conn: &Connection, id: i64) -> Resultado<()> {
-    let tx = conn.unchecked_transaction()?;
+    // SAVEPOINT (e não transação): pode ser chamada de dentro de outra transação.
+    conn.execute_batch("SAVEPOINT txt")?;
+    match reindexar_texto_interno(conn, id) {
+        Ok(()) => conn.execute_batch("RELEASE txt")?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO txt; RELEASE txt");
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+fn reindexar_texto_interno(conn: &Connection, id: i64) -> Resultado<()> {
+    let tx = conn;
     tx.execute(
         "DELETE FROM guardados_fts WHERE guardado_id = ?1 AND origem <> 'transcricao'",
         [id],
@@ -881,11 +956,13 @@ pub fn reindexar_texto(conn: &Connection, id: i64) -> Resultado<()> {
         |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
     )?;
     if estado != "removido" {
-        let tags = tags_de(&tx, id)?.join(" ");
+        let tags = tags_de(tx, id)?.join(" ");
+        let pagina = crate::guardados_falantes::texto_para_indice(tx, id)?;
         for (origem, conteudo) in [
             ("titulo", titulo.unwrap_or_default()),
             ("texto", texto),
             ("tags", tags),
+            ("pagina", pagina),
         ] {
             if !conteudo.trim().is_empty() {
                 tx.execute(
@@ -896,7 +973,6 @@ pub fn reindexar_texto(conn: &Connection, id: i64) -> Resultado<()> {
             }
         }
     }
-    tx.commit()?;
     Ok(())
 }
 

@@ -23,6 +23,7 @@ dag-scanner = { path = "crates/dag-scanner" }
 dag-store = { path = "crates/dag-store" }
 # Bancada fixada em commit (decisão do grilling de 23/11/2026). Atualizar = trocar o rev.
 bancada-armazem = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "ae735f9" }
+bancada-navegador = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "ae735f9" }
 bancada-casca = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "ae735f9" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

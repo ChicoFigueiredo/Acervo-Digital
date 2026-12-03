@@ -12,9 +12,10 @@ use std::sync::Arc;
 
 use dag_core::{AcaoGuardados, Comando, DadosGuardados, Resposta};
 use dag_guardados::servico::{CHAVE_GUARDADOS, CHAVE_IA};
-use dag_guardados::{Cifrador, Config, Dependencias, Lixeira, Servico};
+use dag_guardados::{Cifrador, Config, Dependencias, Estagios, Lixeira, Servico};
 use dag_scanner::Cofre;
 use dag_store::guardados as db;
+use dag_store::guardados_falantes as vozes;
 use dag_store::lixeira::{Candidato, SituacaoMarca};
 
 use crate::agente::{Agente, agora};
@@ -42,6 +43,9 @@ pub(crate) fn somente_leitura_guardados(c: &Comando) -> bool {
                 | AcaoGuardados::Alertas
                 | AcaoGuardados::Fila
                 | AcaoGuardados::TagsConhecidas
+                | AcaoGuardados::FalantesListar { .. }
+                | AcaoGuardados::FalantesSugeridos { .. }
+                | AcaoGuardados::Captura { .. }
         }
     )
 }
@@ -148,6 +152,13 @@ impl Lixeira for LixeiraDoVolume {
     }
 }
 
+fn lista_de_falantes(v: &[(String, String)]) -> String {
+    v.iter()
+        .map(|(r, n)| format!("{r} = {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl Agente {
     /// Dependências reais dos Guardados, a partir da configuração.
     fn dependencias_guardados(&self, cfg: &Config) -> Result<Dependencias, ErroAgente> {
@@ -216,8 +227,14 @@ impl Agente {
                 let cfg = Config::ler(conn)?;
                 let pausada = !db::chave_liberada(conn, CHAVE_GUARDADOS)?;
                 let ia_livre = cfg.ia_modelo.is_some() && db::chave_liberada(conn, CHAVE_IA)?;
-                let mut fila =
-                    db::contar_fila(conn, agora, cfg.transcricao_url.is_some(), ia_livre)?;
+                let mut fila = db::contar_fila(
+                    conn,
+                    agora,
+                    cfg.transcricao_url.is_some(),
+                    ia_livre,
+                    cfg.diarizacao_url.is_some(),
+                    Estagios::captura_possivel(&cfg),
+                )?;
                 fila.ligado = cfg.ligado();
                 fila.pausada = pausada;
                 if !fila.ligado || pausada {
@@ -231,6 +248,27 @@ impl Agente {
             AcaoGuardados::Alertas => dados(DadosGuardados::Alertas {
                 alertas: db::alertas_abertos(conn)?,
             }),
+            AcaoGuardados::FalantesListar { id } => {
+                let estado = vozes::estado_falantes(conn, id)?.ok_or_else(|| {
+                    ErroAgente::NaoEncontrado(format!("Guardado {id} não existe"))
+                })?;
+                dados(DadosGuardados::Falantes {
+                    guardado_id: id,
+                    estado,
+                    falantes: vozes::listar_falantes(conn, id)?,
+                })
+            }
+            AcaoGuardados::FalantesSugeridos { limite } => {
+                dados(DadosGuardados::FalantesSugeridos {
+                    itens: vozes::sugestoes_pendentes(conn, limite.unwrap_or(50).clamp(1, 500))?,
+                })
+            }
+            AcaoGuardados::Captura { id } => {
+                let captura = vozes::captura_info(conn, id)?.ok_or_else(|| {
+                    ErroAgente::NaoEncontrado(format!("Guardado {id} não existe"))
+                })?;
+                dados(DadosGuardados::Captura { captura })
+            }
             AcaoGuardados::Chave { pausada } => {
                 db::definir_chave(conn, CHAVE_GUARDADOS, pausada)?;
                 ok(if pausada {
@@ -253,7 +291,9 @@ impl Agente {
                     return Err(dag_guardados::ErroGuardados::Desligado.into());
                 }
                 let deps = self.dependencias_guardados(&cfg)?;
-                let s = Servico::novo(self.catalogo.armazem().conexao(), cfg, deps)?;
+                let estagios = Estagios::da_config(&cfg);
+                let s = Servico::novo(self.catalogo.armazem().conexao(), cfg, deps)?
+                    .com_estagios(estagios);
                 Self::guardados_com_servico(&s, outra, agora)
             }
         }
@@ -307,6 +347,22 @@ impl Agente {
             AcaoGuardados::TagsRecusar { id, tags } => {
                 let v = s.recusar_tags(id, &tags, agora)?;
                 ok(format!("Recusadas: {}", v.join(", ")))
+            }
+            AcaoGuardados::FalantesNomear { id, rotulo, nome } => {
+                s.nomear_falante(id, &rotulo, &nome, agora)?;
+                ok(if nome.trim().is_empty() {
+                    format!("{rotulo} do Guardado {id} ficou sem nome")
+                } else {
+                    format!("{rotulo} do Guardado {id} agora é {}", nome.trim())
+                })
+            }
+            AcaoGuardados::FalantesAceitar { id, rotulos, nome } => {
+                let v = s.aceitar_falantes(id, &rotulos, nome.as_deref(), agora)?;
+                ok(format!("Aceitos: {}", lista_de_falantes(&v)))
+            }
+            AcaoGuardados::FalantesRecusar { id, rotulos, nome } => {
+                let v = s.recusar_falantes(id, &rotulos, nome.as_deref(), agora)?;
+                ok(format!("Recusados: {}", lista_de_falantes(&v)))
             }
             AcaoGuardados::Processar { limite } => dados(DadosGuardados::Processado {
                 resumo: s.processar(agora, limite.unwrap_or(20).clamp(1, 1000))?,

@@ -6,8 +6,9 @@
 //! * Toda escrita cai dentro de `<raiz>/<subpasta>/`, onde `<subpasta>` é um nome simples (sem
 //!   `/`, sem `..`), é pasta de verdade e não link simbólico. Não há como pedir um caminho
 //!   arbitrário.
-//! * Só se grava [`ARQUIVOS_GRAVAVEIS`] (metadados e Transcrição). Mídia nunca é criada,
-//!   sobrescrita nem apagada aqui: quem a escreve é o yt-dlp, com `cwd` na subpasta.
+//! * Só se grava [`ARQUIVOS_GRAVAVEIS`] (metadados, Transcrição e Captura da Página) e as fotos
+//!   `imagem-NN.<ext>` da Captura. Mídia nunca é criada, sobrescrita nem apagada aqui: quem a
+//!   escreve é o yt-dlp, com `cwd` na subpasta.
 //! * Reescrever os metadados é atômico (arquivo temporário vizinho e `rename`).
 //! * Nada aqui apaga arquivo.
 
@@ -17,8 +18,43 @@ use std::path::{Path, PathBuf};
 
 use crate::erro::{ErroGuardados, Resultado};
 
-/// Arquivos que o DAG escreve dentro da subpasta de um Guardado.
-pub const ARQUIVOS_GRAVAVEIS: [&str; 3] = ["metadados.json", "transcricao.json", "transcricao.txt"];
+/// Arquivos que o DAG escreve dentro da subpasta de um Guardado: os metadados, a Transcrição e a
+/// Captura da Página (imagem da página inteira, HTML, texto legível e comentários visíveis).
+pub const ARQUIVOS_GRAVAVEIS: [&str; 7] = [
+    "metadados.json",
+    "transcricao.json",
+    "transcricao.txt",
+    "captura.png",
+    "captura.html",
+    "captura.txt",
+    "comentarios.txt",
+];
+
+/// Extensões das fotos do post guardadas pela Captura.
+pub const EXTENSOES_DE_IMAGEM: [&str; 4] = ["jpg", "png", "webp", "gif"];
+
+/// Nome de foto da Captura: `imagem-NN.<ext>` (NN de 01 a 99).
+#[must_use]
+pub fn nome_de_imagem(indice: u32, extensao: &str) -> Option<String> {
+    if (1..=99).contains(&indice) && EXTENSOES_DE_IMAGEM.contains(&extensao) {
+        Some(format!("imagem-{indice:02}.{extensao}"))
+    } else {
+        None
+    }
+}
+
+fn e_imagem_da_captura(arquivo: &str) -> bool {
+    let Some((base, ext)) = arquivo.rsplit_once('.') else {
+        return false;
+    };
+    let Some(n) = base.strip_prefix("imagem-") else {
+        return false;
+    };
+    EXTENSOES_DE_IMAGEM.contains(&ext)
+        && n.len() == 2
+        && n.bytes().all(|b| b.is_ascii_digit())
+        && n != "00"
+}
 
 /// A Pasta dos Guardados aberta.
 #[derive(Debug, Clone)]
@@ -116,9 +152,9 @@ impl PastaDosGuardados {
     /// # Errors
     /// [`ErroGuardados::Pasta`] se o arquivo não for da lista ou a subpasta for inválida; E/S.
     pub fn gravar(&self, subpasta: &str, arquivo: &str, bytes: &[u8]) -> Resultado<()> {
-        if !ARQUIVOS_GRAVAVEIS.contains(&arquivo) {
+        if !(ARQUIVOS_GRAVAVEIS.contains(&arquivo) || e_imagem_da_captura(arquivo)) {
             return Err(ErroGuardados::Pasta(format!(
-                "o DAG só escreve {ARQUIVOS_GRAVAVEIS:?} na Pasta dos Guardados, não {arquivo:?}"
+                "o DAG só escreve {ARQUIVOS_GRAVAVEIS:?} (e imagem-NN.<ext>) na Pasta dos Guardados, não {arquivo:?}"
             )));
         }
         let dir = self.garantir_subpasta(subpasta)?;
@@ -201,6 +237,38 @@ mod testes {
             assert!(p.gravar(sub, arq, b"x").is_err(), "{sub}/{arq}");
         }
         assert!(!t.path().join("fora.json").exists());
+    }
+
+    #[test]
+    fn grava_a_captura_e_as_fotos_mas_so_com_nome_certo() {
+        let t = tempfile::tempdir().unwrap();
+        let raiz = t.path().join("guardados");
+        let p = PastaDosGuardados::abrir(&raiz).unwrap();
+        for a in [
+            "captura.png",
+            "captura.html",
+            "captura.txt",
+            "comentarios.txt",
+        ] {
+            p.gravar("000002-instagram", a, b"x").unwrap();
+        }
+        let foto = nome_de_imagem(3, "jpg").unwrap();
+        assert_eq!(foto, "imagem-03.jpg");
+        p.gravar("000002-instagram", &foto, b"jpg").unwrap();
+        assert!(nome_de_imagem(0, "jpg").is_none());
+        assert!(nome_de_imagem(100, "jpg").is_none());
+        assert!(nome_de_imagem(1, "exe").is_none());
+        for ruim in [
+            "imagem-3.jpg",
+            "imagem-00.jpg",
+            "imagem-001.jpg",
+            "imagem-01.exe",
+            "imagem-01.jpg/../x",
+            "midia.mp4",
+            "imagem-aa.png",
+        ] {
+            assert!(p.gravar("000002-instagram", ruim, b"x").is_err(), "{ruim}");
+        }
     }
 
     #[test]

@@ -123,6 +123,11 @@ pub fn rotulo_origem(o: OrigemAchado) -> &'static str {
         OrigemAchado::Titulo => "título",
         OrigemAchado::Texto => "texto",
         OrigemAchado::Tags => "tags",
+        OrigemAchado::Autor => "autor",
+        OrigemAchado::Descricao => "descrição",
+        OrigemAchado::Hashtags => "hashtags",
+        OrigemAchado::Documento => "documento",
+        OrigemAchado::Ocr => "texto da foto",
     }
 }
 
@@ -427,6 +432,11 @@ pub fn metadados(d: &Detalhe) -> Vec<CampoMeta> {
     };
     p("Plataforma", Some(rotulo_plataforma(&i.plataforma)));
     p("Autor", i.autor.clone());
+    let det = i.detalhes.as_ref();
+    let autor = det.and_then(|x| x.autor.as_ref());
+    p("Usuário", autor.and_then(|a| a.usuario.clone()));
+    p("Canal", autor.and_then(|a| a.canal.clone()));
+    p("Endereço do canal", autor.and_then(|a| a.canal_url.clone()));
     p("Duração", i.duracao_s.map(|s| minutagem(Some(s))));
     p(
         "Publicado em",
@@ -443,6 +453,67 @@ pub fn metadados(d: &Detalhe) -> Vec<CampoMeta> {
     p(
         "Origem do texto",
         i.origem_texto.as_deref().map(rotulo_origem_texto),
+    );
+    p("Descrição", det.and_then(|x| x.descricao.clone()));
+    p(
+        "Hashtags",
+        det.filter(|x| !x.hashtags.is_empty()).map(|x| {
+            x.hashtags
+                .iter()
+                .map(|h| format!("#{h}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }),
+    );
+    p(
+        "Id na plataforma",
+        det.and_then(|x| x.id_plataforma.clone()),
+    );
+    p(
+        "Visualizações",
+        det.and_then(|x| x.visualizacoes).map(|n| n.to_string()),
+    );
+    p(
+        "Curtidas",
+        det.and_then(|x| x.curtidas).map(|n| n.to_string()),
+    );
+    p(
+        "Comentários",
+        det.and_then(|x| x.comentarios).map(|n| n.to_string()),
+    );
+    p(
+        "Legendas",
+        det.filter(|x| !x.legendas.is_empty()).map(|x| {
+            x.legendas
+                .iter()
+                .map(|l| {
+                    if l.automatica {
+                        format!("{} (automática)", l.idioma)
+                    } else {
+                        l.idioma.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        }),
+    );
+    if let Some(a) = &i.arquivo {
+        p("Nome original", Some(a.nome.clone()));
+        p("Tipo do arquivo", Some(a.mime.clone()));
+        p("Tamanho", Some(format!("{} bytes", a.tamanho)));
+        p("SHA-256", Some(a.sha256.clone()));
+    }
+    p(
+        "Foto tirada em",
+        i.capturado_em.map(|s| crate::formato::data_s(Some(s))),
+    );
+    p("Texto da foto (OCR)", i.ocr_texto.clone());
+    p(
+        "Texto do PDF",
+        match i.extracao {
+            dag_core::guardados::EstadoExtracao::NaoSeAplica => None,
+            e => Some(e.como_texto().replace('_', " ")),
+        },
     );
     p("Pasta", i.pasta.clone());
     p("Arquivo", i.midia.clone());
@@ -715,6 +786,11 @@ mod testes {
             causa_erro: None,
             origem_texto: None,
             compartilhado_em: None,
+            detalhes: None,
+            arquivo: None,
+            ocr_texto: None,
+            capturado_em: None,
+            extracao: dag_core::guardados::EstadoExtracao::NaoSeAplica,
         }
     }
 
@@ -994,6 +1070,60 @@ mod testes {
         assert_eq!(tem("Origem do texto"), Some("voz (celular)"));
         assert_eq!(tem("Autor"), None);
         assert_eq!(tem("Último erro"), None);
+    }
+
+    #[test]
+    fn metadados_incluem_autor_detalhes_arquivo_e_extracao() {
+        use dag_core::guardados::{
+            ArquivoGuardado, AutorInfo, DetalhesPlataforma, EstadoExtracao, LegendaInfo,
+        };
+        let mut i = info(1, EstadoGuardado::ComMidia, EstadoTranscricao::Pronta);
+        i.detalhes = Some(DetalhesPlataforma {
+            autor: Some(AutorInfo {
+                id: 1,
+                nome: Some("Autora".into()),
+                usuario: Some("@autora".into()),
+                canal: Some("Canal A".into()),
+                canal_url: Some("https://exemplo.com/c".into()),
+            }),
+            descricao: Some("uma descrição".into()),
+            hashtags: vec!["rust".into(), "aula".into()],
+            id_plataforma: Some("abc".into()),
+            visualizacoes: Some(10),
+            curtidas: Some(2),
+            comentarios: Some(1),
+            legendas: vec![
+                LegendaInfo {
+                    idioma: "pt".into(),
+                    automatica: false,
+                },
+                LegendaInfo {
+                    idioma: "en".into(),
+                    automatica: true,
+                },
+            ],
+        });
+        i.arquivo = Some(ArquivoGuardado {
+            nome: "a.pdf".into(),
+            mime: "application/pdf".into(),
+            tamanho: 42,
+            sha256: "ff".into(),
+        });
+        i.extracao = EstadoExtracao::Pronta;
+        let d = Detalhe {
+            info: i,
+            segmentos: vec![],
+            raiz: None,
+        };
+        let m = metadados(&d);
+        let tem = |r: &str| m.iter().find(|c| c.rotulo == r).map(|c| c.valor.as_str());
+        assert_eq!(tem("Usuário"), Some("@autora"));
+        assert_eq!(tem("Canal"), Some("Canal A"));
+        assert_eq!(tem("Hashtags"), Some("#rust #aula"));
+        assert_eq!(tem("Visualizações"), Some("10"));
+        assert_eq!(tem("Legendas"), Some("pt, en (automática)"));
+        assert_eq!(tem("Nome original"), Some("a.pdf"));
+        assert_eq!(tem("Texto do PDF"), Some("pronta"));
     }
 
     #[test]

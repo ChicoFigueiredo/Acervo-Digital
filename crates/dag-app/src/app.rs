@@ -112,6 +112,8 @@ pub enum Proposito {
     LixeiraMover,
     /// Restaurar da Lixeira.
     LixeiraRestaurar,
+    /// Aceitar ou recusar Tag Sugerida de um Guardado.
+    Guardados,
     /// Pedido da seção Biblioteca (consulta, escrita ou trabalho).
     Biblioteca(paginas::biblioteca::PropBib),
 }
@@ -327,6 +329,7 @@ pub struct AppDag {
     pub analise: analise::Estado,
     pub duplicados: duplicados::Estado,
     pub lixeira: crate::lixeira::Estado,
+    pub guardados: crate::guardados::Estado,
     pub fila: fila::Estado,
     pub configuracoes: configuracoes::Estado,
     /// Seção Biblioteca (Curadoria Bibliográfica).
@@ -407,6 +410,7 @@ impl AppDag {
             varredura: varredura::Estado::default(),
             explorador: explorador::Estado::default(),
             lixeira: crate::lixeira::Estado::default(),
+            guardados: crate::guardados::Estado::default(),
             analise: analise::Estado::default(),
             duplicados: duplicados::Estado::default(),
             fila: fila::Estado::default(),
@@ -1116,6 +1120,12 @@ impl AppDag {
                     self.invalidar();
                 }
             }
+            Resposta::Guardados { dados } => {
+                if let dag_core::DadosGuardados::Ok { mensagem } = dados {
+                    self.notificar("Guardados", Tom::Sucesso, mensagem);
+                }
+                self.invalidar();
+            }
             Resposta::Ok { mensagem } => {
                 if let Some(m) = mensagem {
                     self.notificar("Agente", Tom::Sucesso, m);
@@ -1246,6 +1256,12 @@ impl AppDag {
                 .selecionada
                 .is_none()
                 .then(|| "Selecione uma pasta".to_string()),
+            "guardados.abrir_link" => self
+                .guardados
+                .selecionado
+                .is_none()
+                .then(|| "Escolha um Guardado na lista".to_string()),
+            "guardados.abrir_video" => self.guardados.motivo_sem_video(),
             "duplicados.reconstruir" => m(self.motivo_sem_escrita()),
             "duplicados.copia_principal"
             | "duplicados.marcar_backup"
@@ -1325,7 +1341,13 @@ impl AppDag {
                     Proposito::LixeiraRestaurar,
                 );
             }
-            "lixeira.atualizar" => self.invalidar(),
+            "lixeira.atualizar" | "guardados.atualizar" => self.invalidar(),
+            "guardados.abrir_link" => {
+                if let Some(url) = self.guardados.url_selecionada() {
+                    paginas::guardados::abrir_link(self, &url);
+                }
+            }
+            "guardados.abrir_video" => paginas::guardados::abrir_video(self, 0.0),
             "lixeira.sobre" => self.notificar_com_detalhes(
                 "Lixeira",
                 Tom::Info,
@@ -1931,13 +1953,14 @@ mod testes {
 
     /// Abas fixas, na ordem; depois vêm as contextuais (uma por página que não é Início).
     const ABAS_FIXAS: [&str; 4] = ["Início", "Catálogo", "Biblioteca", "Exibir"];
-    const ABAS_CONTEXTUAIS: [&str; 9] = [
+    const ABAS_CONTEXTUAIS: [&str; 10] = [
         "Discos",
         "Varredura",
         "Explorador",
         "Análise",
         "Duplicados",
         "Lixeira",
+        "Guardados",
         "Fila de Serviço",
         "Monitoramento",
         "Configurações",

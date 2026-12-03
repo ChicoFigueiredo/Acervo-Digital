@@ -239,6 +239,22 @@ _Avoid_: legenda, resumo
 O link ou arquivo que o usuário compartilha pelo Chico Hub para virar **Guardado**, com **Tags** e texto. Fica na **Caixa de Entrada** do Hub, sem prazo, até o DAG gravá-lo e confirmar (ou recusá-lo com um motivo).
 _Avoid_: share, post
 
+**Captura da Página**:
+O retrato da página de origem de um **Guardado** feito pelo navegador do DAG no momento do arquivamento: imagem da tela, texto, comentários visíveis e fotos. Feita para todo link, com ou sem vídeo.
+_Avoid_: scraping, print, snapshot
+
+**Falante**:
+Uma voz distinta dentro da **Transcrição** de um **Guardado** ("Falante 1", "Falante 2"), que o usuário pode nomear. Cada trecho da **Transcrição** pertence a um **Falante**.
+_Avoid_: locutor, speaker, usuário (o autor do post é o **Autor**, não um **Falante**)
+
+**Falante Sugerido**:
+Nome que o DAG propõe para um **Falante** porque a mesma voz já foi nomeada em outro **Guardado**. Só vale depois que o usuário aceita, como a **Tag Sugerida**.
+_Avoid_: reconhecimento automático
+
+**Autor**:
+Quem publicou o link de origem de um **Guardado** (canal, perfil, @). Pode não ser nenhum dos **Falantes**.
+_Avoid_: usuário, dono, uploader
+
 **Caixa de Entrada**:
 A fila durável de **Envios** no Gateway do Chico Hub. O DAG a consome por conta própria e só confirma um **Envio** depois de gravar o **Guardado**; a entrega é "pelo menos uma vez", e reentregar o mesmo **Envio** não duplica nada.
 _Avoid_: inbox, fila de compartilhamento
@@ -283,3 +299,17 @@ _Avoid_: inbox, fila de compartilhamento
 - "backup verificado" na spec da Fase B é a **Cobertura**; "lixeira" é a **Lixeira do Volume**.
 - "text-to-speech" foi dito para falar e ver o texto escrito; isso é ditado (fala vira texto). Leitura em voz alta não está no escopo.
 - "biblioteca de utilidades/assets" foi usado para os vídeos guardados; o termo é **Guardados**, porque **Biblioteca** já é a dos livros.
+
+### Acesso pelo app
+
+**Aparelho Pareado**:
+Celular ou tablet que o usuário autorizou uma vez no DAG para buscar e abrir arquivos do acervo; tem chave própria e pode ser revogado sozinho.
+_Avoid_: dispositivo (o termo **Dispositivo Físico** é dos discos), cliente
+
+**Raiz Privada**:
+**Raiz** marcada pelo usuário para nunca ser aberta fora do computador: seus **Arquivos** não aparecem na busca do app nem podem ser abertos por um **Aparelho Pareado**.
+_Avoid_: pasta oculta, pasta secreta
+
+**Busca do Acervo**:
+A pesquisa de texto livre do app que cobre, de uma vez, os **Guardados**, os livros da **Biblioteca** e o nome e a pasta de todos os **Arquivos** fora de **Raízes Privadas**.
+_Avoid_: pesquisa global, search

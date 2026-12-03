@@ -322,6 +322,11 @@ impl Agente {
                 cursor,
             } => self.fila_biblioteca(estado, limite, cursor.as_deref()),
             Comando::BibliotecaPriorizar { criterio } => self.priorizar_biblioteca(criterio),
+            Comando::BibliotecaReenfileirar {
+                estado,
+                erro_contem,
+                simular,
+            } => self.reenfileirar_jobs_biblioteca(estado, erro_contem.as_deref(), simular),
             Comando::BibliotecaProcessar { limite, ia } => self.processar_biblioteca(limite, ia),
             Comando::BibliotecaRevisao { limite, cursor } => {
                 self.revisao_biblioteca(limite, cursor.as_deref())
@@ -382,6 +387,7 @@ pub(crate) fn e_biblioteca(c: &Comando) -> bool {
             | Comando::BibliotecaEnfileirar { .. }
             | Comando::BibliotecaFila { .. }
             | Comando::BibliotecaPriorizar { .. }
+            | Comando::BibliotecaReenfileirar { .. }
             | Comando::BibliotecaProcessar { .. }
             | Comando::BibliotecaRevisao { .. }
             | Comando::BibliotecaDecidir { .. }

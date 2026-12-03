@@ -2699,6 +2699,65 @@ fn priorizar_por_tamanho_poe_o_maior_na_frente_mesmo_com_espera_menor() {
 }
 
 #[test]
+fn reenfileirar_devolve_so_as_excecoes_filtradas_e_simular_nao_muda_nada() {
+    let e = Ambiente::novo();
+    fs::write(e.m.downloads.join("a.pdf"), corpo(51, 20_000)).unwrap();
+    fs::write(e.m.downloads.join("b.pdf"), corpo(52, 30_000)).unwrap();
+    fs::write(e.m.downloads.join("c.pdf"), corpo(53, 40_000)).unwrap();
+    let mut a = e.agente(Autor::Gui);
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Novo);
+    let bd = Connection::open(&e.m.catalogo).unwrap();
+    for (nome, estado, erro) in [
+        ("a.pdf", "excecao", "djvulibre ausente"),
+        ("b.pdf", "excecao", "DRM"),
+        ("c.pdf", "concluido", ""),
+    ] {
+        bd.execute(
+            "UPDATE jobs_bibliograficos SET estado = ?2, erro = nullif(?3, '')
+             WHERE file_id IN (SELECT id FROM files WHERE name_display = ?1)",
+            rusqlite::params![nome, estado, erro],
+        )
+        .unwrap();
+    }
+    let fila = |a: &mut Agente, estado| match bib(a.executar(Comando::BibliotecaFila {
+        estado: Some(estado),
+        limite: None,
+        cursor: None,
+    })) {
+        DadosBiblioteca::Fila { itens, .. } => itens.len(),
+        d => panic!("{d:?}"),
+    };
+    let reenfileirar = |a: &mut Agente, estado, simular| {
+        a.executar(Comando::BibliotecaReenfileirar {
+            estado,
+            erro_contem: Some("DjVuLibre".into()),
+            simular,
+        })
+    };
+    let r = reenfileirar(&mut a, EstadoFilaInfo::Excecao, true);
+    assert!(
+        matches!(&r, Resposta::Ok { mensagem: Some(m) } if m.starts_with("1 ")),
+        "{r:?}"
+    );
+    assert_eq!(fila(&mut a, EstadoFilaInfo::Pendente), 0);
+    assert_eq!(fila(&mut a, EstadoFilaInfo::Excecao), 2);
+    let r = reenfileirar(&mut a, EstadoFilaInfo::Excecao, false);
+    assert!(
+        matches!(&r, Resposta::Ok { mensagem: Some(m) } if m.starts_with("1 ")),
+        "{r:?}"
+    );
+    assert_eq!(fila(&mut a, EstadoFilaInfo::Pendente), 1);
+    assert_eq!(fila(&mut a, EstadoFilaInfo::Excecao), 1);
+    assert_eq!(fila(&mut a, EstadoFilaInfo::Concluido), 1);
+    // Estado que não se reenfileira é recusado.
+    let r = reenfileirar(&mut a, EstadoFilaInfo::Concluido, false);
+    assert!(matches!(r, Resposta::Erro { .. }), "{r:?}");
+}
+
+#[test]
 fn copias_identicas_na_mesma_rodada_extraem_uma_vez_so() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let e = Ambiente::novo();

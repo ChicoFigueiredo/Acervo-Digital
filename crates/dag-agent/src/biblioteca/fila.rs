@@ -246,6 +246,37 @@ impl Agente {
         })
     }
 
+    pub(super) fn reenfileirar_jobs_biblioteca(
+        &mut self,
+        estado: EstadoFilaInfo,
+        erro_contem: Option<&str>,
+        simular: bool,
+    ) -> Result<Resposta, ErroAgente> {
+        if !matches!(estado, EstadoFilaInfo::Excecao | EstadoFilaInfo::Falhou) {
+            return Err(ErroAgente::biblio(
+                "estado_nao_reenfileiravel",
+                "só jobs em exceção ou falhos podem ser reenfileirados",
+            ));
+        }
+        let agora = self.agora_biblio();
+        let tx = self.tx_imediata()?;
+        let n = store::reenfileirar_jobs(&tx, estado_store(estado), erro_contem, simular, agora)?;
+        tx.commit()?;
+        let nome = if matches!(estado, EstadoFilaInfo::Excecao) {
+            "exceção"
+        } else {
+            "falho"
+        };
+        let mensagem = if simular {
+            format!("{n} job(s) em {nome} voltariam à fila (simulação: nada foi alterado)")
+        } else {
+            format!("{n} job(s) em {nome} voltaram à fila (pendentes)")
+        };
+        Ok(Resposta::Ok {
+            mensagem: Some(mensagem),
+        })
+    }
+
     pub(super) fn fila_biblioteca(
         &mut self,
         estado: Option<EstadoFilaInfo>,

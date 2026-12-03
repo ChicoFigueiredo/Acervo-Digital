@@ -384,6 +384,15 @@ pub enum Comando {
     BibliotecaPriorizar {
         criterio: CriterioPrioridade,
     },
+    /// Devolve à fila só os jobs em `estado` (`excecao` ou `falhou`) cujo erro contém
+    /// `erro_contem`; `simular` só conta. Só mexe no estado dos jobs, nunca nos arquivos.
+    BibliotecaReenfileirar {
+        estado: EstadoFilaInfo,
+        #[serde(default)]
+        erro_contem: Option<String>,
+        #[serde(default)]
+        simular: bool,
+    },
     /// Processa a fila (job longo, pausável, cancelável, retomável). `ia`: consulta a IA local
     /// quando configurada.
     BibliotecaProcessar {
@@ -1085,6 +1094,11 @@ mod tests {
             Comando::BibliotecaSessao { horas: Some(12) },
             Comando::BibliotecaPriorizar {
                 criterio: CriterioPrioridade::Tamanho,
+            },
+            Comando::BibliotecaReenfileirar {
+                estado: EstadoFilaInfo::Excecao,
+                erro_contem: Some("djvulibre".into()),
+                simular: true,
             },
         ] {
             ida_e_volta(&c);

@@ -1265,3 +1265,130 @@ fn carga_100_mil_entradas_bibliograficas() {
          página no fim {t_fim:?}"
     );
 }
+
+/// Cria um job por arquivo e o leva ao estado pedido (`excecao` com `erro`, `falhou`, `concluido`).
+fn job_em(c: &Connection, file_id: i64, estado: &str, erro: Option<&str>) -> i64 {
+    let j = enfileirar_job(c, file_id, MotivoJob::Novo, 5, Some("v1"), 10)
+        .unwrap()
+        .id();
+    c.execute(
+        "UPDATE jobs_bibliograficos SET estado = ?2, erro = ?3, tentativas = 3, etapa = 'ocr',
+                checkpoint_json = '{}', concluido_em = 20 WHERE id = ?1",
+        rusqlite::params![j, estado, erro],
+    )
+    .unwrap();
+    j
+}
+
+fn estado_do(c: &Connection, id: i64) -> String {
+    c.query_row(
+        "SELECT estado FROM jobs_bibliograficos WHERE id = ?1",
+        [id],
+        |l| l.get(0),
+    )
+    .unwrap()
+}
+
+fn fotografia(c: &Connection) -> Vec<String> {
+    c.prepare("SELECT id || estado || coalesce(erro,'') || tentativas FROM jobs_bibliograficos ORDER BY id")
+        .unwrap()
+        .query_map([], |l| l.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn reenfileirar_devolve_so_as_excecoes_que_casam() {
+    let cat = cat();
+    let c = cat.armazem().conexao();
+    let f = arquivos(c, 6);
+    let a = job_em(
+        c,
+        f[0],
+        "excecao",
+        Some("djvulibre ausente: instale djvulibre-bin"),
+    );
+    let b = job_em(c, f[1], "excecao", Some("DJVULIBRE não encontrado"));
+    let outra = job_em(c, f[2], "excecao", Some("DRM"));
+    let feito = job_em(c, f[3], "concluido", None);
+    let falho = job_em(c, f[4], "falhou", Some("djvulibre"));
+    let ativo_antes = job_em(c, f[5], "excecao", Some("djvulibre"));
+    // O arquivo 5 já ganhou um job novo (ativo): o antigo não pode voltar nem duplicar.
+    let ativo = enfileirar_job(c, f[5], MotivoJob::Reprocessar, 1, None, 30)
+        .unwrap()
+        .id();
+    let antes = contagem_jobs(c).unwrap();
+    assert_eq!((antes.excecoes, antes.pendentes), (4, 1));
+
+    let n = reenfileirar_jobs(c, EstadoJob::Excecao, Some("djvulibre"), false, 100).unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(estado_do(c, a), "pendente");
+    assert_eq!(estado_do(c, b), "pendente");
+    assert_eq!(estado_do(c, outra), "excecao");
+    assert_eq!(estado_do(c, feito), "concluido");
+    assert_eq!(estado_do(c, falho), "falhou");
+    assert_eq!(estado_do(c, ativo_antes), "excecao");
+    assert_eq!(estado_do(c, ativo), "pendente");
+
+    let (erro, tent, etapa, ck, conc): (Option<String>, i64, Option<String>, Option<String>, Option<i64>) = c
+        .query_row(
+            "SELECT erro, tentativas, etapa, checkpoint_json, concluido_em FROM jobs_bibliograficos WHERE id = ?1",
+            [a],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!((erro, tent, etapa, ck, conc), (None, 0, None, None, None));
+
+    let depois = contagem_jobs(c).unwrap();
+    assert_eq!(
+        (
+            depois.excecoes,
+            depois.pendentes,
+            depois.concluidos,
+            depois.falhos
+        ),
+        (2, 3, 1, 1)
+    );
+    // O próximo da fila é um dos devolvidos ou o já pendente, e o worker o pega normalmente.
+    assert!(pegar_proximo_job(c, 200).unwrap().is_some());
+}
+
+#[test]
+fn reenfileirar_simular_nao_altera_nada() {
+    let cat = cat();
+    let c = cat.armazem().conexao();
+    let f = arquivos(c, 3);
+    job_em(c, f[0], "excecao", Some("djvulibre"));
+    job_em(c, f[1], "excecao", Some("djvulibre"));
+    job_em(c, f[2], "excecao", Some("senha"));
+    let antes = (fotografia(c), contagem_jobs(c).unwrap());
+    assert_eq!(
+        reenfileirar_jobs(c, EstadoJob::Excecao, Some("djvulibre"), true, 100).unwrap(),
+        2
+    );
+    assert_eq!(
+        reenfileirar_jobs(c, EstadoJob::Excecao, None, true, 100).unwrap(),
+        3
+    );
+    assert_eq!((fotografia(c), contagem_jobs(c).unwrap()), antes);
+}
+
+#[test]
+fn reenfileirar_falhos_e_estado_invalido() {
+    let cat = cat();
+    let c = cat.armazem().conexao();
+    let f = arquivos(c, 2);
+    let falho = job_em(c, f[0], "falhou", Some("tempo esgotado"));
+    let exc = job_em(c, f[1], "excecao", Some("tempo esgotado"));
+    assert_eq!(
+        reenfileirar_jobs(c, EstadoJob::Falhou, None, false, 100).unwrap(),
+        1
+    );
+    assert_eq!(estado_do(c, falho), "pendente");
+    assert_eq!(estado_do(c, exc), "excecao");
+    assert!(reenfileirar_jobs(c, EstadoJob::Concluido, None, false, 100).is_err());
+    assert!(reenfileirar_jobs(c, EstadoJob::Pendente, None, true, 100).is_err());
+    let k = contagem_jobs(c).unwrap();
+    assert_eq!((k.pendentes, k.falhos, k.excecoes), (1, 0, 1));
+}

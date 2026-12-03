@@ -49,6 +49,13 @@ pub enum EstadoArg {
     AguardandoIa,
 }
 
+/// Estado dos jobs que podem voltar à fila.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstadoReenfileirarArg {
+    Excecao,
+    Falhou,
+}
+
 /// Decisão sobre sugestões, por argumentos (um campo) ou em lote por arquivo JSON.
 #[derive(Args, Debug)]
 pub struct DecidirArg {
@@ -211,6 +218,18 @@ pub enum Biblioteca {
     Priorizar {
         #[arg(long, value_enum, default_value = "tamanho")]
         por: CriterioArg,
+    },
+    /// Devolve à fila só as exceções (ou falhas) filtradas pelo texto do erro; não mexe nos arquivos
+    Reenfileirar {
+        /// Estado dos jobs a devolver
+        #[arg(long, value_enum)]
+        estado: EstadoReenfileirarArg,
+        /// Só os jobs cujo erro contém este texto (sem diferenciar maiúsculas)
+        #[arg(long, value_name = "TEXTO")]
+        erro_contem: Option<String>,
+        /// Só conta quantos voltariam; não altera nada
+        #[arg(long)]
+        simular: bool,
     },
     /// Processa a fila (Ctrl-C pausa; rodar de novo retoma)
     Processar {
@@ -386,6 +405,18 @@ pub fn preparar(b: Biblioteca, agora: i64) -> Result<(Comando, Fluxo), Box<Respo
             criterio: match por {
                 CriterioArg::Tamanho => CriterioPrioridade::Tamanho,
             },
+        }),
+        Biblioteca::Reenfileirar {
+            estado,
+            erro_contem,
+            simular,
+        } => simples(Comando::BibliotecaReenfileirar {
+            estado: match estado {
+                EstadoReenfileirarArg::Excecao => EstadoFilaInfo::Excecao,
+                EstadoReenfileirarArg::Falhou => EstadoFilaInfo::Falhou,
+            },
+            erro_contem,
+            simular,
         }),
         Biblioteca::Processar { limite, ia } => {
             simples(Comando::BibliotecaProcessar { limite, ia })
@@ -1110,6 +1141,34 @@ mod testes {
             }
         );
         assert!(Cli::try_parse_from(["dag", "biblioteca", "enfileirar"]).is_err());
+        assert_eq!(
+            cmd(&[
+                "reenfileirar",
+                "--estado",
+                "excecao",
+                "--erro-contem",
+                "djvulibre",
+                "--simular"
+            ]),
+            Comando::BibliotecaReenfileirar {
+                estado: EstadoFilaInfo::Excecao,
+                erro_contem: Some("djvulibre".into()),
+                simular: true
+            }
+        );
+        assert_eq!(
+            cmd(&["reenfileirar", "--estado", "falhou"]),
+            Comando::BibliotecaReenfileirar {
+                estado: EstadoFilaInfo::Falhou,
+                erro_contem: None,
+                simular: false
+            }
+        );
+        assert!(Cli::try_parse_from(["dag", "biblioteca", "reenfileirar"]).is_err());
+        assert!(
+            Cli::try_parse_from(["dag", "biblioteca", "reenfileirar", "--estado", "concluido"])
+                .is_err()
+        );
         assert_eq!(
             cmd(&["processar", "--limite", "10", "--ia"]),
             Comando::BibliotecaProcessar {

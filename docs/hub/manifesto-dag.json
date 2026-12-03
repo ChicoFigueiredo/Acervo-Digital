@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "br.chico.dag",
   "name": "DAG",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "declarative",
   "homeScreen": "visao-geral",
   "minHubVersion": "0.15.0",

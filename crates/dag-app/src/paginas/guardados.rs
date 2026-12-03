@@ -5,6 +5,7 @@
 use super::tabela::{Chave, Coluna, tabela};
 use super::{DefAcao, DefGrupo, DefPagina, cabecalho, estado_da_carga, estado_vazio};
 use crate::app::{AppDag, Proposito};
+use crate::guardados::previa::{CliquePrevia, EstadoPrevia};
 use crate::guardados::{
     CampoMeta, Detalhe, FiltroEstado, comando_aceitar_tags, comando_recusar_tags, filtrar,
     instante_do_segmento, linha_de_tags, metadados, minutagem, partes_do_trecho, rotulo_estado,
@@ -281,7 +282,7 @@ fn detalhe(ui: &mut egui::Ui, app: &mut AppDag) {
         .id_salt("guardados-detalhe")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            acao = corpo_do_detalhe(ui, &d);
+            acao = corpo_do_detalhe(ui, &d, &mut app.guardados.previa);
         });
     if let Some(a) = acao {
         tratar(app, &d, a);
@@ -293,11 +294,16 @@ fn detalhe(ui: &mut egui::Ui, app: &mut AppDag) {
 enum PedidoDetalhe {
     AbrirLink,
     AbrirVideo(f64),
+    AbrirImagem(std::path::PathBuf),
     Aceitar(Vec<String>),
     Recusar(Vec<String>),
 }
 
-fn corpo_do_detalhe(ui: &mut egui::Ui, d: &Detalhe) -> Option<PedidoDetalhe> {
+fn corpo_do_detalhe(
+    ui: &mut egui::Ui,
+    d: &Detalhe,
+    previa: &mut EstadoPrevia,
+) -> Option<PedidoDetalhe> {
     let i = &d.info;
     let mut pedido = None;
     ui.heading(titulo_ou_link(i.titulo.as_deref(), &i.url));
@@ -321,6 +327,13 @@ fn corpo_do_detalhe(ui: &mut egui::Ui, d: &Detalhe) -> Option<PedidoDetalhe> {
     }
     if let Some(e) = &i.ultimo_erro {
         ui.colored_label(ui.visuals().warn_fg_color, format!("Último erro: {e}"));
+    }
+
+    ui.add_space(6.0);
+    match previa.desenhar(ui, d) {
+        Some(CliquePrevia::Video) => pedido = Some(PedidoDetalhe::AbrirVideo(0.0)),
+        Some(CliquePrevia::Imagem(c)) => pedido = Some(PedidoDetalhe::AbrirImagem(c)),
+        None => {}
     }
 
     ui.add_space(6.0);
@@ -417,6 +430,11 @@ fn tratar(app: &mut AppDag, d: &Detalhe, pedido: PedidoDetalhe) {
     match pedido {
         PedidoDetalhe::AbrirLink => abrir_link(app, &d.info.url),
         PedidoDetalhe::AbrirVideo(s) => abrir_video(app, s),
+        PedidoDetalhe::AbrirImagem(c) => {
+            if let Some(m) = app.guardados.abrir_imagem(&c) {
+                app.notificar("Guardados", Tom::Aviso, m);
+            }
+        }
         PedidoDetalhe::Aceitar(tags) => decidir_tags(app, d.info.id, tags, true),
         PedidoDetalhe::Recusar(tags) => decidir_tags(app, d.info.id, tags, false),
     }

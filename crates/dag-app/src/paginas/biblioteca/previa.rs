@@ -418,7 +418,7 @@ pub struct Pagina {
 }
 
 /// Procura `nome` no `PATH`.
-fn ferramenta(nome: &str) -> Option<PathBuf> {
+pub(crate) fn ferramenta(nome: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|d| {

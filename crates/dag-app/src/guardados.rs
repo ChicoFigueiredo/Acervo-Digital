@@ -14,6 +14,8 @@ use dag_store::guardados::{self as db, SegmentoTranscricao};
 
 use crate::leitor::{Carga, Leitor, erro};
 
+pub mod previa;
+
 /// Guardados por carga da lista.
 const LIMITE_LISTA: u32 = 500;
 /// Achados por busca.
@@ -335,6 +337,10 @@ pub trait Abridor: Send + Sync + std::fmt::Debug {
     /// # Errors
     /// Ver [`abrir_link_com`].
     fn link(&self, url: &str) -> Result<(), String>;
+    /// Abre uma imagem (ou PDF) no visualizador do sistema (`xdg-open`).
+    /// # Errors
+    /// Falha ao lançar o `xdg-open`.
+    fn imagem(&self, arquivo: &Path) -> Result<(), String>;
 }
 
 /// Abridor real (mpv, com `xdg-open` de reserva).
@@ -348,6 +354,11 @@ impl Abridor for AbridorSistema {
 
     fn link(&self, url: &str) -> Result<(), String> {
         abrir_link_com(&lancar_destacado, url)
+    }
+
+    fn imagem(&self, arquivo: &Path) -> Result<(), String> {
+        lancar_destacado("xdg-open", &[arquivo.to_string_lossy().into_owned()])
+            .map_err(|e| format!("Não foi possível lançar o xdg-open: {e}"))
     }
 }
 
@@ -597,6 +608,8 @@ pub struct Estado {
     pub achados: Carga<Vec<AchadoBusca>>,
     pub selecionado: Option<i64>,
     pub detalhe: Carga<Detalhe>,
+    /// Prévia visual do Guardado aberto (quadro do vídeo, foto, página do PDF, Captura).
+    pub previa: previa::EstadoPrevia,
     /// Instante a abrir assim que o detalhe do Guardado escolhido chegar (clique num achado).
     abrir_ao_chegar: Option<(i64, f64)>,
     vista: u64,
@@ -614,6 +627,7 @@ impl Default for Estado {
             achados: Carga::default(),
             selecionado: None,
             detalhe: Carga::default(),
+            previa: previa::EstadoPrevia::default(),
             abrir_ao_chegar: None,
             vista: u64::MAX,
             vista_detalhe: None,
@@ -723,6 +737,21 @@ impl Estado {
             ),
             Err(e) => Some(e),
         }
+    }
+
+    /// Abre uma imagem da prévia no visualizador do sistema. Só abre arquivo que esteja dentro da
+    /// Pasta dos Guardados. Devolve o aviso a mostrar, se algo falhou.
+    pub fn abrir_imagem(&self, arquivo: &Path) -> Option<String> {
+        let raiz = self
+            .detalhe
+            .dado
+            .as_ref()
+            .and_then(|d| d.raiz.as_deref())
+            .map(Path::new);
+        if !raiz.is_some_and(|r| arquivo.starts_with(r)) || !arquivo.is_file() {
+            return Some(format!("A imagem não está em {}.", arquivo.display()));
+        }
+        self.abridor.imagem(arquivo).err()
     }
 
     /// Link do Guardado escolhido (da lista ou do detalhe já carregado).

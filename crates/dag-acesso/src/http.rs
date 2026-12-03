@@ -288,7 +288,10 @@ fn escrever_resposta(
         cab.push_str(&format!("{n}: {v}\r\n"));
     }
     cab.push_str(&format!("Content-Length: {tamanho}\r\n"));
-    cab.push_str("Cache-Control: private, no-store\r\nX-Content-Type-Options: nosniff\r\n");
+    // `sandbox`: um HTML do acervo (ex.: captura.html) nunca roda script na origem do Acesso Direto.
+    cab.push_str(
+        "Cache-Control: private, no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox\r\n",
+    );
     cab.push_str(if manter {
         "Connection: keep-alive\r\n\r\n"
     } else {

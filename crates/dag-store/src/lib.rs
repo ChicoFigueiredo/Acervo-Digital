@@ -98,6 +98,10 @@ pub const MIGRACOES: &[Migracao] = &[
         "Guardados do Chico Hub (ADR 0012): origem do texto, instante do envio e envios já gravados",
         include_str!("../migrations/0018_guardados_envios.sql"),
     ),
+    Migracao::sql(
+        "Índice em scan_queue(directory_id): renomeação de pasta e cascata da FK não varrem a fila inteira",
+        include_str!("../migrations/0019_indice_fila_diretorio.sql"),
+    ),
 ];
 
 /// Migração 0014: amplia o `CHECK` de `jobs_bibliograficos.estado` com `aguardando_ia` (mesmo

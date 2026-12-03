@@ -48,7 +48,7 @@ fn contar(c: &Connection, tabela: &str) -> i64 {
 fn migracao_em_banco_vazio_cria_todas_as_tabelas() {
     let catalogo = cat();
     assert_eq!(catalogo.versao().expect("versão"), versao_do_esquema());
-    assert_eq!(versao_do_esquema(), 18);
+    assert_eq!(versao_do_esquema(), 19);
     let c = catalogo.armazem().conexao();
     for t in [
         "dispositivos",
@@ -361,4 +361,38 @@ fn catalogo_em_arquivo_limita_o_tamanho_do_wal() {
         .query_row("PRAGMA journal_size_limit", [], |l| l.get(0))
         .unwrap();
     assert_eq!(limite, dag_store::LIMITE_WAL_BYTES);
+}
+
+#[test]
+fn renomeacao_de_pasta_usa_indice_em_scan_queue_directory_id() {
+    let catalogo = cat();
+    let c = catalogo.armazem().conexao();
+    for sql in [
+        "UPDATE scan_queue SET directory_id = ?1 WHERE directory_id = ?2",
+        "DELETE FROM folders WHERE id = ?1",
+    ] {
+        let mut stmt = c
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("plano");
+        let planos: Vec<String> = stmt
+            .query_map(
+                rusqlite::params_from_iter(vec![1_i64; sql.matches('?').count()]),
+                |l| l.get::<_, String>(3),
+            )
+            .expect("linhas")
+            .map(|r| r.expect("detalhe"))
+            .collect();
+        assert!(
+            !planos.iter().any(|p| p.starts_with("SCAN scan_queue")),
+            "{sql}: {planos:?}"
+        );
+        if sql.starts_with("UPDATE") {
+            assert!(
+                planos
+                    .iter()
+                    .any(|p| p.contains("idx_scan_queue_directory")),
+                "{planos:?}"
+            );
+        }
+    }
 }

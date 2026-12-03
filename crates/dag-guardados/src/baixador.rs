@@ -252,32 +252,9 @@ fn ler_info(caminho: &Path) -> Option<MetadadosMidia> {
             .or_else(|| texto("channel"))
             .or_else(|| texto("creator")),
         duracao_s: v.get("duration").and_then(serde_json::Value::as_f64),
-        data_envio: texto("upload_date").and_then(|d| data_aaaammdd(&d)),
+        data_envio: texto("upload_date").and_then(|d| crate::info::data_aaaammdd(&d)),
         plataforma,
     })
-}
-
-/// `20240131` para segundos Unix (meia-noite UTC).
-fn data_aaaammdd(d: &str) -> Option<i64> {
-    if d.len() != 8 || !d.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let (a, m, dia): (i64, i64, i64) = (
-        d[..4].parse().ok()?,
-        d[4..6].parse().ok()?,
-        d[6..].parse().ok()?,
-    );
-    if !(1..=12).contains(&m) || !(1..=31).contains(&dia) {
-        return None;
-    }
-    // Dias desde 1970-01-01 (algoritmo civil de Howard Hinnant).
-    let a = if m <= 2 { a - 1 } else { a };
-    let era = a.div_euclid(400);
-    let yoe = a - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + dia - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some((era * 146_097 + doe - 719_468) * 86_400)
 }
 
 #[cfg(test)]
@@ -305,14 +282,6 @@ mod testes {
             CausaFalha::Rede
         );
         assert_eq!(classificar_erro("ERROR: coisa estranha"), CausaFalha::Outra);
-    }
-
-    #[test]
-    fn data_de_upload_vira_segundos_unix() {
-        assert_eq!(data_aaaammdd("19700101"), Some(0));
-        assert_eq!(data_aaaammdd("20240131"), Some(1_706_659_200));
-        assert_eq!(data_aaaammdd("2024013"), None);
-        assert_eq!(data_aaaammdd("20241301"), None);
     }
 
     #[test]

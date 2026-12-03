@@ -330,6 +330,11 @@ pub fn tela_busca(termo: &str, achados: &[AchadoBusca]) -> Value {
                 OrigemAchado::Titulo => "Título",
                 OrigemAchado::Texto => "Sua nota",
                 OrigemAchado::Tags => "Tags",
+                OrigemAchado::Autor => "Autor",
+                OrigemAchado::Descricao => "Descrição",
+                OrigemAchado::Hashtags => "Hashtags",
+                OrigemAchado::Documento => "Texto do PDF",
+                OrigemAchado::Ocr => "Texto da foto",
             };
             let subtitulo = match instante {
                 Some(s) => format!("{origem} · {}", instante_legivel(s)),

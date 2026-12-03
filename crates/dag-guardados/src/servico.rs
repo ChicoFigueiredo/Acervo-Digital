@@ -10,9 +10,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dag_core::{
-    CausaFalha, EstadoGuardado, EstadoTranscricao, GuardadoInfo, ResumoProcessamentoGuardados,
+    ArquivoGuardado, CausaFalha, EstadoGuardado, EstadoTranscricao, GuardadoInfo,
+    ResumoProcessamentoGuardados,
 };
 use dag_store::guardados as db;
+use dag_store::guardados_arquivo as db_arq;
 use db::SegmentoTranscricao;
 use rusqlite::Connection;
 
@@ -21,9 +23,11 @@ use crate::cifrador::Cifrador;
 use crate::config::Config;
 use crate::cookies::parece_netscape;
 use crate::erro::{ErroGuardados, Resultado};
-use crate::fonte::{Envio, FonteDeEnvios};
+use crate::extrator::{ExtratorDeTexto, PdfToText};
+use crate::fonte::{Envio, FonteDeEnvios, gravar_arquivo_do_envio};
+use crate::info;
 use crate::lixeira::Lixeira;
-use crate::pasta::PastaDosGuardados;
+use crate::pasta::{PastaDosGuardados, nome_do_arquivo_enviado};
 use crate::sugestor::{EntradaSugestao, SugestorDeTags, SugestorIa};
 use crate::transcritor::{HttpTranscritor, Transcritor};
 use crate::url::analisar;
@@ -106,13 +110,18 @@ pub struct ResultadoAdicao {
 }
 
 /// Resultado de [`Servico::receber`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultadoRecebimento {
     pub id: i64,
     /// O link ainda não era um Guardado.
     pub novo: bool,
     /// O envio já tinha sido gravado (reentrega): nada foi alterado.
     pub ja_recebido: bool,
+    /// Subpasta do Guardado na Pasta dos Guardados (onde o arquivo do Envio vai).
+    pub subpasta: Option<String>,
+    /// Envio de arquivo cujos bytes ainda não foram gravados na subpasta: quem recebeu baixa o
+    /// arquivo, grava e chama [`Servico::arquivo_recebido`] antes de confirmar o Envio.
+    pub arquivo_pendente: bool,
 }
 
 /// Resultado de [`Servico::ingerir`].
@@ -132,6 +141,7 @@ pub struct Servico<'c> {
     cfg: Config,
     pasta: PastaDosGuardados,
     deps: Dependencias,
+    extrator: Arc<dyn ExtratorDeTexto>,
 }
 
 impl std::fmt::Debug for Servico<'_> {
@@ -149,12 +159,24 @@ impl<'c> Servico<'c> {
     pub fn novo(conn: &'c Connection, cfg: Config, deps: Dependencias) -> Resultado<Self> {
         let raiz = cfg.pasta.clone().ok_or(ErroGuardados::Desligado)?;
         let pasta = PastaDosGuardados::abrir(std::path::Path::new(&raiz))?;
+        let extrator = Arc::new(PdfToText::novo(
+            cfg.pdftotext.clone(),
+            Duration::from_secs(600),
+        ));
         Ok(Self {
             conn,
             cfg,
             pasta,
             deps,
+            extrator,
         })
+    }
+
+    /// Troca o extrator de texto dos PDFs (testes).
+    #[must_use]
+    pub fn com_extrator(mut self, extrator: Arc<dyn ExtratorDeTexto>) -> Self {
+        self.extrator = extrator;
+        self
     }
 
     #[must_use]
@@ -219,19 +241,19 @@ impl<'c> Servico<'c> {
     pub fn receber(&self, envio: &Envio, agora: i64) -> Resultado<ResultadoRecebimento> {
         let envio_id = envio.id.as_str();
         if let Some(id) = db::envio_recebido(self.conn, envio_id)? {
-            return Ok(ResultadoRecebimento {
-                id,
-                novo: false,
-                ja_recebido: true,
-            });
+            return self.resultado_do_recebimento(id, false, true);
         }
-        let a = self.adicionar_sem_metadados(
-            &envio.url,
-            &envio.texto,
-            &envio.tags,
-            Some(envio_id),
-            agora,
-        )?;
+        let a = if let Some(arq) = &envio.arquivo {
+            self.adicionar_arquivo_sem_metadados(envio, arq, agora)?
+        } else {
+            self.adicionar_sem_metadados(
+                &envio.url,
+                &envio.texto,
+                &envio.tags,
+                Some(envio_id),
+                agora,
+            )?
+        };
         if !envio.texto.trim().is_empty()
             && let Some(o) = envio.origem_texto.as_deref()
         {
@@ -242,11 +264,95 @@ impl<'c> Servico<'c> {
         }
         db::registrar_envio(self.conn, envio_id, a.id, agora)?;
         self.escrever_metadados(a.id)?;
+        self.resultado_do_recebimento(a.id, a.novo, false)
+    }
+
+    fn resultado_do_recebimento(
+        &self,
+        id: i64,
+        novo: bool,
+        ja_recebido: bool,
+    ) -> Resultado<ResultadoRecebimento> {
+        let info = self.obter(id)?;
         Ok(ResultadoRecebimento {
-            id: a.id,
-            novo: a.novo,
-            ja_recebido: false,
+            id,
+            novo,
+            ja_recebido,
+            arquivo_pendente: info.arquivo.is_some()
+                && info.midia.is_none()
+                && info.estado != EstadoGuardado::Removido,
+            subpasta: info.pasta,
         })
+    }
+
+    /// Cria o Guardado de arquivo (ou junta ao que tem o mesmo conteúdo, pelo SHA-256).
+    fn adicionar_arquivo_sem_metadados(
+        &self,
+        envio: &Envio,
+        arq: &ArquivoGuardado,
+        agora: i64,
+    ) -> Resultado<ResultadoAdicao> {
+        if nome_do_arquivo_enviado(&arq.mime).is_none() {
+            return Err(ErroGuardados::Invalido(format!(
+                "tipo de arquivo não aceito: {}",
+                arq.mime.chars().take(60).collect::<String>()
+            )));
+        }
+        if arq.tamanho == 0
+            || arq.sha256.len() != 64
+            || !arq
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(ErroGuardados::Invalido(
+                "o Envio de arquivo traz tamanho ou SHA-256 inválidos".into(),
+            ));
+        }
+        let ins = db_arq::inserir_arquivo(
+            self.conn,
+            arq,
+            envio.ocr_texto.as_deref(),
+            envio.capturado_em,
+            Some(envio.id.as_str()),
+            agora,
+        )?;
+        db::acrescentar_texto(self.conn, ins.id, &envio.texto)?;
+        db::adicionar_tags(self.conn, ins.id, &envio.tags)?;
+        let info = self.obter(ins.id)?;
+        let sub = self.subpasta_de(&info)?;
+        self.pasta.garantir_subpasta(&sub)?;
+        Ok(ResultadoAdicao {
+            id: ins.id,
+            novo: ins.novo,
+        })
+    }
+
+    /// O arquivo do Envio terminou de ser gravado (e conferido por tamanho e SHA-256 por quem o
+    /// gravou, [`crate::ArquivoEmGravacao`]). Registra o arquivo como a mídia do Guardado:
+    /// vídeo e áudio entram na fila da Transcrição, PDF na da extração de texto. Idempotente.
+    ///
+    /// # Errors
+    /// [`ErroGuardados::Invalido`] se o Guardado não é de arquivo ou o arquivo não está na
+    /// subpasta com o tamanho do Envio; falhas de Catálogo e de pasta.
+    pub fn arquivo_recebido(&self, id: i64, nome_gravado: &str, agora: i64) -> Resultado<()> {
+        let info = self.obter(id)?;
+        let Some(arq) = &info.arquivo else {
+            return Err(ErroGuardados::Invalido(format!(
+                "o Guardado {id} não é um Guardado de arquivo"
+            )));
+        };
+        let esperado = nome_do_arquivo_enviado(&arq.mime);
+        let sub = self.subpasta_de(&info)?;
+        if esperado.as_deref() != Some(nome_gravado)
+            || self.pasta.tamanho_do_arquivo(&sub, nome_gravado)? != Some(arq.tamanho)
+        {
+            return Err(ErroGuardados::Invalido(format!(
+                "o arquivo {nome_gravado} não está completo na subpasta do Guardado {id}"
+            )));
+        }
+        db_arq::registrar_arquivo_gravado(self.conn, id, nome_gravado, agora)?;
+        self.escrever_metadados(id)
     }
 
     /// Recolhe os envios da caixa de entrada e confirma os que foram gravados no Catálogo.
@@ -257,7 +363,7 @@ impl<'c> Servico<'c> {
         let mut r = ResumoIngestao::default();
         let mut confirmar = Vec::new();
         for e in fonte.proximos(500)? {
-            match self.receber(&e, agora) {
+            match self.receber_e_baixar(fonte, &e, agora) {
                 Ok(a) => {
                     if a.novo {
                         r.novos += 1;
@@ -275,6 +381,24 @@ impl<'c> Servico<'c> {
         }
         if !confirmar.is_empty() {
             fonte.confirmar(&confirmar)?;
+        }
+        Ok(r)
+    }
+
+    /// Grava o Envio e, sendo de arquivo, baixa os bytes da `fonte` para a subpasta do Guardado
+    /// (conferindo o SHA-256) antes de devolver: quem chama só confirma o Envio depois disso.
+    fn receber_e_baixar(
+        &self,
+        fonte: &mut dyn FonteDeEnvios,
+        envio: &Envio,
+        agora: i64,
+    ) -> Resultado<ResultadoRecebimento> {
+        let r = self.receber(envio, agora)?;
+        if let (true, Some(arq), Some(sub)) = (r.arquivo_pendente, &envio.arquivo, &r.subpasta) {
+            let nome = gravar_arquivo_do_envio(&self.pasta, sub, arq, |d| {
+                fonte.baixar_arquivo(&envio.id, d)
+            })?;
+            self.arquivo_recebido(r.id, &nome, agora)?;
         }
         Ok(r)
     }
@@ -350,6 +474,7 @@ impl<'c> Servico<'c> {
         r.recuperados = db::recuperar_interrompidos(self.conn, agora)?
             .try_into()
             .unwrap_or(u32::MAX);
+        r.metadados_lidos = self.reprocessar_metadados(limite.saturating_mul(20), false, agora)?;
         for id in db::proximos_downloads(self.conn, agora, limite)? {
             if self.baixar_um(id, agora)? {
                 r.baixados += 1;
@@ -364,6 +489,13 @@ impl<'c> Servico<'c> {
                 } else {
                     r.falhas_transcricao += 1;
                 }
+            }
+        }
+        for id in db_arq::proximas_extracoes(self.conn, limite)? {
+            if self.extrair_um(id)? {
+                r.textos_extraidos += 1;
+            } else {
+                r.falhas_extracao += 1;
             }
         }
         if let Some(s) = &self.deps.sugestor
@@ -401,6 +533,7 @@ impl<'c> Servico<'c> {
         match self.deps.baixador.baixar(&pedido) {
             Ok(m) => {
                 db::registrar_download(self.conn, id, &m.arquivo, &m.meta, agora)?;
+                self.ler_info_da_subpasta(id, &sub, agora)?;
                 let plataforma = self.obter(id)?.plataforma;
                 db::resolver_alertas(self.conn, &plataforma, CausaFalha::Login, agora)?;
                 self.escrever_metadados(id)?;
@@ -427,6 +560,73 @@ impl<'c> Servico<'c> {
                         agora,
                     )?;
                 }
+                self.escrever_metadados(id)?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Lê o `midia.info.json` da subpasta e grava os metadados completos (Autor, descrição,
+    /// hashtags, contagens, legendas). Sem o arquivo, só marca o Guardado como visto.
+    fn ler_info_da_subpasta(&self, id: i64, sub: &str, agora: i64) -> Resultado<bool> {
+        let lido = self.pasta.subpasta(sub)?.and_then(|dir| info::ler(&dir));
+        match lido {
+            Some(i) => {
+                db_arq::gravar_info_plataforma(self.conn, id, &i, agora)?;
+                Ok(true)
+            }
+            None => {
+                db_arq::marcar_info_lido(self.conn, id, agora)?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Tarefa **idempotente** que preenche os metadados completos dos Guardados já baixados, a
+    /// partir do `midia.info.json` que o yt-dlp deixou na subpasta (sem baixar nada de novo).
+    /// Por padrão só toca nos ainda não lidos; `todos` refaz todos. Devolve quantos Guardados
+    /// tiveram metadados gravados.
+    ///
+    /// # Errors
+    /// Falha de Catálogo.
+    pub fn reprocessar_metadados(&self, limite: u32, todos: bool, agora: i64) -> Resultado<u32> {
+        let mut lidos = 0;
+        let mut depois_de = 0;
+        let mut falta = limite;
+        while falta > 0 {
+            let ids = db_arq::proximos_a_reprocessar(self.conn, todos, depois_de, falta.min(200))?;
+            let Some(ultimo) = ids.last().copied() else {
+                break;
+            };
+            for id in &ids {
+                let info = self.obter(*id)?;
+                let Some(sub) = &info.pasta else { continue };
+                if self.ler_info_da_subpasta(*id, sub, agora)? {
+                    lidos += 1;
+                    self.escrever_metadados(*id)?;
+                }
+            }
+            falta = falta.saturating_sub(u32::try_from(ids.len()).unwrap_or(u32::MAX));
+            depois_de = ultimo;
+        }
+        Ok(lidos)
+    }
+
+    /// Extrai o texto de um PDF e o põe no índice. `true` = texto extraído.
+    fn extrair_um(&self, id: i64) -> Resultado<bool> {
+        let info = self.obter(id)?;
+        let (Some(sub), Some(midia)) = (&info.pasta, &info.midia) else {
+            return Ok(false);
+        };
+        let caminho = self.pasta.raiz().join(sub).join(midia);
+        match self.extrator.extrair(&caminho) {
+            Ok(texto) => {
+                db_arq::gravar_documento(self.conn, id, &texto)?;
+                self.escrever_metadados(id)?;
+                Ok(true)
+            }
+            Err(e) => {
+                db_arq::registrar_falha_extracao(self.conn, id, &e)?;
                 self.escrever_metadados(id)?;
                 Ok(false)
             }
@@ -517,6 +717,7 @@ impl<'c> Servico<'c> {
         self.obter(id)?;
         db::reagendar_download(self.conn, id, agora)?;
         db::reagendar_transcricao(self.conn, id, agora)?;
+        db_arq::reagendar_extracao(self.conn, id)?;
         Ok(())
     }
 
@@ -621,6 +822,11 @@ impl<'c> Servico<'c> {
             "origem_texto": info.origem_texto,
             "compartilhado_em": info.compartilhado_em,
             "midia": info.midia,
+            "detalhes": info.detalhes,
+            "arquivo": info.arquivo,
+            "ocr_texto": info.ocr_texto,
+            "capturado_em": info.capturado_em,
+            "extracao": info.extracao,
             "estado": info.estado,
             "transcricao": info.transcricao,
             "ultimo_erro": info.ultimo_erro,

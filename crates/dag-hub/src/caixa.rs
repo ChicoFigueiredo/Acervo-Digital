@@ -4,8 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dag_core::ArquivoGuardado;
 use dag_guardados::erro::{ErroGuardados, Resultado as ResultadoGuardados};
-use dag_guardados::{Envio, FonteDeEnvios};
+use dag_guardados::{ArquivoEmGravacao, Envio, FonteDeEnvios};
 use serde_json::{Map, Value};
 
 use crate::erro::{ErroHub, Resultado};
@@ -16,7 +17,15 @@ use crate::util::unix_de_iso;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvioHub {
     pub share_id: String,
+    /// O link. Vazio num Envio de arquivo (`kind: file`).
     pub url: String,
+    /// O arquivo (nome, tipo, tamanho, SHA-256) de um Envio de arquivo; os bytes vêm de
+    /// [`ClienteHub::baixar_arquivo`](crate::ClienteHub::baixar_arquivo).
+    pub arquivo: Option<ArquivoGuardado>,
+    /// Texto que o aparelho leu na foto (OCR), se mandou.
+    pub ocr_texto: Option<String>,
+    /// Quando a foto foi tirada (EXIF, ISO 8601), se mandou.
+    pub capturado_em: Option<String>,
     pub tags: Vec<String>,
     /// Texto livre do usuário (digitado ou ditado).
     pub nota: Option<String>,
@@ -36,9 +45,39 @@ impl EnvioHub {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ErroHub::Invalido(format!("envio do Gateway sem `{k}`")))
         };
+        let arquivo = if texto("kind").as_deref() == Some("file") {
+            let f = v
+                .get("file")
+                .ok_or_else(|| ErroHub::Invalido("envio de arquivo sem `file`".into()))?;
+            let fs = |k: &str| {
+                f.get(k)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| ErroHub::Invalido(format!("arquivo do envio sem `{k}`")))
+            };
+            Some(ArquivoGuardado {
+                nome: fs("name")?,
+                mime: fs("mime")?,
+                tamanho: f
+                    .get("size")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| ErroHub::Invalido("arquivo do envio sem `size`".into()))?,
+                sha256: fs("sha256")?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             share_id: obrigatorio("shareId")?,
-            url: obrigatorio("url")?,
+            url: if arquivo.is_some() {
+                String::new()
+            } else {
+                obrigatorio("url")?
+            },
+            ocr_texto: texto("ocrText").filter(|t| !t.trim().is_empty()),
+            capturado_em: texto("capturedAt"),
+            arquivo,
             tags: v
                 .get("tags")
                 .and_then(Value::as_array)
@@ -68,6 +107,9 @@ impl EnvioHub {
             tags: self.tags.clone(),
             origem_texto: self.origem_nota.clone(),
             compartilhado_em: self.enviado_em.as_deref().and_then(unix_de_iso),
+            arquivo: self.arquivo.clone(),
+            ocr_texto: self.ocr_texto.clone(),
+            capturado_em: self.capturado_em.as_deref().and_then(unix_de_iso),
         }
     }
 }
@@ -188,5 +230,13 @@ impl FonteDeEnvios for FonteGateway {
 
     fn rejeitar(&mut self, id: &str, motivo: &str) -> ResultadoGuardados<()> {
         self.cliente()?.rejeitar_envio(id, motivo).map_err(fonte)
+    }
+
+    fn baixar_arquivo(
+        &mut self,
+        id: &str,
+        destino: &mut ArquivoEmGravacao,
+    ) -> ResultadoGuardados<()> {
+        self.cliente()?.baixar_arquivo(id, destino).map_err(fonte)
     }
 }

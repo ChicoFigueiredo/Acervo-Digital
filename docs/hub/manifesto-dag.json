@@ -12,7 +12,7 @@
     {
       "id": "guardar",
       "label": "Guardar no DAG",
-      "accepts": ["url"],
+      "accepts": ["url", "image", "pdf", "video"],
       "tagsSource": true
     }
   ],

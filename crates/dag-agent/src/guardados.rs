@@ -278,7 +278,12 @@ impl Agente {
                 tags,
                 origem_texto,
                 compartilhado_em,
+                arquivo,
             } => {
+                let (arquivo, ocr_texto, capturado_em) = match arquivo {
+                    Some(e) => (Some(e.arquivo), e.ocr_texto, e.capturado_em),
+                    None => (None, None, None),
+                };
                 let r = s.receber(
                     &dag_guardados::Envio {
                         id: envio_id,
@@ -287,6 +292,9 @@ impl Agente {
                         tags,
                         origem_texto,
                         compartilhado_em,
+                        arquivo,
+                        ocr_texto,
+                        capturado_em,
                     },
                     agora,
                 )?;
@@ -294,7 +302,22 @@ impl Agente {
                     id: r.id,
                     novo: r.novo,
                     ja_recebido: r.ja_recebido,
+                    subpasta: r.subpasta,
+                    arquivo_pendente: r.arquivo_pendente,
+                    pasta_raiz: Some(s.pasta().raiz().to_string_lossy().into_owned()),
                 })
+            }
+            AcaoGuardados::ArquivoRecebido { id, nome_gravado } => {
+                s.arquivo_recebido(id, &nome_gravado, agora)?;
+                ok(format!("Arquivo do Guardado {id} registrado"))
+            }
+            AcaoGuardados::ReprocessarMetadados { limite, todos } => {
+                let lidos = s.reprocessar_metadados(
+                    limite.unwrap_or(1000).clamp(1, 100_000),
+                    todos,
+                    agora,
+                )?;
+                dados(DadosGuardados::Reprocessado { lidos })
             }
             AcaoGuardados::TagsAdicionar { id, tags } => {
                 let n = s.adicionar_tags(id, &tags)?;

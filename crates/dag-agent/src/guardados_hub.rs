@@ -19,6 +19,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dag_core::{AcaoGuardados, Comando, DadosGuardados, FilaGuardados, Resposta};
+use dag_guardados::{ErroGuardados, PastaDosGuardados, gravar_arquivo_do_envio};
 use dag_hub::alertas_guardados::{PREFIXO_COOKIE, alerta_de_cookie, chave_cookie};
 use dag_hub::tela_guardados::{ACAO_BUSCAR, ACAO_TAG_ACEITAR, ACAO_TAG_RECUSAR, tela_busca};
 use dag_hub::{AcaoHub, Efeito, EnvioHub, ErroHub, Hub};
@@ -238,6 +239,13 @@ fn tratar_envio(
             tags: e.tags,
             origem_texto: e.origem_texto,
             compartilhado_em: e.compartilhado_em,
+            arquivo: e.arquivo.map(|arquivo| {
+                Box::new(dag_core::EnvioDeArquivo {
+                    arquivo,
+                    ocr_texto: e.ocr_texto,
+                    capturado_em: e.capturado_em,
+                })
+            }),
         },
     });
     let cliente = hub
@@ -246,8 +254,21 @@ fn tratar_envio(
         .ok_or_else(|| ErroHub::NaoConfigurado.to_string())?;
     match r {
         Resposta::Guardados {
-            dados: DadosGuardados::Recebido { .. },
+            dados:
+                DadosGuardados::Recebido {
+                    id,
+                    arquivo_pendente,
+                    subpasta,
+                    pasta_raiz,
+                    ..
+                },
         } => {
+            // Envio de arquivo: os bytes vêm do Gateway, em fluxo e fora do escritor, direto para
+            // a subpasta do Guardado (pela porta `pasta.rs`), e só depois do SHA-256 conferido o
+            // Catálogo registra o arquivo.
+            if arquivo_pendente {
+                baixar_e_registrar(f, &cliente, envio, id, subpasta, pasta_raiz)?;
+            }
             // Gravado no Catálogo: agora sim.
             cliente
                 .confirmar_envio(&envio.share_id)
@@ -262,6 +283,43 @@ fn tratar_envio(
             .map_err(|e| format!("rejeitar o envio: {e}")),
         outra => Err(format!(
             "envio {} não gravado ({}); fica na Caixa para a próxima entrega",
+            envio.share_id,
+            resposta_de_guardados(outra).err().unwrap_or_default()
+        )),
+    }
+}
+
+/// Baixa o arquivo do Envio para a subpasta do Guardado e o registra no Catálogo. Falha deixa o
+/// Envio sem ack: o que já foi gravado fica em `.arquivo.parcial` e a reentrega (lease de 5 min)
+/// retoma de onde parou.
+fn baixar_e_registrar(
+    f: &dyn FonteHub,
+    cliente: &dag_hub::ClienteHub,
+    envio: &EnvioHub,
+    id: i64,
+    subpasta: Option<String>,
+    pasta_raiz: Option<String>,
+) -> Result<(), String> {
+    let (Some(arq), Some(sub), Some(raiz)) = (&envio.arquivo, subpasta, pasta_raiz) else {
+        return Err("o Guardado de arquivo voltou sem pasta ou sem arquivo".into());
+    };
+    let pasta = PastaDosGuardados::abrir(std::path::Path::new(&raiz))
+        .map_err(|e| format!("abrir a Pasta dos Guardados: {e}"))?;
+    let nome = gravar_arquivo_do_envio(&pasta, &sub, arq, |destino| {
+        cliente
+            .baixar_arquivo(&envio.share_id, destino)
+            .map_err(|e| ErroGuardados::Fonte(e.to_string()))
+    })
+    .map_err(|e| format!("baixar o arquivo do envio {}: {e}", envio.share_id))?;
+    match f.executar(Comando::Guardados {
+        acao: AcaoGuardados::ArquivoRecebido {
+            id,
+            nome_gravado: nome,
+        },
+    }) {
+        Resposta::Guardados { .. } => Ok(()),
+        outra => Err(format!(
+            "registrar o arquivo do envio {}: {}",
             envio.share_id,
             resposta_de_guardados(outra).err().unwrap_or_default()
         )),

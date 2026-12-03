@@ -598,3 +598,127 @@ fn sem_configuracao_do_hub_nada_e_consumido() {
         "pending"
     );
 }
+
+// -------------------------------------------------------------------------- Envio de arquivo
+
+#[test]
+fn envio_de_arquivo_baixa_confere_grava_na_subpasta_e_so_entao_confirma() {
+    let _g = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut m = mundo();
+    let mut cli = m.subir();
+    let pasta = m.base.join("guardados");
+    m.configurar(&mut cli, &pasta, true);
+    let foto: Vec<u8> = (0..=255u8).cycle().take(300_000).collect();
+    m.falso.enviar_arquivo(
+        "share-foto-0000001",
+        "IMG_1.jpg",
+        "image/jpeg",
+        &foto,
+        Some("Posto Ipiranga nota 4521"),
+        Some("2026-12-01T08:15:00-03:00"),
+    );
+    esperar("o envio de arquivo ser confirmado", || {
+        (m.falso.estado_do_envio("share-foto-0000001")?.0 == "confirmed").then_some(())
+    });
+    let id = lista(&mut cli)[0].id;
+    let d = detalhe(&mut cli, id);
+    let a = d.arquivo.clone().unwrap();
+    assert_eq!(
+        (a.nome.as_str(), a.mime.as_str()),
+        ("IMG_1.jpg", "image/jpeg")
+    );
+    assert_eq!(a.tamanho, 300_000);
+    assert_eq!(d.estado, EstadoGuardado::ComMidia);
+    assert_eq!(d.ocr_texto.as_deref(), Some("Posto Ipiranga nota 4521"));
+    assert_eq!(d.capturado_em, Some(1_796_123_700));
+    let gravado = pasta.join(d.pasta.as_ref().unwrap()).join("arquivo.jpg");
+    assert_eq!(fs::read(&gravado).unwrap(), foto);
+    // O ack apagou o blob no Gateway: o agente não ficou com o único exemplar nem o contrário.
+    assert!(!m.falso.est().arquivos.contains_key("share-foto-0000001"));
+    // A busca acha pelo texto lido na foto.
+    match dados(g(
+        &mut cli,
+        AcaoGuardados::Buscar {
+            termo: "ipiranga".into(),
+            limite: None,
+        },
+    )) {
+        DadosGuardados::Busca { achados } => {
+            assert_eq!(achados.len(), 1);
+            assert_eq!(achados[0].guardado_id, id);
+        }
+        o => panic!("{o:?}"),
+    }
+}
+
+#[test]
+fn video_enviado_pelo_hub_e_transcrito_pela_fila() {
+    let _g = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut m = mundo();
+    let mut cli = m.subir();
+    m.configurar(&mut cli, &m.base.join("guardados"), true);
+    m.falso.enviar_arquivo(
+        "share-video-000001",
+        "viagem.mp4",
+        "video/mp4",
+        b"bytes-de-um-video",
+        None,
+        None,
+    );
+    let id = esperar("o Guardado nascer", || {
+        lista(&mut cli).first().map(|x| x.id)
+    });
+    let d = esperar("a Transcrição do vídeo enviado", || {
+        let d = detalhe(&mut cli, id);
+        (d.transcricao == EstadoTranscricao::Pronta).then_some(d)
+    });
+    assert_eq!(d.midia.as_deref(), Some("arquivo.mp4"));
+    esperar("o envio de vídeo ser confirmado", || {
+        (m.falso.estado_do_envio("share-video-000001")?.0 == "confirmed").then_some(())
+    });
+}
+
+#[test]
+fn queda_no_download_nao_confirma_e_a_reentrega_retoma_do_parcial() {
+    let _g = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut m = mundo();
+    let mut cli = m.subir();
+    let pasta = m.base.join("guardados");
+    m.configurar(&mut cli, &pasta, false);
+    let bytes: Vec<u8> = (0..=255u8).cycle().take(200_000).collect();
+    m.falso.est().reentregar = true;
+    m.falso.est().cortar_arquivo_em = Some(50_000);
+    m.falso.enviar_arquivo(
+        "share-queda-000001",
+        "a.pdf",
+        "application/pdf",
+        &bytes,
+        None,
+        None,
+    );
+    esperar("o arquivo ser baixado e o Envio confirmado", || {
+        (m.falso.estado_do_envio("share-queda-000001")?.0 == "confirmed").then_some(())
+    });
+    let (_, entregas, _) = m.falso.estado_do_envio("share-queda-000001").unwrap();
+    assert!(entregas >= 2, "a queda obrigou a nova entrega: {entregas}");
+    let id = lista(&mut cli)[0].id;
+    let d = detalhe(&mut cli, id);
+    assert_eq!(
+        fs::read(pasta.join(d.pasta.unwrap()).join("arquivo.pdf")).unwrap(),
+        bytes
+    );
+    assert!(
+        m.falso
+            .est()
+            .reqs
+            .iter()
+            .any(|r| r.cab.get("range").is_some_and(|v| v.starts_with("bytes="))),
+        "a retomada usou Range"
+    );
+}

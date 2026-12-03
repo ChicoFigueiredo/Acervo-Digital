@@ -33,6 +33,7 @@ blake3.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+sha2.workspace = true
 bancada-segredos = { workspace = true, features = ["testes"] }
 zip.workspace = true
 dag-imagens.workspace = true

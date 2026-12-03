@@ -252,8 +252,12 @@ Nome que o DAG propõe para um **Falante** porque a mesma voz já foi nomeada em
 _Avoid_: reconhecimento automático
 
 **Autor**:
-Quem publicou o link de origem de um **Guardado** (canal, perfil, @). Pode não ser nenhum dos **Falantes**.
+Quem publicou o link de origem de um **Guardado** (canal, perfil, @). Pode não ser nenhum dos **Falantes**. O mesmo canal em vários **Guardados** é um só **Autor**.
 _Avoid_: usuário, dono, uploader
+
+**Hashtag**:
+Palavra marcada pela própria plataforma num post (`#f1`, ou a tag do vídeo). Vira texto buscável do **Guardado**, mas não é **Tag**: a **Tag** é do usuário.
+_Avoid_: tag da plataforma
 
 **Caixa de Entrada**:
 A fila durável de **Envios** no Gateway do Chico Hub. O DAG a consome por conta própria e só confirma um **Envio** depois de gravar o **Guardado**; a entrega é "pelo menos uma vez", e reentregar o mesmo **Envio** não duplica nada.

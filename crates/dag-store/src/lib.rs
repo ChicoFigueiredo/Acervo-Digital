@@ -15,6 +15,7 @@ pub mod duplicados;
 pub mod erros;
 pub mod espera;
 pub mod guardados;
+pub mod guardados_arquivo;
 pub mod hashes;
 pub mod inventario;
 pub mod lixeira;
@@ -103,6 +104,10 @@ pub const MIGRACOES: &[Migracao] = &[
     Migracao::sql(
         "Acesso Direto (ADR 0014): Aparelhos Pareados, Raízes Privadas e índice da Busca do Acervo",
         include_str!("../migrations/0019_acesso.sql"),
+    ),
+    Migracao::sql(
+        "Guardado de arquivo e metadados completos da plataforma (ADR 0017): Autores, hashtags, legendas, contagens, texto de PDF",
+        include_str!("../migrations/0020_guardados_arquivo_e_metadados.sql"),
     ),
 ];
 

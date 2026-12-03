@@ -40,6 +40,8 @@ pub struct Config {
     pub timeout_transcricao_s: u64,
     /// Tentativas da Transcrição antes de desistir.
     pub max_tentativas_transcricao: u32,
+    /// Binário do `pdftotext` (poppler), que extrai o texto dos PDFs enviados pelo Hub.
+    pub pdftotext: String,
 }
 
 impl Default for Config {
@@ -58,6 +60,7 @@ impl Default for Config {
             timeout_download_s: 4 * 3600,
             timeout_transcricao_s: 2 * 3600,
             max_tentativas_transcricao: 3,
+            pdftotext: "pdftotext".into(),
         }
     }
 }
@@ -131,6 +134,9 @@ impl Config {
         }
         if !(144..=2160).contains(&self.altura_maxima) {
             return inv("altura_maxima deve ficar entre 144 e 2160");
+        }
+        if self.pdftotext.trim().is_empty() {
+            return inv("o binário do pdftotext não pode ser vazio");
         }
         if self.timeout_download_s == 0 || self.timeout_transcricao_s == 0 {
             return inv("os tempos limite devem ser maiores que zero");

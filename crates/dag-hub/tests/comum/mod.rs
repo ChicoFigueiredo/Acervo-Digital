@@ -50,8 +50,15 @@ pub fn validador_def_completo(schema: &str, principal: &str) -> Validator {
         "$defs": doc["$defs"].clone(),
         "$ref": format!("#/$defs/{principal}"),
     });
+    // O schema de Envio referencia o de tags pelo $id; registra-o para não buscar na rede.
+    let tags: Value = serde_json::from_str(SCHEMA_TAGS).unwrap();
+    let recurso = jsonschema::Resource::from_contents(tags).unwrap();
     jsonschema::options()
         .should_validate_formats(true)
+        .with_resource(
+            "https://schemas.chico-hub.example.invalid/v1/tags.schema.json",
+            recurso,
+        )
         .build(&s)
         .unwrap()
 }
@@ -183,6 +190,15 @@ pub struct Estado {
     pub falhar_proximas: VecDeque<u16>,
     /// `Retry-After` mandado junto de cada 429 (`None`: sem o cabeçalho).
     pub retry_after: Option<u64>,
+    /// Bytes dos Envios de arquivo, por `shareId` (o Gateway os apaga no ack).
+    pub arquivos: HashMap<String, Vec<u8>>,
+    /// O Gateway não aceita `Range`: responde sempre `200` com o arquivo inteiro.
+    pub ignorar_range: bool,
+    /// Corta o corpo do arquivo depois de N bytes e fecha a conexão (queda no meio), uma vez.
+    pub cortar_arquivo_em: Option<usize>,
+    /// Resposta binária que `tratar` deixa para `atender` escrever: status, corpo, `Content-Range`
+    /// e se a conexão cai antes do fim.
+    resposta_binaria: Option<(u16, Vec<u8>, Option<String>, bool)>,
     tela_v: Validator,
     alerta_v: Validator,
     ack_v: Validator,
@@ -232,6 +248,10 @@ impl Falso {
             derrubar: false,
             falhar_proximas: VecDeque::new(),
             retry_after: None,
+            arquivos: HashMap::new(),
+            ignorar_range: false,
+            cortar_arquivo_em: None,
+            resposta_binaria: None,
             tela_v: validador(SCHEMA_TELA),
             alerta_v: validador(SCHEMA_ALERTA),
             ack_v: validador_def(SCHEMA_ENVIO, &["ack"], "ack"),
@@ -285,6 +305,44 @@ impl Falso {
             r["noteSource"] = json!(origem);
         }
         self.est().envios.push(EnvioFalso {
+            registro: r,
+            estado: "pending".into(),
+            entregas: 0,
+            mensagem: None,
+        });
+    }
+
+    /// Põe um Envio de arquivo (`kind: file`, já com os bytes enviados) na Caixa de Entrada.
+    pub fn enviar_arquivo(
+        &self,
+        share_id: &str,
+        nome: &str,
+        mime: &str,
+        bytes: &[u8],
+        ocr: Option<&str>,
+        capturado: Option<&str>,
+    ) {
+        use sha2::{Digest, Sha256};
+        let sha: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut r = json!({
+            "shareId": share_id, "pluginId": "br.chico.dag", "targetId": "guardar",
+            "kind": "file", "file": {"name": nome, "mime": mime, "size": bytes.len(), "sha256": sha},
+            "tags": [], "state": "pending",
+            "createdAt": "2026-12-01T10:00:00Z", "sharedAt": "2026-12-01T09:59:30Z",
+            "deliveredAt": null, "deliveryCount": 0, "resolvedAt": null,
+        });
+        if let Some(o) = ocr {
+            r["ocrText"] = json!(o);
+        }
+        if let Some(c) = capturado {
+            r["capturedAt"] = json!(c);
+        }
+        let mut e = self.est();
+        e.arquivos.insert(share_id.to_string(), bytes.to_vec());
+        e.envios.push(EnvioFalso {
             registro: r,
             estado: "pending".into(),
             entregas: 0,
@@ -378,6 +436,19 @@ fn atender(mut s: TcpStream, estado: &Arc<Mutex<Estado>>) {
         }
         e.reqs.push(req.clone());
         let (status, corpo) = tratar(&mut e, &req);
+        if let Some((st, bytes, faixa, cai)) = e.resposta_binaria.take() {
+            drop(e);
+            let faixa = faixa.map_or(String::new(), |f| format!("Content-Range: {f}\r\n"));
+            let cab = format!(
+                "HTTP/1.1 {st} X\r\n{faixa}Content-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                // Cai no meio: promete o total e entrega menos.
+                if cai { bytes.len() + 1 } else { bytes.len() }
+            );
+            let _ = s.write_all(cab.as_bytes());
+            let _ = s.write_all(&bytes);
+            let _ = s.flush();
+            return;
+        }
         (status, corpo, e.retry_after)
     };
     let extra = match (status, retry_after) {
@@ -589,6 +660,47 @@ fn tratar(e: &mut Estado, req: &Req) -> (u16, String) {
     }
     if let Some(id) = rota
         .strip_prefix("shares/")
+        .and_then(|r| r.strip_suffix("/file"))
+        && req.metodo == "GET"
+    {
+        let entregue = e
+            .envios
+            .iter()
+            .any(|x| x.registro["shareId"] == id && x.estado == "delivered");
+        let Some(bytes) = e.arquivos.get(id).cloned().filter(|_| entregue) else {
+            return erro(404, "NOT_FOUND", "Share file not found.");
+        };
+        let de: usize = req
+            .cab
+            .get("range")
+            .and_then(|r| r.strip_prefix("bytes="))
+            .and_then(|r| r.split('-').next())
+            .and_then(|n| n.parse().ok())
+            .filter(|_| !e.ignorar_range)
+            .unwrap_or(0);
+        if de > bytes.len() {
+            return erro(416, "RANGE_NOT_SATISFIABLE", "Range not satisfiable.");
+        }
+        let (status, faixa) = if de > 0 {
+            (
+                206,
+                Some(format!("bytes {de}-{}/{}", bytes.len() - 1, bytes.len())),
+            )
+        } else {
+            (200, None)
+        };
+        let mut corpo_bin = bytes[de..].to_vec();
+        let cai = if let Some(n) = e.cortar_arquivo_em.take() {
+            corpo_bin.truncate(n);
+            true
+        } else {
+            false
+        };
+        e.resposta_binaria = Some((status, corpo_bin, faixa, cai));
+        return (200, String::new());
+    }
+    if let Some(id) = rota
+        .strip_prefix("shares/")
         .and_then(|r| r.strip_suffix("/ack"))
     {
         let erros = erros_do_schema(&e.ack_v, &corpo);
@@ -616,7 +728,10 @@ fn tratar(e: &mut Estado, req: &Req) -> (u16, String) {
         x.estado = desfecho;
         x.mensagem = corpo["message"].as_str().map(str::to_string);
         x.registro["state"] = json!(x.estado);
-        return (200, json!({"share": x.registro}).to_string());
+        let registro = x.registro.clone();
+        // O ack apaga o arquivo (ADR-0017 do Hub).
+        e.arquivos.remove(id);
+        return (200, json!({"share": registro}).to_string());
     }
     if rota == "tags" && req.metodo == "PUT" {
         let erros = erros_do_schema(&e.tags_v, &corpo);

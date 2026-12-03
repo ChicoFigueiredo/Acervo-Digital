@@ -1,4 +1,4 @@
-//! Guardados no Catálogo (ADR 0010, migração 0014): cadastro, fila persistente, Tags, Tags
+//! Guardados no Catálogo (ADR 0010, migração 0017): cadastro, fila persistente, Tags, Tags
 //! Sugeridas, Transcrição, busca FTS5, cookies cifrados e alertas. Funções recebem `&Connection`;
 //! o instante `agora` (segundos Unix) vem do chamador. Só o agente escreve (ADR 0004).
 //!
@@ -6,12 +6,13 @@
 //! texto, Tags ou segmentos reindexa na mesma transação.
 
 use dag_core::{
-    AchadoBusca, AlertaGuardados, CausaFalha, EstadoGuardado, EstadoTranscricao, FilaGuardados,
-    GuardadoInfo, GuardadoResumo, OrigemAchado,
+    AchadoBusca, AlertaGuardados, ArquivoGuardado, CausaFalha, EstadoGuardado, EstadoTranscricao,
+    FilaGuardados, GuardadoInfo, GuardadoResumo, OrigemAchado,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Resultado;
+use crate::guardados_arquivo::{detalhes_de, extracao_de_texto, linhas_extras_do_indice};
 
 /// Um segmento da Transcrição, em segundos desde o início da mídia.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -246,6 +247,17 @@ pub fn contar_fila(
          WHERE sugestao_pendente = 1 AND transcricao_estado = 'pronta' AND estado = 'com_midia'",
         &[],
     )?;
+    let extracoes = n(
+        "SELECT COUNT(*) FROM guardados
+         WHERE extracao_estado = 'pendente' AND estado = 'com_midia'",
+        &[],
+    )?;
+    let metadados = n(
+        "SELECT COUNT(*) FROM guardados
+         WHERE tipo = 'link' AND estado = 'com_midia' AND pasta IS NOT NULL
+           AND info_lido_em IS NULL",
+        &[],
+    )?;
     let proxima_em: Option<i64> = conn.query_row(
         "SELECT MIN(t) FROM (
              SELECT proxima_tentativa AS t FROM guardados
@@ -279,7 +291,11 @@ pub fn contar_fila(
              WHERE s.estado = 'sugerida' AND g.estado <> 'removido'",
             &[],
         )?,
+        extracao_pendente: extracoes,
+        metadados_pendentes: metadados,
         prontos_agora: downloads
+            + extracoes
+            + metadados
             + if transcrever { transcricoes } else { 0 }
             + if sugerir { sugestoes } else { 0 },
         proxima_em,
@@ -351,6 +367,27 @@ fn linha_info(l: &Row<'_>) -> rusqlite::Result<GuardadoInfo> {
         causa_erro: causa.as_deref().and_then(CausaFalha::de_texto),
         origem_texto: l.get("origem_texto")?,
         compartilhado_em: l.get("compartilhado_em")?,
+        detalhes: None,
+        arquivo: if l.get::<_, String>("tipo")? == "arquivo" {
+            Some(ArquivoGuardado {
+                nome: l
+                    .get::<_, Option<String>>("arquivo_nome")?
+                    .unwrap_or_default(),
+                mime: l
+                    .get::<_, Option<String>>("arquivo_mime")?
+                    .unwrap_or_default(),
+                tamanho: u64::try_from(l.get::<_, Option<i64>>("arquivo_tamanho")?.unwrap_or(0))
+                    .unwrap_or(0),
+                sha256: l
+                    .get::<_, Option<String>>("arquivo_sha256")?
+                    .unwrap_or_default(),
+            })
+        } else {
+            None
+        },
+        ocr_texto: l.get("ocr_texto")?,
+        capturado_em: l.get("capturado_em")?,
+        extracao: extracao_de_texto(&l.get::<_, String>("extracao_estado")?),
     })
 }
 
@@ -369,6 +406,7 @@ pub fn obter(conn: &Connection, id: i64) -> Resultado<Option<GuardadoInfo>> {
     info.map(|mut i| {
         i.tags = tags_de(conn, id)?;
         i.tags_sugeridas = sugeridas_de(conn, id)?;
+        i.detalhes = detalhes_de(conn, id)?;
         Ok(i)
     })
     .transpose()
@@ -882,11 +920,13 @@ pub fn reindexar_texto(conn: &Connection, id: i64) -> Resultado<()> {
     )?;
     if estado != "removido" {
         let tags = tags_de(&tx, id)?.join(" ");
-        for (origem, conteudo) in [
+        let mut linhas = vec![
             ("titulo", titulo.unwrap_or_default()),
             ("texto", texto),
             ("tags", tags),
-        ] {
+        ];
+        linhas.extend(linhas_extras_do_indice(&tx, id)?);
+        for (origem, conteudo) in linhas {
             if !conteudo.trim().is_empty() {
                 tx.execute(
                     "INSERT INTO guardados_fts (texto, guardado_id, origem, inicio_s)

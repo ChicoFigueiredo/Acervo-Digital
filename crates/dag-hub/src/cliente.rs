@@ -3,12 +3,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dag_guardados::ArquivoEmGravacao;
 use serde_json::{Value, json};
 
 use crate::caixa::{AcaoHub, EnvioHub};
 use crate::config::{ConfigHub, Credencial};
 use crate::erro::{ErroHub, Resultado};
-use crate::http::{Http, Metodo, RespostaHttp};
+use crate::http::{Http, Metodo, RespostaFluxo, RespostaHttp};
 use crate::token::{ProvedorToken, Relogio, relogio_real};
 use crate::util::linha_segura;
 
@@ -35,9 +36,14 @@ pub struct ClienteHub {
     /// Para as esperas longas (long-poll da Caixa de Entrada e das Ações): prazo maior que o
     /// `waitMs` máximo do Gateway (30 s).
     http_longo: Http,
+    /// Para baixar o arquivo de um Envio (até 2 GB): prazo de horas, não de segundos.
+    http_arquivo: Http,
     /// Intervalo mínimo entre pedidos ao Gateway, somado em todo o processo ([`esperar_vez`]).
     ritmo: Duration,
 }
+
+/// Prazo total de um download de arquivo de Envio.
+const PRAZO_DO_ARQUIVO: Duration = Duration::from_secs(6 * 3600);
 
 /// Intervalo mínimo entre dois pedidos do DAG ao Gateway. O Caddy da VPS limita a 60 pedidos em
 /// 3 s por IP e o fail2ban bane o IP de casa (onde também rodam os outros plugins e o Serviço de
@@ -150,6 +156,7 @@ impl ClienteHub {
             token,
             http,
             http_longo,
+            http_arquivo: Http::novo(PRAZO_DO_ARQUIVO),
             ritmo: Duration::ZERO,
         })
     }
@@ -317,6 +324,88 @@ impl ClienteHub {
         }
     }
 
+    /// Baixa o arquivo de um Envio de arquivo (`GET .../shares/{shareId}/file`, escopo
+    /// `shares.consume`, só enquanto o Envio está entregue) **em fluxo** para `destino`, sem
+    /// carregá-lo na memória. Retoma de `destino.escrito()` com `Range` se o Gateway aceitar
+    /// (`206`); se responder `200` com o arquivo inteiro, recomeça do zero. Não confere o
+    /// SHA-256 nem confirma o Envio: quem chama faz isso depois de gravar.
+    ///
+    /// # Errors
+    /// `shareId` inválido, rede (o que já foi gravado fica para a próxima retomada), credenciais
+    /// ou recusa do Gateway (`404`: Envio sem arquivo, já confirmado ou de outro plugin).
+    pub fn baixar_arquivo(&self, share_id: &str, destino: &mut ArquivoEmGravacao) -> Resultado<()> {
+        if !id_valido(share_id, 16, 64) {
+            return Err(ErroHub::Invalido("shareId inválido".into()));
+        }
+        let caminho = format!("/v1/plugins/{}/shares/{share_id}/file", self.plugin_id);
+        let mut resp = self.pedir_arquivo(&caminho, destino.escrito())?;
+        if resp.status == 416 {
+            // O parcial passou do que o Gateway tem: começa de novo.
+            destino.recomecar().map_err(es)?;
+            resp = self.pedir_arquivo(&caminho, 0)?;
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(erro_do_gateway(&RespostaHttp {
+                status: resp.status,
+                corpo: resp.corpo_erro,
+                retry_after: resp.retry_after,
+            }));
+        }
+        let continua = resp.status == 206
+            && resp
+                .content_range
+                .as_deref()
+                .and_then(inicio_do_content_range)
+                == Some(destino.escrito());
+        if !continua && destino.escrito() > 0 {
+            // O Gateway ignorou o `Range` (ou respondeu outro trecho): o corpo é o arquivo inteiro.
+            destino.recomecar().map_err(es)?;
+        }
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = resp
+                .leitor
+                .read(&mut buf)
+                .map_err(|e| ErroHub::Rede(linha_segura(&e.to_string(), 200)))?;
+            if n == 0 {
+                break;
+            }
+            destino.gravar(&buf[..n]).map_err(es)?;
+        }
+        if destino.escrito() < destino.tamanho() {
+            return Err(ErroHub::Rede(format!(
+                "o download parou em {} de {} bytes",
+                destino.escrito(),
+                destino.tamanho()
+            )));
+        }
+        Ok(())
+    }
+
+    fn pedir_arquivo(&self, caminho: &str, de: u64) -> Resultado<RespostaFluxo> {
+        let url = format!("{}{caminho}", self.base);
+        for tentativa in 0..2 {
+            esperar_vez(self.ritmo)?;
+            let t = self.token.obter()?;
+            let auth = format!("Bearer {}", t.expor());
+            let faixa = format!("bytes={de}-");
+            let mut cab: Vec<(&str, &str)> = vec![("Authorization", &auth), ("Accept", "*/*")];
+            if de > 0 {
+                cab.push(("Range", &faixa));
+            }
+            let r = self.http_arquivo.obter_em_fluxo(&url, &cab)?;
+            if r.status == 429 {
+                return Err(pausar_por_429(r.retry_after));
+            }
+            if r.status == 401 && tentativa == 0 {
+                self.token.invalidar();
+                continue;
+            }
+            return Ok(r);
+        }
+        Err(ErroHub::Credenciais)
+    }
+
     /// Confirma o Envio (`confirmed`: recebido e guardado de forma durável). Só depois de o
     /// Guardado estar gravado no Catálogo.
     ///
@@ -475,6 +564,21 @@ pub fn tags_publicaveis(tags: &[String]) -> Vec<String> {
 }
 
 /// Converte uma resposta de erro do Gateway (`{ error: { code, message } }` ou variantes).
+fn es(e: dag_guardados::ErroGuardados) -> ErroHub {
+    ErroHub::Es(linha_segura(&e.to_string(), 200))
+}
+
+/// Primeiro byte de `Content-Range: bytes 100-199/200`.
+fn inicio_do_content_range(v: &str) -> Option<u64> {
+    v.trim()
+        .strip_prefix("bytes ")?
+        .split(['-', '/'])
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 fn erro_do_gateway(r: &RespostaHttp) -> ErroHub {
     let v: Value = serde_json::from_str(&r.corpo).unwrap_or(Value::Null);
     let achar = |chave: &str| -> Option<String> {

@@ -114,7 +114,10 @@ fn tela_so_usa_componentes_do_kit() {
     tipos(&montar_tela(&completo()), &mut t);
     for x in &t {
         assert!(
-            ["section", "metric", "list", "text", "series", "action", "search"].contains(&x.as_str()),
+            [
+                "section", "metric", "list", "text", "series", "action", "search"
+            ]
+            .contains(&x.as_str()),
             "{x}"
         );
     }

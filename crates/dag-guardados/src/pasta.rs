@@ -9,16 +9,168 @@
 //! * Só se grava [`ARQUIVOS_GRAVAVEIS`] (metadados e Transcrição). Mídia nunca é criada,
 //!   sobrescrita nem apagada aqui: quem a escreve é o yt-dlp, com `cwd` na subpasta.
 //! * Reescrever os metadados é atômico (arquivo temporário vizinho e `rename`).
+//! * O arquivo de um Guardado de arquivo (foto, PDF ou vídeo enviado pelo Hub, ADR 0017) entra
+//!   por [`ArquivoEmGravacao`]: grava num `.arquivo.parcial` (retomável), confere tamanho e
+//!   SHA-256 e só então vira `arquivo.<ext>` (extensão fixa pelo tipo de mídia), sem nunca
+//!   sobrescrever um `arquivo.<ext>` que já exista.
 //! * Nada aqui apaga arquivo.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+
+use dag_core::ArquivoGuardado;
+use sha2::{Digest, Sha256};
 
 use crate::erro::{ErroGuardados, Resultado};
 
 /// Arquivos que o DAG escreve dentro da subpasta de um Guardado.
 pub const ARQUIVOS_GRAVAVEIS: [&str; 3] = ["metadados.json", "transcricao.json", "transcricao.txt"];
+
+/// Extensão com que o arquivo de um Guardado de arquivo é gravado, pelo tipo de mídia (lista
+/// fixa: nada vem do nome que o aparelho mandou). `None` = tipo que os Guardados não aceitam.
+#[must_use]
+pub fn extensao_do_mime(mime: &str) -> Option<&'static str> {
+    Some(match mime.trim().to_ascii_lowercase().as_str() {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "application/pdf" => "pdf",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        "video/3gpp" => "3gp",
+        "video/mpeg" => "mpg",
+        "video/x-msvideo" => "avi",
+        _ => return None,
+    })
+}
+
+/// Nome do arquivo gravado para este tipo de mídia (`arquivo.pdf`).
+#[must_use]
+pub fn nome_do_arquivo_enviado(mime: &str) -> Option<String> {
+    extensao_do_mime(mime).map(|e| format!("arquivo.{e}"))
+}
+
+const PARCIAL: &str = ".arquivo.parcial";
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(64), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// SHA-256 e tamanho de um arquivo, lido em fluxo.
+fn resumo_do_arquivo(caminho: &Path) -> std::io::Result<(u64, Sha256)> {
+    let mut f = fs::File::open(caminho)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok((total, h))
+}
+
+/// O arquivo de um Guardado de arquivo sendo gravado, em pedaços, na subpasta dele. Retomável:
+/// reabrir encontra o `.arquivo.parcial` e continua de onde parou ([`escrito`](Self::escrito)).
+#[derive(Debug)]
+pub struct ArquivoEmGravacao {
+    arquivo: fs::File,
+    parcial: PathBuf,
+    destino: PathBuf,
+    nome: String,
+    tamanho: u64,
+    sha256: String,
+    escrito: u64,
+    hash: Sha256,
+}
+
+impl ArquivoEmGravacao {
+    /// Tamanho declarado do arquivo.
+    #[must_use]
+    pub fn tamanho(&self) -> u64 {
+        self.tamanho
+    }
+
+    /// Quantos bytes já estão gravados (de onde a retomada deve continuar).
+    #[must_use]
+    pub fn escrito(&self) -> u64 {
+        self.escrito
+    }
+
+    /// Acrescenta o próximo pedaço.
+    ///
+    /// # Errors
+    /// [`ErroGuardados::Fonte`] se passar do tamanho declarado; E/S.
+    pub fn gravar(&mut self, bytes: &[u8]) -> Resultado<()> {
+        if self.escrito + bytes.len() as u64 > self.tamanho {
+            return Err(ErroGuardados::Fonte(
+                "o arquivo recebido é maior do que o declarado".into(),
+            ));
+        }
+        self.arquivo.write_all(bytes)?;
+        self.hash.update(bytes);
+        self.escrito += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// Descarta o que foi gravado e recomeça do zero (o parcial é truncado, não apagado).
+    ///
+    /// # Errors
+    /// E/S.
+    pub fn recomecar(&mut self) -> Resultado<()> {
+        self.arquivo = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&self.parcial)?;
+        self.hash = Sha256::new();
+        self.escrito = 0;
+        Ok(())
+    }
+
+    /// Confere tamanho e SHA-256 e, estando certos, grava o arquivo definitivo (`arquivo.<ext>`)
+    /// e devolve o nome. Se não conferem, o parcial é truncado (o próximo envio começa limpo) e
+    /// o erro diz por quê.
+    ///
+    /// # Errors
+    /// [`ErroGuardados::Fonte`] se tamanho ou SHA-256 não batem (corrupção no caminho: vale
+    /// tentar de novo); [`ErroGuardados::Pasta`] se o
+    /// destino já existe com outro conteúdo; E/S.
+    pub fn concluir(mut self) -> Resultado<String> {
+        self.arquivo.sync_all()?;
+        if self.escrito != self.tamanho {
+            let (a, d) = (self.escrito, self.tamanho);
+            self.recomecar()?;
+            return Err(ErroGuardados::Fonte(format!(
+                "o arquivo recebido tem {a} bytes, o Envio declarou {d}"
+            )));
+        }
+        if hex(&self.hash.clone().finalize()) != self.sha256 {
+            self.recomecar()?;
+            return Err(ErroGuardados::Fonte(
+                "o SHA-256 do arquivo recebido não confere com o do Envio".into(),
+            ));
+        }
+        if fs::symlink_metadata(&self.destino).is_ok() {
+            return Err(ErroGuardados::Pasta(format!(
+                "{} já existe: o DAG não sobrescreve arquivo da Pasta dos Guardados",
+                self.destino.display()
+            )));
+        }
+        fs::rename(&self.parcial, &self.destino)?;
+        Ok(self.nome)
+    }
+}
 
 /// A Pasta dos Guardados aberta.
 #[derive(Debug, Clone)]
@@ -143,6 +295,98 @@ impl PastaDosGuardados {
         Ok(())
     }
 
+    /// O arquivo definitivo de um Guardado de arquivo, se já está na subpasta com o tamanho e o
+    /// SHA-256 do Envio (a gravação terminou antes de uma queda). Devolve o nome.
+    ///
+    /// # Errors
+    /// [`ErroGuardados::Invalido`] para tipo de mídia não aceito; [`ErroGuardados::Pasta`];
+    /// E/S.
+    pub fn arquivo_enviado(
+        &self,
+        subpasta: &str,
+        arq: &ArquivoGuardado,
+    ) -> Resultado<Option<String>> {
+        let nome = nome_do_arquivo_enviado(&arq.mime).ok_or_else(|| tipo_nao_aceito(&arq.mime))?;
+        let Some(dir) = self.subpasta(subpasta)? else {
+            return Ok(None);
+        };
+        let caminho = dir.join(&nome);
+        if !fs::symlink_metadata(&caminho).is_ok_and(|m| m.is_file() && m.len() == arq.tamanho) {
+            return Ok(None);
+        }
+        let (_, h) = resumo_do_arquivo(&caminho)?;
+        Ok((hex(&h.finalize()) == arq.sha256).then_some(nome))
+    }
+
+    /// Tamanho do arquivo comum `nome` da subpasta, se existe (só lê os metadados).
+    ///
+    /// # Errors
+    /// [`ErroGuardados::Pasta`] se a subpasta ou o nome forem inválidos.
+    pub fn tamanho_do_arquivo(&self, subpasta: &str, nome: &str) -> Resultado<Option<u64>> {
+        if !nome_simples(nome) {
+            return Err(ErroGuardados::Pasta(format!("nome inválido: {nome:?}")));
+        }
+        Ok(self.subpasta(subpasta)?.and_then(|d| {
+            fs::symlink_metadata(d.join(nome))
+                .ok()
+                .filter(fs::Metadata::is_file)
+                .map(|m| m.len())
+        }))
+    }
+
+    /// Começa (ou retoma) a gravação do arquivo de um Guardado de arquivo na subpasta.
+    ///
+    /// # Errors
+    /// [`ErroGuardados::Invalido`] para tipo de mídia não aceito, tamanho zero ou SHA-256 que
+    /// não é hexadecimal de 64 dígitos; [`ErroGuardados::Pasta`]; E/S.
+    pub fn iniciar_arquivo(
+        &self,
+        subpasta: &str,
+        arq: &ArquivoGuardado,
+    ) -> Resultado<ArquivoEmGravacao> {
+        let nome = nome_do_arquivo_enviado(&arq.mime).ok_or_else(|| tipo_nao_aceito(&arq.mime))?;
+        if arq.tamanho == 0
+            || arq.sha256.len() != 64
+            || !arq
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(ErroGuardados::Invalido(
+                "o Envio traz tamanho ou SHA-256 inválidos".into(),
+            ));
+        }
+        let dir = self.garantir_subpasta(subpasta)?;
+        let parcial = dir.join(PARCIAL);
+        if fs::symlink_metadata(&parcial).is_ok_and(|m| !m.is_file()) {
+            return Err(ErroGuardados::Pasta(format!(
+                "{} existe e não é um arquivo comum",
+                parcial.display()
+            )));
+        }
+        // Retomada: o que já está no parcial vale se não passa do declarado; senão recomeça.
+        let (ja, hash) = match resumo_do_arquivo(&parcial) {
+            Ok((n, h)) if n <= arq.tamanho => (n, h),
+            _ => (0, Sha256::new()),
+        };
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(ja == 0)
+            .open(&parcial)?;
+        f.seek(SeekFrom::Start(ja))?;
+        Ok(ArquivoEmGravacao {
+            arquivo: f,
+            parcial,
+            destino: dir.join(&nome),
+            nome,
+            tamanho: arq.tamanho,
+            sha256: arq.sha256.clone(),
+            escrito: ja,
+            hash,
+        })
+    }
+
     /// Todos os arquivos comuns da subpasta (recursivo, sem seguir links), em ordem.
     ///
     /// # Errors
@@ -156,6 +400,13 @@ impl PastaDosGuardados {
         saida.sort();
         Ok(saida)
     }
+}
+
+fn tipo_nao_aceito(mime: &str) -> ErroGuardados {
+    ErroGuardados::Invalido(format!(
+        "tipo de arquivo não aceito pelos Guardados: {}",
+        mime.chars().take(60).collect::<String>()
+    ))
 }
 
 fn percorrer(dir: &Path, saida: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -201,6 +452,89 @@ mod testes {
             assert!(p.gravar(sub, arq, b"x").is_err(), "{sub}/{arq}");
         }
         assert!(!t.path().join("fora.json").exists());
+    }
+
+    fn arquivo(conteudo: &[u8], mime: &str) -> ArquivoGuardado {
+        let mut h = Sha256::new();
+        h.update(conteudo);
+        ArquivoGuardado {
+            nome: "foto.jpg".into(),
+            mime: mime.into(),
+            tamanho: conteudo.len() as u64,
+            sha256: hex(&h.finalize()),
+        }
+    }
+
+    #[test]
+    fn grava_o_arquivo_enviado_em_pedacos_e_so_entao_o_nome_definitivo() {
+        let t = tempfile::tempdir().unwrap();
+        let p = PastaDosGuardados::abrir(&t.path().join("g")).unwrap();
+        let a = arquivo(b"0123456789", "application/pdf");
+        let mut g = p.iniciar_arquivo("000001-arquivo", &a).unwrap();
+        g.gravar(b"01234").unwrap();
+        g.gravar(b"56789").unwrap();
+        assert!(
+            !t.path().join("g/000001-arquivo/arquivo.pdf").exists(),
+            "só existe depois de conferido"
+        );
+        assert_eq!(g.concluir().unwrap(), "arquivo.pdf");
+        assert_eq!(
+            fs::read(t.path().join("g/000001-arquivo/arquivo.pdf")).unwrap(),
+            b"0123456789"
+        );
+        assert!(!t.path().join("g/000001-arquivo/.arquivo.parcial").exists());
+        assert_eq!(
+            p.arquivo_enviado("000001-arquivo", &a).unwrap().as_deref(),
+            Some("arquivo.pdf")
+        );
+    }
+
+    #[test]
+    fn retoma_o_parcial_de_onde_parou_e_confere_o_todo() {
+        let t = tempfile::tempdir().unwrap();
+        let p = PastaDosGuardados::abrir(&t.path().join("g")).unwrap();
+        let a = arquivo(b"abcdefghij", "video/mp4");
+        let mut g = p.iniciar_arquivo("000002-arquivo", &a).unwrap();
+        g.gravar(b"abcd").unwrap();
+        drop(g); // a queda no meio
+        let mut g = p.iniciar_arquivo("000002-arquivo", &a).unwrap();
+        assert_eq!(g.escrito(), 4);
+        g.gravar(b"efghij").unwrap();
+        assert_eq!(g.concluir().unwrap(), "arquivo.mp4");
+    }
+
+    #[test]
+    fn sha_errado_ou_tamanho_errado_recusa_e_o_proximo_envio_recomeca() {
+        let t = tempfile::tempdir().unwrap();
+        let p = PastaDosGuardados::abrir(&t.path().join("g")).unwrap();
+        let a = arquivo(b"conteudo", "image/png");
+        let mut g = p.iniciar_arquivo("000003-arquivo", &a).unwrap();
+        g.gravar(b"conteuda").unwrap();
+        assert!(matches!(g.concluir(), Err(ErroGuardados::Fonte(_))));
+        assert!(!t.path().join("g/000003-arquivo/arquivo.png").exists());
+        let mut g = p.iniciar_arquivo("000003-arquivo", &a).unwrap();
+        assert_eq!(g.escrito(), 0, "o parcial ruim foi descartado");
+        g.gravar(b"conte").unwrap();
+        assert!(g.concluir().is_err(), "tamanho menor que o declarado");
+        let mut g = p.iniciar_arquivo("000003-arquivo", &a).unwrap();
+        assert!(g.gravar(b"conteudo e mais").is_err(), "passou do declarado");
+    }
+
+    #[test]
+    fn recusa_tipo_de_midia_fora_da_lista_e_nao_sobrescreve_o_definitivo() {
+        let t = tempfile::tempdir().unwrap();
+        let p = PastaDosGuardados::abrir(&t.path().join("g")).unwrap();
+        assert!(
+            p.iniciar_arquivo("000004-arquivo", &arquivo(b"x", "application/x-sh"))
+                .is_err()
+        );
+        let a = arquivo(b"novo", "image/webp");
+        let dir = p.garantir_subpasta("000004-arquivo").unwrap();
+        fs::write(dir.join("arquivo.webp"), b"antigo").unwrap();
+        let mut g = p.iniciar_arquivo("000004-arquivo", &a).unwrap();
+        g.gravar(b"novo").unwrap();
+        assert!(matches!(g.concluir(), Err(ErroGuardados::Pasta(_))));
+        assert_eq!(fs::read(dir.join("arquivo.webp")).unwrap(), b"antigo");
     }
 
     #[test]

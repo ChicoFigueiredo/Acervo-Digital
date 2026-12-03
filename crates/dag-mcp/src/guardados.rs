@@ -26,7 +26,7 @@ pub fn ferramentas() -> Vec<Ferramenta> {
             "guardados_buscar",
             "guardados",
             &format!(
-                "Busca nos Guardados (Transcrição, título, texto do usuário e Tags). Cada achado traz o Guardado, o trecho e, para a Transcrição, o instante em segundos do trecho que casou. Somente leitura. {DADO_NAO_CONFIAVEL}"
+                "Busca nos Guardados (Transcrição, título, texto do usuário, Tags, Autor, descrição, hashtags, texto de PDF e de foto). Cada achado traz o Guardado, o trecho e, para a Transcrição, o instante em segundos do trecho que casou. Somente leitura. {DADO_NAO_CONFIAVEL}"
             ),
             objeto(
                 json!({"termo": {"type": "string", "description": "Palavras que precisam aparecer no mesmo trecho"},
@@ -103,6 +103,18 @@ pub fn ferramentas() -> Vec<Ferramenta> {
             ),
         ),
         f(
+            "guardados_reprocessar",
+            "guardados",
+            &format!(
+                "Lê o midia.info.json dos Guardados já baixados e grava Autor, descrição, hashtags, data de publicação, contagens e legendas no Catálogo e na busca. Idempotente; sem `todos` só os ainda não lidos. {SO_PASTA}"
+            ),
+            objeto(
+                json!({"limite": {"type": "integer", "minimum": 1, "maximum": 100000},
+                    "todos": {"type": "boolean", "description": "Refaz também os já lidos"}}),
+                &[],
+            ),
+        ),
+        f(
             "guardados_retentar",
             "guardados",
             "Tenta baixar de novo agora um Guardado sem mídia (zera as tentativas).",
@@ -127,6 +139,7 @@ pub fn preparar(nome: &str, obj: &mut Map<String, Value>) -> Result<(), String> 
         "guardados_tags_recusar" => "tags_recusar",
         "guardados_processar" => "processar",
         "guardados_retentar" => "retentar",
+        "guardados_reprocessar" => "reprocessar_metadados",
         outro => return Err(format!("ferramenta desconhecida: {outro}")),
     };
     let exige = match acao {
@@ -167,6 +180,49 @@ fn achado(a: &AchadoBusca) -> String {
         cortar(&a.trecho, 200),
         a.url
     )
+}
+
+/// Metadados da plataforma e do arquivo, em uma frase (vazia se não há nenhum).
+fn detalhes_em_texto(g: &dag_core::GuardadoInfo) -> String {
+    let mut p: Vec<String> = Vec::new();
+    if let Some(a) = &g.arquivo {
+        p.push(format!(
+            "arquivo {} ({}, {} bytes)",
+            a.nome, a.mime, a.tamanho
+        ));
+    }
+    if let Some(d) = &g.detalhes {
+        if let Some(a) = &d.autor {
+            p.push(format!(
+                "Autor {} {} canal {}",
+                a.nome.as_deref().unwrap_or("-"),
+                a.usuario.as_deref().unwrap_or("-"),
+                a.canal_url.as_deref().or(a.canal.as_deref()).unwrap_or("-")
+            ));
+        }
+        if let Some(t) = &d.descricao {
+            p.push(format!("descrição \"{}\"", cortar(t, 200)));
+        }
+        if !d.hashtags.is_empty() {
+            p.push(format!("hashtags {}", d.hashtags.join(", ")));
+        }
+        let n: Vec<String> = [
+            ("visualizações", d.visualizacoes),
+            ("curtidas", d.curtidas),
+            ("comentários", d.comentarios),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|v| format!("{v} {k}")))
+        .collect();
+        if !n.is_empty() {
+            p.push(n.join(", "));
+        }
+    }
+    if p.is_empty() {
+        String::new()
+    } else {
+        format!(" {}.", p.join("; "))
+    }
 }
 
 /// Resumo em texto da resposta dos Guardados.
@@ -210,7 +266,7 @@ pub fn resumir_guardados(d: &DadosGuardados) -> String {
             }
         }
         DadosGuardados::Guardado { guardado: g } => format!(
-            "Guardado #{} [{}{}] \"{}\" <{}> plataforma {}; autor {}; tags: {}; sugeridas: {}; {} trecho(s) de Transcrição.{}",
+            "Guardado #{} [{}{}] \"{}\" <{}> plataforma {}; autor {}; tags: {}; sugeridas: {}; {} trecho(s) de Transcrição.{}{}",
             g.id,
             g.estado.como_texto(),
             if g.estado == EstadoGuardado::SemMidia {
@@ -236,7 +292,8 @@ pub fn resumir_guardados(d: &DadosGuardados) -> String {
             g.ultimo_erro.as_ref().map_or(String::new(), |e| format!(
                 " Último erro: {}",
                 cortar(e, 200)
-            ))
+            )),
+            detalhes_em_texto(g)
         ),
         DadosGuardados::Processado { resumo: r } => {
             if r.pausado {
@@ -288,6 +345,9 @@ pub fn resumir_guardados(d: &DadosGuardados) -> String {
                 "Cookies guardados (cifrados) de: {}.",
                 plataformas.join(", ")
             )
+        }
+        DadosGuardados::Reprocessado { lidos } => {
+            format!("Metadados lidos do midia.info.json: {lidos} Guardado(s).")
         }
         DadosGuardados::Recebido { id, novo, .. } => {
             format!(

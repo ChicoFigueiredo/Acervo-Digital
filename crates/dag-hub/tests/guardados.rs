@@ -377,6 +377,7 @@ fn vistos() -> GuardadosVistos {
             com_tags_sugeridas: 1,
             prontos_agora: 2,
             proxima_em: None,
+            ..FilaGuardados::default()
         },
         recentes: vec![
             resumo(

@@ -15,6 +15,7 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+sha2.workspace = true
 # Pasta privada (0700) e arquivo 0600 dos cookies entregues ao yt-dlp; apagados ao soltar.
 tempfile.workspace = true
 # Mesmo cliente HTTP síncrono, sem TLS, do dag-biblio-ia: o serviço de Transcrição é local.

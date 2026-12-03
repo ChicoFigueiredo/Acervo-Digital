@@ -26,11 +26,14 @@ fn manifesto_pede_o_destino_de_envio_dos_guardados() {
         m["requestedCapabilities"],
         serde_json::json!(["share.receive"])
     );
-    assert_eq!(m["minHubVersion"], "0.2.0");
+    assert_eq!(m["minHubVersion"], "0.13.0");
     let alvo = &m["shareTargets"][0];
     assert_eq!(alvo["id"], "guardar");
     assert_eq!(alvo["label"], "Guardar no DAG");
-    assert_eq!(alvo["accepts"], serde_json::json!(["url"]));
+    assert_eq!(
+        alvo["accepts"],
+        serde_json::json!(["url", "image", "pdf", "video"])
+    );
     assert_eq!(alvo["tagsSource"], true);
     assert_eq!(m["shareTargets"].as_array().unwrap().len(), 1);
 }

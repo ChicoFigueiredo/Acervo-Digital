@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use clap::{Subcommand, ValueEnum};
 use dag_core::{
-    AcaoGuardados, AchadoBusca, Comando, DadosGuardados, EstadoGuardado, EstadoTranscricao,
-    GuardadoInfo, Resposta,
+    AcaoGuardados, AchadoBusca, Comando, DadosGuardados, EstadoExtracao, EstadoGuardado,
+    EstadoTranscricao, GuardadoInfo, Resposta,
 };
 
 /// Estado do Guardado, como filtro.
@@ -71,6 +71,16 @@ pub enum Guardados {
     Processar {
         #[arg(long)]
         limite: Option<u32>,
+    },
+    /// Lê o `midia.info.json` dos Guardados já baixados e grava Autor, descrição, hashtags,
+    /// contagens e legendas no Catálogo e na busca (idempotente)
+    Reprocessar {
+        /// Quantos Guardados no máximo (padrão 1000)
+        #[arg(long)]
+        limite: Option<u32>,
+        /// Refaz também os que já foram lidos
+        #[arg(long)]
+        todos: bool,
     },
     /// Tenta baixar de novo agora (zera as tentativas)
     Retentar { id: i64 },
@@ -179,6 +189,9 @@ pub fn preparar(g: Guardados) -> Result<Comando, Box<Resposta>> {
         Guardados::Tags(Tags::Aceitar { id, tags }) => AcaoGuardados::TagsAceitar { id, tags },
         Guardados::Tags(Tags::Recusar { id, tags }) => AcaoGuardados::TagsRecusar { id, tags },
         Guardados::Processar { limite } => AcaoGuardados::Processar { limite },
+        Guardados::Reprocessar { limite, todos } => {
+            AcaoGuardados::ReprocessarMetadados { limite, todos }
+        }
         Guardados::Retentar { id } => AcaoGuardados::Retentar { id },
         Guardados::Remover { id } => AcaoGuardados::Remover { id },
         Guardados::Config {
@@ -243,6 +256,133 @@ pub fn preparar(g: Guardados) -> Result<Comando, Box<Resposta>> {
         Guardados::Chave(Chave::Religar) => AcaoGuardados::Chave { pausada: false },
     };
     Ok(Comando::Guardados { acao })
+}
+
+/// Texto de uma linha para a descrição (sem quebras e com no máximo `max` caracteres).
+fn resumir(t: &str, max: usize) -> String {
+    let uma: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if uma.chars().count() > max {
+        let c: String = uma.chars().take(max).collect();
+        format!("{c}…")
+    } else {
+        uma
+    }
+}
+
+/// Tamanho legível (`1,5 MiB`).
+fn tamanho_legivel(b: u64) -> String {
+    const U: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{b} B")
+    } else {
+        format!("{v:.1} {}", U[i]).replace('.', ",")
+    }
+}
+
+/// Os campos de metadados e de arquivo do Guardado (linhas já com o recuo).
+fn campos_extras(g: &GuardadoInfo) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    if let Some(a) = &g.arquivo {
+        let _ = writeln!(
+            s,
+            "  arquivo:     {} ({}, {})",
+            a.nome,
+            a.mime,
+            tamanho_legivel(a.tamanho)
+        );
+        let _ = writeln!(s, "  sha256:      {}", a.sha256);
+    }
+    if let Some(c) = g.capturado_em {
+        let _ = writeln!(s, "  tirada em:   {}", dag_core::formato::data_hora_utc(c));
+    }
+    if let Some(o) = &g.ocr_texto {
+        let _ = writeln!(s, "  texto da foto: {}", resumir(o, 300));
+    }
+    if g.extracao != EstadoExtracao::NaoSeAplica {
+        let _ = writeln!(
+            s,
+            "  texto do PDF: {}",
+            match g.extracao {
+                EstadoExtracao::Pendente => "extração pendente",
+                EstadoExtracao::Pronta => "extraído e indexado",
+                EstadoExtracao::Desistiu => "extração desistiu (veja `retentar`)",
+                EstadoExtracao::NaoSeAplica => "",
+            }
+        );
+    }
+    let Some(d) = &g.detalhes else {
+        return s;
+    };
+    if let Some(a) = &d.autor {
+        let _ = writeln!(
+            s,
+            "  Autor:       {}{}",
+            a.nome.as_deref().unwrap_or("(sem nome)"),
+            a.usuario
+                .as_deref()
+                .map(|u| format!(" ({u})"))
+                .unwrap_or_default()
+        );
+        if let Some(c) = &a.canal {
+            let _ = writeln!(s, "  canal:       {c}");
+        }
+        if let Some(u) = &a.canal_url {
+            let _ = writeln!(s, "  canal (url): {u}");
+        }
+    }
+    if let Some(i) = &d.id_plataforma {
+        let _ = writeln!(s, "  id na plataforma: {i}");
+    }
+    let contagens: Vec<String> = [
+        ("visualizações", d.visualizacoes),
+        ("curtidas", d.curtidas),
+        ("comentários", d.comentarios),
+    ]
+    .into_iter()
+    .filter_map(|(n, v)| v.map(|v| format!("{v} {n}")))
+    .collect();
+    if !contagens.is_empty() {
+        let _ = writeln!(s, "  números:     {}", contagens.join(", "));
+    }
+    if let Some(t) = &d.descricao {
+        let _ = writeln!(s, "  descrição:   {}", resumir(t, 300));
+    }
+    if !d.hashtags.is_empty() {
+        let _ = writeln!(
+            s,
+            "  hashtags:    {}",
+            d.hashtags
+                .iter()
+                .map(|h| format!("#{h}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
+    if !d.legendas.is_empty() {
+        let lista = |auto: bool| {
+            d.legendas
+                .iter()
+                .filter(|l| l.automatica == auto)
+                .map(|l| l.idioma.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (manuais, automaticas) = (lista(false), lista(true));
+        if !manuais.is_empty() {
+            let _ = writeln!(s, "  legendas:    {manuais}");
+        }
+        if !automaticas.is_empty() {
+            let _ = writeln!(s, "  legendas automáticas: {}", resumir(&automaticas, 120));
+        }
+    }
+    s
 }
 
 /// `3725.4` para `1:02:05`.
@@ -347,19 +487,18 @@ pub fn texto(d: &DadosGuardados) -> String {
             let _ = writeln!(s, "  link:        {}", g.url);
             let _ = writeln!(s, "  plataforma:  {}", g.plataforma);
             let _ = writeln!(s, "  estado:      {}", estado_txt(g));
-            if let Some(a) = &g.autor {
+            if g.detalhes.as_ref().is_none_or(|d| d.autor.is_none())
+                && let Some(a) = &g.autor
+            {
                 let _ = writeln!(s, "  autor:       {a}");
             }
             if let Some(d) = g.duracao_s {
                 let _ = writeln!(s, "  duração:     {}", instante(d));
             }
             if let Some(e) = g.data_envio {
-                let _ = writeln!(
-                    s,
-                    "  data de envio: {}",
-                    dag_core::formato::data_hora_utc(e)
-                );
+                let _ = writeln!(s, "  publicado em: {}", dag_core::formato::data_hora_utc(e));
             }
+            s.push_str(&campos_extras(g));
             let _ = writeln!(
                 s,
                 "  recebido em: {}",
@@ -410,11 +549,14 @@ pub fn texto(d: &DadosGuardados) -> String {
             } else {
                 let _ = writeln!(
                     s,
-                    "Baixados: {} (falhas {}). Transcritos: {} (falhas {}). Tags Sugeridas: {}. Retomados: {}.",
+                    "Baixados: {} (falhas {}). Transcritos: {} (falhas {}). Textos de PDF: {} (falhas {}). Metadados lidos: {}. Tags Sugeridas: {}. Retomados: {}.",
                     r.baixados,
                     r.falhas_download,
                     r.transcritos,
                     r.falhas_transcricao,
+                    r.textos_extraidos,
+                    r.falhas_extracao,
+                    r.metadados_lidos,
                     r.tags_sugeridas,
                     r.recuperados
                 );
@@ -480,6 +622,12 @@ pub fn texto(d: &DadosGuardados) -> String {
                     plataformas.join(", ")
                 );
             }
+        }
+        DadosGuardados::Reprocessado { lidos } => {
+            let _ = writeln!(
+                s,
+                "Metadados lidos do midia.info.json: {lidos} Guardado(s)."
+            );
         }
         DadosGuardados::Recebido { id, novo, .. } => {
             let _ = writeln!(

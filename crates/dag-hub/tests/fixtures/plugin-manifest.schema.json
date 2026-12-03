@@ -92,6 +92,11 @@
     "enabled": {
       "type": "boolean"
     },
+    "icon": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "iconId of an Icon the plugin published (PUT /v1/plugins/{id}/icons/{iconId}); shown on the catalog tile."
+    },
     "hostModule": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*$",
@@ -102,6 +107,18 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,63}$",
       "description": "declarative only: screenId shown when the plugin is opened."
+    },
+    "homeGroup": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,23}$",
+      "description": "declarative only (0.8): groupId of a Screen group. Opening the plugin opens that carousel on its `home` page (replaces homeScreen on a Hub 0.14+; keep homeScreen for older ones). Needs minHubVersion 0.14.0."
+    },
+    "onDemand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actionId"],
+      "description": "declarative only (0.8): when the host opens a Screen of this plugin that does not exist (404), it sends this durable Action with params {screenId} and waits for the Screen to appear. Needs minHubVersion 0.14.0.",
+      "properties": { "actionId": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,63}$" } }
     },
     "shareTargets": {
       "type": "array",
@@ -115,8 +132,24 @@
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
           "label": { "type": "string", "minLength": 1, "maxLength": 40 },
-          "accepts": { "type": "array", "minItems": 1, "maxItems": 1, "uniqueItems": true, "items": { "enum": ["url"] } },
-          "tagsSource": { "type": "boolean", "description": "true: the host offers the Tags this plugin published (tags.publish) in the form. Default false." }
+          "accepts": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "enum": ["url", "image", "pdf", "video"] }, "description": "What the target takes: url (a link), image (jpeg/png/webp up to 8 MiB) and/or pdf (up to 8 MiB). image and pdf need minHubVersion 0.13.0 (0.7)." },
+          "tagsSource": { "type": "boolean", "description": "true: the host offers the Tags this plugin published (tags.publish) in the form. Default false." },
+          "suggestFor": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" }, "description": "0.7: kinds of content the host may suggest this target first for (today: \"receipt\", a payment receipt recognised on the device). Only a hint; the owner still picks the destination." }
+        }
+      }
+    },
+    "links": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "description": "declarative only (0.6): web links the host opens inside the plugin instead of the browser. A tapped URL that starts with `prefix` and continues with one id ([A-Za-z0-9_-]{1,64}, optional trailing slash, query and fragment ignored) opens `route` with {id} replaced. `route` is a screenId or grupo/<groupId>/<screenId>. Prefixes are unique (checked by validateManifest). The Android build must also list the host (intent filter).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["prefix", "route"],
+        "properties": {
+          "prefix": { "type": "string", "pattern": "^https://[a-z0-9.-]+(:[0-9]{1,5})?/([A-Za-z0-9._~-]+/)*$", "maxLength": 200 },
+          "route": { "type": "string", "pattern": "^(grupo/[a-z][a-z0-9-]{0,23}/)?[a-z][a-z0-9-]{0,40}\\{id\\}[a-z0-9-]{0,20}$", "maxLength": 120 }
         }
       }
     }
@@ -154,6 +187,21 @@
             {
               "required": [
                 "shareTargets"
+              ]
+            },
+            {
+              "required": [
+                "links"
+              ]
+            },
+            {
+              "required": [
+                "homeGroup"
+              ]
+            },
+            {
+              "required": [
+                "onDemand"
               ]
             }
           ]
@@ -204,6 +252,21 @@
             {
               "required": [
                 "shareTargets"
+              ]
+            },
+            {
+              "required": [
+                "links"
+              ]
+            },
+            {
+              "required": [
+                "homeGroup"
+              ]
+            },
+            {
+              "required": [
+                "onDemand"
               ]
             }
           ]

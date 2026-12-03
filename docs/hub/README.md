@@ -23,9 +23,10 @@ Sem configuração nada é publicado e nada quebra.
 ## 1. Registrar o plugin no admin do Gateway
 
 Em **Plugins**, envie `docs/hub/manifesto-dag.json` (`id` `br.chico.dag`, `type` `declarative`,
-`homeScreen` `visao-geral`, `minHubVersion` e `minSdkVersion` 0.2.0). Enviar de novo o mesmo `id`
-substitui o manifesto. Ele pede a Capacidade `share.receive` e declara o destino de Envio
-`guardar` ("Guardar no DAG", aceita `url`, `tagsSource: true`).
+`homeScreen` `visao-geral`, `minHubVersion` 0.13.0 e `minSdkVersion` 0.2.0). Enviar de novo o
+mesmo `id` substitui o manifesto. Ele pede a Capacidade `share.receive` e declara o destino de
+Envio `guardar` ("Guardar no DAG", aceita `url`, `image`, `pdf` e `video`, `tagsSource: true`):
+a partir da 0.13.0 o Hub entrega também Envios de arquivo (foto, PDF e vídeo; ADR 0017 do DAG).
 
 Ainda no admin, **conceda `share.receive`** ao plugin: sem a Concessão o destino não aparece no
 formulário de Envio e o Gateway recusa (403) a Caixa de Entrada e as Tags do DAG.

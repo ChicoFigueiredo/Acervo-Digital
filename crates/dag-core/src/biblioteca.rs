@@ -27,6 +27,8 @@ pub enum EstadoFilaInfo {
     Concluido,
     Falhou,
     Excecao,
+    /// Já lido (extração e OCR prontos); a análise pela IA espera a Chave IA voltar.
+    AguardandoIa,
 }
 
 /// Por que um livro entra na fila.
@@ -455,6 +457,218 @@ pub struct ResumoEnfileiramento {
     pub interrompido: bool,
 }
 
+/// Como uma Sessão de Curadoria terminou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesfechoSessao {
+    /// Não restou nenhum item pendente.
+    FilaVazia,
+    /// O usuário cancelou a curadoria.
+    Cancelada,
+}
+
+/// Por que a Sessão de Curadoria está parada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotivoPausaSessao {
+    /// O usuário pausou o trabalho.
+    Manual,
+    /// Uma Regra de Autopausa desligou a Chave.
+    Autopausa,
+    /// Reinício do agente ou troca de binário.
+    ReinicioAgente,
+    /// Chave desligada à mão (Leitura de Livros ou IA).
+    ChaveDesligada,
+    /// O processamento terminou sem esvaziar a fila (limite, erro).
+    Interrompida,
+}
+
+impl MotivoPausaSessao {
+    /// Texto curto em português.
+    #[must_use]
+    pub const fn rotulo(self) -> &'static str {
+        match self {
+            Self::Manual => "pausa manual",
+            Self::Autopausa => "autopausa",
+            Self::ReinicioAgente => "reinício do agente",
+            Self::ChaveDesligada => "chave desligada",
+            Self::Interrompida => "processamento interrompido",
+        }
+    }
+}
+
+/// Contadores de uma Sessão de Curadoria (ou de uma hora dela).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContadoresSessao {
+    pub concluidos: i64,
+    pub excecoes: i64,
+    pub falhas: i64,
+    pub duplicatas_exatas: i64,
+    pub bytes_lidos: i64,
+    pub paginas: i64,
+    pub paginas_ocr: i64,
+    pub chamadas_ia: i64,
+    pub tokens_ia: i64,
+    /// Tempo de geração da IA (ms), para tokens/s.
+    pub ia_ms: i64,
+}
+
+impl ContadoresSessao {
+    /// Soma `o` a estes contadores.
+    pub fn somar(&mut self, o: &Self) {
+        self.concluidos += o.concluidos;
+        self.excecoes += o.excecoes;
+        self.falhas += o.falhas;
+        self.duplicatas_exatas += o.duplicatas_exatas;
+        self.bytes_lidos += o.bytes_lidos;
+        self.paginas += o.paginas;
+        self.paginas_ocr += o.paginas_ocr;
+        self.chamadas_ia += o.chamadas_ia;
+        self.tokens_ia += o.tokens_ia;
+        self.ia_ms += o.ia_ms;
+    }
+
+    /// Tudo zero?
+    #[must_use]
+    pub fn vazio(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Uma pausa da Sessão de Curadoria (`fim` `None`: em curso).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PausaSessao {
+    pub motivo: MotivoPausaSessao,
+    #[serde(default)]
+    pub detalhe: Option<String>,
+    pub inicio: i64,
+    #[serde(default)]
+    pub fim: Option<i64>,
+}
+
+/// Contadores de uma hora cheia (UTC, segundos Unix) da sessão.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoraSessao {
+    pub hora: i64,
+    pub contadores: ContadoresSessao,
+}
+
+/// Sessão de Curadoria: a aberta, ou a última fechada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessaoCuradoria {
+    pub id: i64,
+    pub aberta_em: i64,
+    #[serde(default)]
+    pub fechada_em: Option<i64>,
+    #[serde(default)]
+    pub desfecho: Option<DesfechoSessao>,
+    /// Tamanho da fila (pendentes, em andamento e aguardando IA) quando a sessão abriu.
+    pub fila_inicial: i64,
+    pub contadores: ContadoresSessao,
+    /// Todas as pausas, da mais antiga à mais recente.
+    pub pausas: Vec<PausaSessao>,
+    /// As últimas horas com atividade, da mais antiga à mais recente.
+    pub horas: Vec<HoraSessao>,
+    /// Instante da leitura (segundos Unix).
+    pub agora: i64,
+    /// A fila neste instante.
+    pub fila: ContagemFila,
+}
+
+impl SessaoCuradoria {
+    /// A sessão ainda está aberta?
+    #[must_use]
+    pub const fn aberta(&self) -> bool {
+        self.fechada_em.is_none()
+    }
+
+    /// A pausa em curso, se houver.
+    #[must_use]
+    pub fn pausa_atual(&self) -> Option<&PausaSessao> {
+        self.pausas.last().filter(|p| p.fim.is_none())
+    }
+
+    /// Itens que saíram da fila na sessão (concluídos, exceções e falhas): o que esvazia a fila.
+    #[must_use]
+    pub const fn processados(&self) -> i64 {
+        self.contadores.concluidos + self.contadores.excecoes + self.contadores.falhas
+    }
+
+    /// Segundos de trabalho da sessão: do início até o fim (ou `agora`), sem as pausas.
+    #[must_use]
+    pub fn tempo_ativo_seg(&self) -> i64 {
+        let fim = self.fechada_em.unwrap_or(self.agora);
+        let pausado: i64 = self
+            .pausas
+            .iter()
+            .map(|p| (p.fim.unwrap_or(fim).min(fim) - p.inicio.max(self.aberta_em)).max(0))
+            .sum();
+        ((fim - self.aberta_em) - pausado).max(0)
+    }
+
+    /// Itens por hora na média da sessão (tempo de trabalho, sem pausas). `None` com menos de um
+    /// minuto de trabalho ou nada processado.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn ritmo_medio_por_hora(&self) -> Option<f64> {
+        let ativo = self.tempo_ativo_seg();
+        (ativo >= 60 && self.processados() > 0)
+            .then(|| self.processados() as f64 * 3600.0 / ativo as f64)
+    }
+
+    /// Itens por hora na última hora: a hora cheia corrente mais a fração da anterior que ainda
+    /// cabe na janela de 60 minutos, dividido pelo tempo de trabalho da janela (no máximo uma
+    /// hora). `None` sem atividade nessa janela.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn ritmo_ultima_hora(&self) -> Option<f64> {
+        let ate = self.fechada_em.unwrap_or(self.agora);
+        let atual = ate - ate.rem_euclid(3600);
+        let feitos = |hora: i64| {
+            self.horas.iter().find(|h| h.hora == hora).map_or(0, |h| {
+                h.contadores.concluidos + h.contadores.excecoes + h.contadores.falhas
+            })
+        };
+        let fracao = (ate - atual) as f64 / 3600.0;
+        let total = feitos(atual) as f64 + feitos(atual - 3600) as f64 * (1.0 - fracao);
+        let janela = self.tempo_ativo_seg().min(3600);
+        (total > 0.0 && janela >= 60).then(|| total * 3600.0 / janela as f64)
+    }
+
+    /// O estado da sessão em uma frase: `rodando`, `pausada: motivo (detalhe)`, `concluída
+    /// (fila vazia)` ou `cancelada`.
+    #[must_use]
+    pub fn estado_texto(&self) -> String {
+        match (self.desfecho, self.pausa_atual()) {
+            (Some(DesfechoSessao::FilaVazia), _) => "concluída (fila vazia)".into(),
+            (Some(DesfechoSessao::Cancelada), _) => "cancelada".into(),
+            (None, Some(p)) => match &p.detalhe {
+                Some(d) => format!("pausada: {} ({d})", p.motivo.rotulo()),
+                None => format!("pausada: {}", p.motivo.rotulo()),
+            },
+            (None, None) => "rodando".into(),
+        }
+    }
+
+    /// Segundos até a fila esvaziar, ao ritmo da última hora (ou, sem ele, ao da sessão).
+    /// `None` sem ritmo ou com a sessão fechada.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    pub fn eta_seg(&self) -> Option<i64> {
+        if !self.aberta() {
+            return None;
+        }
+        let restam = self.fila.pendentes + self.fila.em_andamento + self.fila.aguardando_ia;
+        if restam <= 0 {
+            return Some(0);
+        }
+        let ritmo = self
+            .ritmo_ultima_hora()
+            .or_else(|| self.ritmo_medio_por_hora())?;
+        (ritmo > 0.0).then(|| (restam as f64 * 3600.0 / ritmo) as i64)
+    }
+}
+
 /// Contagem da fila.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContagemFila {
@@ -463,6 +677,9 @@ pub struct ContagemFila {
     pub concluidos: i64,
     pub falhos: i64,
     pub excecoes: i64,
+    /// Lidos que esperam a Chave IA (ADR 0009).
+    #[serde(default)]
+    pub aguardando_ia: i64,
 }
 
 /// Um item da fila.
@@ -544,6 +761,9 @@ pub struct ResumoProcessamento {
     /// Livros da Homologada (`!Catalogar` ou sem tag) com proposta de tags/estante.
     #[serde(default)]
     pub propostas_homologada: u64,
+    /// Livros lidos que ficaram esperando a Chave IA (a extração está gravada; não se relê).
+    #[serde(default)]
+    pub aguardando_ia: u64,
 }
 
 /// Valor de um campo, lado a lado (B-12).
@@ -887,6 +1107,11 @@ pub enum DadosBiblioteca {
     Config {
         config: ConfigBiblioteca,
     },
+    /// Resultado de `BibliotecaSessao`: a Sessão de Curadoria aberta, ou a última fechada
+    /// (`None` se nunca houve).
+    Sessao {
+        sessao: Option<SessaoCuradoria>,
+    },
 }
 
 #[cfg(test)]
@@ -924,5 +1149,89 @@ mod tests {
             ..Default::default()
         };
         assert!(p.texto().starts_with("biblioteca: 2/5 itens"));
+    }
+
+    fn sessao_de_teste() -> SessaoCuradoria {
+        // Aberta às 10:00 (36000), agora 13:30; pausa de 30 min a partir das 11:00.
+        let hora = |h: i64, n: i64| HoraSessao {
+            hora: h,
+            contadores: ContadoresSessao {
+                concluidos: n,
+                ..Default::default()
+            },
+        };
+        SessaoCuradoria {
+            id: 1,
+            aberta_em: 36_000,
+            fechada_em: None,
+            desfecho: None,
+            fila_inicial: 1000,
+            contadores: ContadoresSessao {
+                concluidos: 450,
+                ..Default::default()
+            },
+            pausas: vec![PausaSessao {
+                motivo: MotivoPausaSessao::Autopausa,
+                detalhe: Some("IA lenta".into()),
+                inicio: 39_600,
+                fim: Some(41_400),
+            }],
+            horas: vec![
+                hora(36_000, 100),
+                hora(39_600, 50),
+                hora(43_200, 200),
+                hora(46_800, 100),
+            ],
+            agora: 46_800 + 1800,
+            fila: ContagemFila {
+                pendentes: 550,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn sessao_ritmo_medio_desconta_as_pausas() {
+        let s = sessao_de_teste();
+        // 3,5 h corridas menos 0,5 h de pausa = 3 h de trabalho; 450 itens / 3 h.
+        assert_eq!(s.tempo_ativo_seg(), 10_800);
+        assert!((s.ritmo_medio_por_hora().unwrap() - 150.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sessao_ritmo_da_ultima_hora_e_eta() {
+        let s = sessao_de_teste();
+        // Janela: hora corrente (100 itens) + metade da anterior (200 * 0,5).
+        let r = s.ritmo_ultima_hora().unwrap();
+        assert!((r - 200.0).abs() < 1e-9, "{r}");
+        // 550 restantes a 200/h = 2h45.
+        assert_eq!(s.eta_seg(), Some(9900));
+    }
+
+    #[test]
+    fn sessao_sem_ritmo_nao_tem_eta_e_fechada_tambem_nao() {
+        let mut s = sessao_de_teste();
+        s.horas.clear();
+        s.contadores = ContadoresSessao::default();
+        assert_eq!(s.eta_seg(), None);
+        s.fila.pendentes = 0;
+        assert_eq!(s.eta_seg(), Some(0));
+        s.fechada_em = Some(s.agora);
+        s.desfecho = Some(DesfechoSessao::FilaVazia);
+        assert_eq!(s.eta_seg(), None);
+        assert_eq!(s.estado_texto(), "concluída (fila vazia)");
+    }
+
+    #[test]
+    fn sessao_estado_texto_pausada_traz_motivo() {
+        let mut s = sessao_de_teste();
+        assert_eq!(s.estado_texto(), "rodando");
+        s.pausas.push(PausaSessao {
+            motivo: MotivoPausaSessao::ReinicioAgente,
+            detalhe: None,
+            inicio: s.agora,
+            fim: None,
+        });
+        assert_eq!(s.estado_texto(), "pausada: reinício do agente");
     }
 }

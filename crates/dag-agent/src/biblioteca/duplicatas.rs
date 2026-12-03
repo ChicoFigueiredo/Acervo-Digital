@@ -363,4 +363,95 @@ impl Agente {
             proximo_cursor: proximo,
         }))
     }
+
+    /// Uma página das duplicatas exatas **já gravadas** (candidatos abertos), do maior grupo em
+    /// bytes para o menor, com cursor "bytes:id". Só lê: não recalcula, não registra candidato
+    /// nem emite alerta, então abre na hora enquanto `duplicatas` roda em segundo plano.
+    pub(super) fn duplicatas_gravadas(
+        &self,
+        raiz: Option<&str>,
+        limite: Option<u32>,
+        cursor: Option<&str>,
+    ) -> Result<Resposta, ErroAgente> {
+        let cfg = self.config_biblioteca();
+        let agora = self.agora_biblio();
+        let autor = self.autor;
+        let conn = self.conexao();
+        let Some(bib) = homologada_ativa(conn)? else {
+            return Err(ErroAgente::biblio(
+                "sem_homologada",
+                "registre e sincronize a Biblioteca Homologada primeiro",
+            ));
+        };
+        let fatia = limite_pagina(limite);
+        let apos: Option<(i64, i64)> = cursor.and_then(|c| {
+            let (b, i) = c.split_once(':')?;
+            Some((b.parse().ok()?, i.parse().ok()?))
+        });
+        let achados = store::listar_grupos_gravados(conn, bib.id, apos, fatia)?;
+        let proximo = if achados.len() == fatia {
+            achados
+                .last()
+                .map(|g| format!("{}:{}", g.bytes, g.formato_id))
+        } else {
+            None
+        };
+        let bibliotecas = caminhos_das_bibliotecas(conn);
+        let verificacao = super::cobertura::situacao_da_cobertura(conn, &cfg, bib.id, agora);
+        let mut grupos: Vec<GrupoDuplicata> = Vec::with_capacity(achados.len());
+        for a in achados {
+            let Some(livro) = store::obter_livro(conn, a.livro_id)? else {
+                continue;
+            };
+            let fs = store::formatos_do_livro(conn, a.livro_id)?;
+            let mut g = GrupoDuplicata {
+                livro: livro_ref(&livro),
+                formatos_homologados: fs.iter().map(formato_ref).collect(),
+                copias: Vec::new(),
+                bytes_totais: 0,
+                bytes_sugeridos: 0,
+            };
+            for file_id in a.file_ids {
+                let Some(info) = store::info_arquivo(conn, file_id)? else {
+                    continue;
+                };
+                if !info.ativo || info.na_lixeira || info.hash.is_none() {
+                    continue;
+                }
+                if raiz.is_some_and(|p| !info.caminho.starts_with(p)) {
+                    continue;
+                }
+                if store::e_formato_homologado(conn, info.file_id)? {
+                    continue;
+                }
+                let (copia, _) = avaliar_copia(
+                    conn,
+                    &info,
+                    autor,
+                    &bibliotecas,
+                    &cfg.pastas_a_classificar,
+                    verificacao.clone(),
+                )?;
+                g.bytes_totais += copia.tamanho;
+                if copia.decisao.sugerir {
+                    g.bytes_sugeridos += copia.tamanho;
+                }
+                g.copias.push(copia);
+            }
+            if !g.copias.is_empty() {
+                grupos.push(g);
+            }
+        }
+        // A ordem é a do banco (bytes do grupo, decrescente): preserva o cursor entre páginas.
+        let (t, s) = grupos.iter().fold((0, 0), |(t, s), g| {
+            (t + g.bytes_totais, s + g.bytes_sugeridos)
+        });
+        Ok(dados(DadosBiblioteca::Duplicatas {
+            grupos,
+            bytes_totais_pagina: t,
+            bytes_sugeridos_pagina: s,
+            alertas_emitidos: 0,
+            proximo_cursor: proximo,
+        }))
+    }
 }

@@ -105,6 +105,84 @@ pub fn adicionar_exclusao(conn: &Connection, padrao: &str, motivo: &str) -> Resu
     Ok(conn.last_insert_rowid())
 }
 
+/// Motivo gravado nas exclusões padrão de Pastas Voláteis (e nas entradas ignoradas por elas).
+pub const MOTIVO_PASTA_VOLATIL: &str = "pasta volátil (exclusão padrão)";
+
+/// Padrões de Pastas Voláteis semeados uma vez em `scan_exclusions` (glob, `~` = pasta do
+/// usuário). Conservadores: só caches, lixeira, logs e temporários; nada que guarde documentos.
+pub const EXCLUSOES_PADRAO: &[&str] = &[
+    "~/.cache",
+    "~/.local/share/Trash",
+    "~/.mozilla/**/cache2",
+    "~/.config/**/Cache",
+    "~/.config/**/Code Cache",
+    "~/.config/**/GPUCache",
+    "~/.config/**/Service Worker/CacheStorage",
+    "~/.var/app/*/cache",
+    "~/.local/share/dag/*.agente.log",
+    "/tmp",
+    "/var/tmp",
+    "/var/cache",
+    "/var/log",
+    "/var/lib/systemd/coredump",
+];
+
+/// Acréscimos da semente v2: imagens de VM vivas e bundles de aplicativos (arquivos de dezenas de
+/// GiB que mudam a todo instante e viram Contêineres enormes relidos a cada passada). Só
+/// entram em Catálogos que já passaram pela v1 ou na primeira semeadura; o que o usuário removeu
+/// da v1 não volta.
+pub const EXCLUSOES_PADRAO_V2: &[&str] = &[
+    "~/.config/Claude/vm_bundles",
+    "~/.local/share/libvirt/images",
+    "~/.local/share/gnome-boxes/images",
+    "~/VirtualBox VMs",
+    "~/.lima",
+    "~/.colima",
+    "~/.docker/desktop/vms",
+];
+
+const CHAVE_SEMENTE_PADRAO: &str = "exclusoes_padrao.v1";
+const CHAVE_SEMENTE_PADRAO_V2: &str = "exclusoes_padrao.v2";
+
+/// Semeia as exclusões padrão de Pastas Voláteis, uma única vez por Catálogo (marca em
+/// `configuracoes`). Depois disso são exclusões comuns: o usuário as lista e remove (`dag
+/// excluir`) e a remoção não é desfeita. Devolve quantas foram criadas.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn semear_exclusoes_padrao(conn: &Connection) -> Resultado<usize> {
+    let mut criadas = 0;
+    if crate::configuracao::ler(conn, CHAVE_SEMENTE_PADRAO)?.is_none() {
+        criadas += semear_lista(conn, EXCLUSOES_PADRAO)?;
+        crate::configuracao::gravar(conn, CHAVE_SEMENTE_PADRAO, "1")?;
+    }
+    if crate::configuracao::ler(conn, CHAVE_SEMENTE_PADRAO_V2)?.is_none() {
+        // Só as entradas novas; as da v1 que o usuário removeu não voltam.
+        criadas += semear_lista(conn, EXCLUSOES_PADRAO_V2)?;
+        crate::configuracao::gravar(conn, CHAVE_SEMENTE_PADRAO_V2, "1")?;
+    }
+    Ok(criadas)
+}
+
+fn semear_lista(conn: &Connection, lista: &[&str]) -> Resultado<usize> {
+    let mut criadas = 0;
+    for p in lista {
+        let existe: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM scan_exclusions WHERE scope = 'global' AND matcher = ?1)",
+            [p],
+            |l| l.get(0),
+        )?;
+        if !existe {
+            conn.execute(
+                "INSERT INTO scan_exclusions (scope, matcher, reason, enabled) VALUES ('global', ?1, ?2, 1)",
+                params![p, MOTIVO_PASTA_VOLATIL],
+            )?;
+            criadas += 1;
+        }
+    }
+    Ok(criadas)
+}
+
 /// Exclusões ativas.
 ///
 /// # Errors

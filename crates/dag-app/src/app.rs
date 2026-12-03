@@ -2,19 +2,20 @@
 //! ações do Ribbon, barra de status e despacho dos eventos do worker.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bancada_casca::egui;
+use bancada_casca::ids;
 use bancada_casca::{
-    Aba, Acao, AppCasca, Casca, ConfigCasca, Elo, FamiliaDeIcones, Grupo, GrupoNavegacao,
-    ItemNavegacao, Local, Rota, SegmentoStatus, Tom,
+    Aba, Acao, AppCasca, Casca, ConfigCasca, Elo, Grupo, GrupoNavegacao, ItemNavegacao, Local,
+    Notificacao, Rota, SegmentoStatus, Tom,
 };
 use dag_agent::{ErroAgente, caminho_catalogo_do_ambiente, caminho_do_lock};
 use dag_core::painel::{ContagemInventario, TotaisCatalogoPainel};
 use dag_core::{
-    Comando, EntradaPainel, JobInfo, ModoVarredura, Onde, OrigemJob, PainelJob, Resposta, TipoJob,
-    VolumeDescoberto,
+    Comando, EntradaPainel, JobInfo, ModoVarredura, Onde, OrigemJob, PainelJob, Resposta,
+    StatusChave, TipoJob, VolumeDescoberto,
 };
 use dag_scanner::EstadoControle;
 use dag_store::consulta_gui::{self, TotaisCatalogo};
@@ -31,6 +32,8 @@ use crate::worker::{ConfigWorker, Evento, ModoWorker, Worker};
 
 const TOKENS: &str = include_str!("../dados/tokens.json");
 const TEMAS: &str = include_str!("../dados/temas.json");
+/// Tema da primeira execução; depois vale o gravado nas Preferências da casca.
+const TEMA_PADRAO: &str = "salvia";
 
 /// Motivo mostrado nas dicas das ações que ainda não existem.
 pub const MOTIVO_FUTURO: &str = "Chega em um incremento posterior";
@@ -40,9 +43,6 @@ const MOTIVO_RECONECTANDO: &str = "O agente está desconectado; a GUI está reco
 
 /// De quanto em quanto tempo os totais do Catálogo são relidos enquanto há um trabalho.
 const INTERVALO_TOTAIS: Duration = Duration::from_secs(30);
-
-/// Quantos avisos ficam na faixa de mensagens.
-const MAX_AVISOS: usize = 4;
 
 /// Parâmetros do app.
 #[derive(Debug, Clone)]
@@ -55,6 +55,9 @@ pub struct ConfigApp {
     pub sem_agente: bool,
     /// Socket do agente; `None` = o padrão (`$DAG_SOCKET`, `$XDG_RUNTIME_DIR`).
     pub socket: Option<PathBuf>,
+    /// Arquivo de Preferências da casca (Tema, Densidade, Escala, Ribbon…); `None` não lê nem
+    /// grava nada (testes). `do_ambiente` usa `~/.config/dag-app/casca.json`.
+    pub preferencias: Option<PathBuf>,
 }
 
 impl ConfigApp {
@@ -66,6 +69,8 @@ impl ConfigApp {
     pub fn do_ambiente() -> Result<Self, ErroAgente> {
         let mut c = Self::com_caminho(caminho_catalogo_do_ambiente(None)?);
         c.sem_agente = std::env::args().any(|a| a == "--sem-agente");
+        c.preferencias =
+            bancada_casca::persistencia::caminho_padrao(dag_platform_linux::atalho::ID_APP);
         Ok(c)
     }
 
@@ -83,20 +88,9 @@ impl ConfigApp {
             volumes_fixos: None,
             sem_agente: dag_agent::sem_agente_do_ambiente(),
             socket: None,
+            preferencias: None,
         }
     }
-}
-
-/// Prefixo das mensagens da recuperação ao abrir (a faixa mantém só a mais recente).
-const PREFIXO_ABERTURA: &str = "Abertura:";
-/// Prefixo dos avisos de conexão com o agente.
-const PREFIXO_AGENTE: &str = "Agente:";
-
-/// Mensagem na faixa no topo da página.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Aviso {
-    pub tom: Tom,
-    pub texto: String,
 }
 
 /// Para que serve um pedido em voo, para tratar a resposta.
@@ -118,6 +112,8 @@ pub enum Proposito {
     LixeiraMover,
     /// Restaurar da Lixeira.
     LixeiraRestaurar,
+    /// Aceitar ou recusar Tag Sugerida de um Guardado.
+    Guardados,
     /// Pedido da seção Biblioteca (consulta, escrita ou trabalho).
     Biblioteca(paginas::biblioteca::PropBib),
 }
@@ -294,15 +290,26 @@ pub struct AppDag {
     pub acordador: Acordador,
     /// Sobe a cada mudança no Catálogo; as páginas recarregam quando ela muda.
     pub geracao: u64,
-    pub avisos: Vec<Aviso>,
+    /// Notificações emitidas sem `egui::Context` à mão; a casca as recebe no quadro seguinte.
+    pub notificacoes_pendentes: Vec<(Notificacao, Option<String>)>,
+    /// Texto completo (técnico) das Notificações emitidas com Botão "Detalhes", por id da casca.
+    detalhes_das_notificacoes: HashMap<u64, (String, String)>,
+    /// Diálogo "Detalhes" aberto: assunto e texto completo.
+    pub detalhes_abertos: Option<(String, String)>,
     pub pedidos: HashMap<u64, Proposito>,
     pub scan: Option<ScanAtivo>,
     /// Trabalho do agente em foco (o que o progresso recebido descreve).
     foco: Option<u64>,
     /// A conexão com o agente caiu e a GUI está reconectando.
     reconectando: bool,
+    /// Página aberta no centro (a aba contextual do Ribbon segue ela).
+    pagina_atual: Option<String>,
+    /// Id do Tema em uso (lido do contexto a cada quadro), para marcar o seletor da aba Exibir.
+    tema_ativo: String,
     /// Aviso de versão do agente ("agente desatualizado ..."), com o botão Reiniciar agente.
     aviso_versao: Option<String>,
+    /// Nota neutra (dica da barra de status) com as versões da Bancada e do agente.
+    versao_agente_dica: Option<String>,
     /// Versão para a qual o agente anunciou que vai reiniciar (até reconectar).
     reiniciando_para: Option<String>,
     pub ultimo_scan: Option<ResumoScan>,
@@ -322,10 +329,15 @@ pub struct AppDag {
     pub analise: analise::Estado,
     pub duplicados: duplicados::Estado,
     pub lixeira: crate::lixeira::Estado,
+    pub guardados: crate::guardados::Estado,
     pub fila: fila::Estado,
     pub configuracoes: configuracoes::Estado,
     /// Seção Biblioteca (Curadoria Bibliográfica).
     pub biblioteca: paginas::biblioteca::Estado,
+    /// Últimas Chaves vistas (para avisar só quando uma entra em Autopausa ou erro).
+    pub chaves_vistas: Vec<dag_core::StatusChave>,
+    /// Cliques em `ChaveDefinir` ainda sem confirmação (a Chave mostra "Mudando").
+    pub chaves_pendentes: Vec<crate::chaves::Pendente>,
 }
 
 impl AppDag {
@@ -375,12 +387,17 @@ impl AppDag {
             leitor,
             acordador,
             geracao: 1,
-            avisos: Vec::new(),
+            notificacoes_pendentes: Vec::new(),
+            detalhes_das_notificacoes: HashMap::new(),
+            detalhes_abertos: None,
             pedidos: HashMap::new(),
             scan: None,
             foco: None,
             reconectando: false,
+            pagina_atual: None,
+            tema_ativo: TEMA_PADRAO.to_owned(),
             aviso_versao: None,
+            versao_agente_dica: None,
             reiniciando_para: None,
             ultimo_scan: None,
             totais: Carga::default(),
@@ -393,11 +410,14 @@ impl AppDag {
             varredura: varredura::Estado::default(),
             explorador: explorador::Estado::default(),
             lixeira: crate::lixeira::Estado::default(),
+            guardados: crate::guardados::Estado::default(),
             analise: analise::Estado::default(),
             duplicados: duplicados::Estado::default(),
             fila: fila::Estado::default(),
             configuracoes: configuracoes::Estado::default(),
             biblioteca: paginas::biblioteca::Estado::default(),
+            chaves_vistas: Vec::new(),
+            chaves_pendentes: Vec::new(),
         }
     }
 
@@ -441,7 +461,7 @@ impl AppDag {
     /// Grava o paralelismo do hash (1..=8 threads por disco, 1..=16 discos).
     pub fn salvar_config_hash(&mut self, threads_por_disco: u32, max_discos: u32) {
         if let Some(m) = self.motivo_sem_escrita_config() {
-            self.aviso(Tom::Aviso, m);
+            self.notificar("Configurações", Tom::Aviso, m);
             return;
         }
         self.enviar(
@@ -460,13 +480,70 @@ impl AppDag {
 
     // ------------------------------------------------------------------ ações sobre o worker
 
-    pub fn aviso(&mut self, tom: Tom, texto: impl Into<String>) {
-        self.avisos.push(Aviso {
-            tom,
-            texto: texto.into(),
-        });
-        let excesso = self.avisos.len().saturating_sub(MAX_AVISOS);
-        self.avisos.drain(..excesso);
+    /// Enfileira uma Notificação da casca (despachada no próximo quadro, onde há `egui::Context`).
+    /// O texto visível fica com até 80 caracteres; o que passar disso, ou que for técnico, vai
+    /// para o Botão "Detalhes".
+    pub fn notificar(&mut self, assunto: &str, tom: Tom, texto: impl Into<String>) {
+        self.notificar_erro(assunto, tom, "", texto);
+    }
+
+    /// Como [`Self::notificar`], com o código estável do erro do agente (traduz erros conhecidos).
+    pub fn notificar_erro(
+        &mut self,
+        assunto: &str,
+        tom: Tom,
+        codigo: &str,
+        texto: impl Into<String>,
+    ) {
+        let r = crate::mensagens::resumir(codigo, &texto.into());
+        self.notificacoes_pendentes
+            .push((Notificacao::nova(assunto, tom, r.curto), r.detalhes));
+    }
+
+    /// Notificação com a frase curta visível e o texto completo em "Detalhes".
+    pub fn notificar_com_detalhes(
+        &mut self,
+        assunto: &str,
+        tom: Tom,
+        curto: impl Into<String>,
+        detalhes: impl Into<String>,
+    ) {
+        let curto = curto.into();
+        let detalhes = detalhes.into();
+        let detalhes = (detalhes != curto).then_some(detalhes);
+        self.notificacoes_pendentes
+            .push((Notificacao::nova(assunto, tom, curto), detalhes));
+    }
+
+    /// Entrega à casca as Notificações enfileiradas.
+    pub fn despachar_notificacoes(&mut self, ctx: &egui::Context) {
+        for (mut n, detalhes) in self.notificacoes_pendentes.drain(..) {
+            let assunto = n.assunto.clone();
+            if detalhes.is_some() {
+                n = n.botao(crate::mensagens::BOTAO_DETALHES, "Detalhes");
+            }
+            let id = bancada_casca::notificar(ctx, n);
+            if let Some(d) = detalhes {
+                self.detalhes_das_notificacoes.insert(id, (assunto, d));
+            }
+        }
+    }
+
+    /// Resposta a uma Notificação do app: o Botão "Detalhes" abre o texto completo.
+    pub fn responder_notificacao(&mut self, resposta: &bancada_casca::notificacoes::Resposta) {
+        use bancada_casca::notificacoes::TipoResposta;
+        match &resposta.tipo {
+            TipoResposta::Botao(b) if b == crate::mensagens::BOTAO_DETALHES => {
+                self.detalhes_abertos = self
+                    .detalhes_das_notificacoes
+                    .get(&resposta.notificacao)
+                    .cloned();
+            }
+            TipoResposta::Dispensada | TipoResposta::Expirou => {
+                self.detalhes_das_notificacoes.remove(&resposta.notificacao);
+            }
+            TipoResposta::Botao(_) => {}
+        }
     }
 
     /// Envia um comando ao worker e lembra para que serve.
@@ -496,12 +573,16 @@ impl AppDag {
 
     fn iniciar_scan(&mut self, modo: ModoVarredura, sem_hash: bool) {
         if let Some(m) = self.motivo_sem_escrita() {
-            self.aviso(Tom::Aviso, m);
+            self.notificar("Varredura", Tom::Aviso, m);
             return;
         }
         let raizes = self.varredura.raizes.clone();
         if raizes.is_empty() {
-            self.aviso(Tom::Aviso, "Escolha ao menos uma raiz para varrer.");
+            self.notificar(
+                "Varredura",
+                Tom::Aviso,
+                "Escolha ao menos uma raiz para varrer.",
+            );
             return;
         }
         let id = self.enviar(
@@ -523,7 +604,7 @@ impl AppDag {
     /// Retoma uma execução interrompida, pausada ou cancelada.
     pub fn retomar_execucao(&mut self, execucao: i64) {
         if let Some(m) = self.motivo_sem_escrita() {
-            self.aviso(Tom::Aviso, m);
+            self.notificar("Varredura", Tom::Aviso, m);
             return;
         }
         let id = self.enviar(
@@ -559,7 +640,7 @@ impl AppDag {
 
     pub fn atualizar_volumes(&mut self) {
         if let Some(m) = self.motivo_sem_escrita() {
-            self.aviso(Tom::Aviso, m);
+            self.notificar("Discos", Tom::Aviso, m);
             return;
         }
         self.enviar(Comando::ListarVolumes, Proposito::Volumes);
@@ -593,25 +674,35 @@ impl AppDag {
             match e {
                 Evento::Modo(m) => {
                     match &m {
-                        ModoWorker::SomenteLeitura { motivo } => self.aviso(
+                        ModoWorker::SomenteLeitura { motivo } => self.notificar_com_detalhes(
+                            "Catálogo",
                             Tom::Aviso,
-                            format!("Somente leitura: {motivo}. Varreduras e marcações ficam desabilitadas."),
+                            "Catálogo só para leitura: varreduras e marcações desabilitadas.",
+                            format!(
+                                "Somente leitura: {motivo}. Varreduras e marcações ficam desabilitadas."
+                            ),
                         ),
                         ModoWorker::Falhou { motivo } => {
-                            self.aviso(Tom::Perigo, format!("O worker não abriu o Catálogo: {motivo}"));
+                            let curto = crate::mensagens::frase_do_erro("", motivo)
+                                .unwrap_or("Não consegui abrir o catálogo.");
+                            self.notificar_com_detalhes(
+                                "Catálogo",
+                                Tom::Perigo,
+                                curto,
+                                format!("O worker não abriu o Catálogo: {motivo}"),
+                            );
                         }
                         ModoWorker::Reconectando { .. } => {
                             self.reconectando = true;
-                            self.avisos.retain(|a| !a.texto.starts_with(PREFIXO_AGENTE));
-                            self.aviso(
+                            self.notificar(
+                                "Agente",
                                 Tom::Aviso,
-                                format!("{PREFIXO_AGENTE} desconectado, reconectando…"),
+                                "Desconectado, reconectando…",
                             );
                         }
                         ModoWorker::Servico if self.reconectando => {
                             self.reconectando = false;
-                            self.avisos.retain(|a| !a.texto.starts_with(PREFIXO_AGENTE));
-                            self.aviso(Tom::Sucesso, format!("{PREFIXO_AGENTE} reconectado."));
+                            self.notificar("Agente", Tom::Sucesso, "Reconectado.");
                         }
                         _ => {}
                     }
@@ -640,30 +731,40 @@ impl AppDag {
                     }
                     self.invalidar();
                 }
-                Evento::Monitor(_) | Evento::Confianca(_) => {}
+                Evento::Monitor(_) | Evento::Confianca(_) | Evento::Parametros(_) => {}
+                Evento::Chaves(novas) => self.chaves_atualizadas(&novas),
                 Evento::Biblioteca(texto) => {
                     if let Some((tom, t)) = self.biblioteca.mensagem(&texto) {
-                        self.aviso(tom, t);
+                        self.notificar("Biblioteca", tom, t);
                     }
                 }
                 Evento::Versao(info) => {
-                    let situacao =
-                        dag_agent::comparar(&info, &dag_agent::IdentidadeBinario::propria());
+                    let propria = dag_agent::IdentidadeBinario::propria();
+                    // O agente reexecuta o `dag` instalado, não a Bancada: compara-se com o
+                    // executável do agente no disco, nunca com o build da GUI.
+                    let no_disco = info
+                        .binario
+                        .as_ref()
+                        .and_then(|b| dag_agent::versao::Assinatura::ler(Path::new(&b.caminho)));
+                    let situacao = dag_agent::comparar_instalado(&info, &propria, no_disco);
                     self.aviso_versao = situacao.aviso();
+                    self.versao_agente_dica = info
+                        .binario
+                        .as_ref()
+                        .map(|b| format!("Bancada {} · agente {}", propria.rotulo(), b.rotulo()));
                     if let Some(para) = self.reiniciando_para.take() {
-                        self.avisos.retain(|a| !a.texto.starts_with(PREFIXO_AGENTE));
-                        self.aviso(
-                            Tom::Sucesso,
-                            format!("{PREFIXO_AGENTE} atualizado para {para}."),
-                        );
+                        self.notificar("Agente", Tom::Sucesso, format!("Atualizado para {para}."));
                     }
                     self.invalidar();
                 }
                 Evento::AgenteReiniciando { de, para } => {
-                    self.avisos.retain(|a| !a.texto.starts_with(PREFIXO_AGENTE));
-                    self.aviso(
+                    self.notificar_com_detalhes(
+                        "Agente",
                         Tom::Info,
-                        format!("{PREFIXO_AGENTE} reiniciando ({de} → {para}); o trabalho em curso continua sozinho."),
+                        "Reiniciando o agente; o trabalho em curso continua sozinho.",
+                        format!(
+                            "Reiniciando ({de} → {para}); o trabalho em curso continua sozinho."
+                        ),
                     );
                     self.aviso_versao = None;
                     self.reiniciando_para = Some(para);
@@ -688,12 +789,10 @@ impl AppDag {
                             s.abertura = Some(texto.clone());
                         }
                     }
-                    // Em andamento: faixa de aviso; o relatório final a substitui.
-                    self.avisos
-                        .retain(|a| !a.texto.starts_with(PREFIXO_ABERTURA));
-                    if !texto.is_empty() {
-                        let tom = if fim { Tom::Info } else { Tom::Aviso };
-                        self.aviso(tom, format!("{PREFIXO_ABERTURA} {texto}"));
+                    // Só o relatório final vira Notificação; o andamento aparece em Varredura e na
+                    // barra de status (um Aviso por passo ficaria até ser dispensado).
+                    if fim && !texto.is_empty() {
+                        self.notificar("Abertura", Tom::Info, texto);
                     }
                     self.invalidar();
                 }
@@ -807,10 +906,10 @@ impl AppDag {
         }
         match resposta {
             Resposta::Erro { codigo, mensagem } => {
-                self.aviso(Tom::Perigo, format!("{mensagem} [{codigo}]"));
+                self.notificar_erro("Agente", Tom::Perigo, &codigo, mensagem.clone());
                 if let Some(Proposito::Biblioteca(p)) = proposito {
                     for (tom, t) in self.biblioteca.falhou(p, &codigo, &mensagem) {
-                        self.aviso(tom, t);
+                        self.notificar("Biblioteca", tom, t);
                     }
                     self.invalidar();
                 }
@@ -821,14 +920,24 @@ impl AppDag {
                     _ => None,
                 };
                 for (tom, t) in self.biblioteca.receber(dados, prop) {
-                    self.aviso(tom, t);
+                    self.notificar("Biblioteca", tom, t);
+                }
+                if let Some(cursor) = self.biblioteca.tomar_proxima_busca() {
+                    self.enviar(
+                        paginas::biblioteca::comandos::procurar_duplicatas(Some(cursor)),
+                        Proposito::Biblioteca(paginas::biblioteca::PropBib::Acao(
+                            paginas::biblioteca::AcaoBib::ProcurarDuplicatas,
+                        )),
+                    );
                 }
                 self.invalidar();
             }
             Resposta::Volumes { volumes, ocultos } => {
                 let on = volumes.iter().filter(|v| v.conectado).count();
-                self.aviso(
+                self.notificar_com_detalhes(
+                    "Discos",
                     Tom::Sucesso,
+                    format!("{} volume(s) real(is), {on} conectado(s).", volumes.len()),
                     format!(
                         "{} volume(s) real(is), {on} conectado(s); {} de imagem/virtuais ocultos.",
                         volumes.len(),
@@ -867,12 +976,12 @@ impl AppDag {
                         )
                     }
                     "concluida_com_avisos" => format!(
-                        "Varredura #{} concluída com avisos (esperados ou de acesso); nenhum erro real.",
+                        "Varredura #{} concluída com avisos; nenhum erro real.",
                         execucao.0
                     ),
                     _ => format!("Varredura #{} concluída.", execucao.0),
                 };
-                self.aviso(tom, texto);
+                self.notificar("Varredura", tom, texto);
                 self.ultimo_scan = Some(ResumoScan {
                     execucao: execucao.0,
                     desfecho,
@@ -893,6 +1002,15 @@ impl AppDag {
                     resultado.marcacoes.len(),
                     resultado.ja_marcadas
                 );
+                let curto = if resultado.unicas_copias_total > 0 {
+                    format!(
+                        "{} marcação(ões); atenção: {} arquivo(s) sem outra cópia.",
+                        resultado.marcacoes.len(),
+                        resultado.unicas_copias_total
+                    )
+                } else {
+                    t.clone()
+                };
                 if resultado.unicas_copias_total > 0 {
                     t.push_str(&format!(
                         " ⚠ Única Cópia: {} arquivo(s) sem outra cópia no Catálogo (ex.: {}).",
@@ -912,13 +1030,14 @@ impl AppDag {
                 } else {
                     Tom::Sucesso
                 };
-                self.aviso(tom, t);
+                self.notificar_com_detalhes("Duplicados", tom, curto, t);
                 self.biblioteca
                     .atualizar(&[paginas::biblioteca::Consulta::Duplicatas]);
                 self.invalidar();
             }
             Resposta::Desmarcado { removidas } => {
-                self.aviso(
+                self.notificar(
+                    "Duplicados",
                     Tom::Sucesso,
                     format!("{} marcação(ões) removida(s).", removidas.len()),
                 );
@@ -926,15 +1045,21 @@ impl AppDag {
             }
             Resposta::Grupo { .. } => {
                 if matches!(proposito, Some(Proposito::Marcacao(_))) {
-                    self.aviso(Tom::Sucesso, "Cópia Principal definida.");
+                    self.notificar("Duplicados", Tom::Sucesso, "Cópia Principal definida.");
                 }
                 self.invalidar();
             }
             Resposta::ErrosRegras {
                 aceitas, exclusoes, ..
             } => {
-                self.aviso(
+                self.notificar_com_detalhes(
+                    "Varredura",
                     Tom::Sucesso,
+                    format!(
+                        "Regras atualizadas: {} erro(s) aceito(s), {} exclusão(ões).",
+                        aceitas.len(),
+                        exclusoes.len()
+                    ),
                     format!(
                         "Regras atualizadas: {} erro(s) aceito(s), {} exclusão(ões) (as exclusões valem nas próximas varreduras).",
                         aceitas.len(),
@@ -947,10 +1072,14 @@ impl AppDag {
                 threads_por_disco,
                 max_discos,
             } => {
-                self.aviso(
+                self.notificar_com_detalhes(
+                    "Configurações",
                     Tom::Sucesso,
                     format!(
-                        "Hash: {threads_por_disco} thread(s) por disco, {max_discos} disco(s) em paralelo. Vale a partir da próxima varredura ou retomada."
+                        "Hash: {threads_por_disco} thread(s) por disco, {max_discos} disco(s) em paralelo."
+                    ),
+                    format!(
+                        "Hash: {threads_por_disco} thread(s) por disco, {max_discos} disco(s) em paralelo. Discos em paralelo valem na hora; threads por disco, a partir do próximo trabalho."
                     ),
                 );
                 self.invalidar();
@@ -958,8 +1087,10 @@ impl AppDag {
             Resposta::RelatorioExportado {
                 caminho, linhas, ..
             } => {
-                self.aviso(
+                self.notificar_com_detalhes(
+                    "Relatório",
                     Tom::Sucesso,
+                    format!("Relatório gravado ({} linha(s)).", inteiro_pt_br(linhas)),
                     format!(
                         "Relatório gravado em {caminho} ({} linha(s)).",
                         inteiro_pt_br(linhas)
@@ -977,7 +1108,11 @@ impl AppDag {
                     } else {
                         Tom::Aviso
                     };
-                    self.aviso(tom, crate::lixeira::resumo_do_resultado(&resultado));
+                    self.notificar(
+                        "Lixeira",
+                        tom,
+                        crate::lixeira::resumo_do_resultado(&resultado),
+                    );
                     self.biblioteca.atualizar(&[
                         paginas::biblioteca::Consulta::Duplicatas,
                         paginas::biblioteca::Consulta::Espaco,
@@ -985,9 +1120,15 @@ impl AppDag {
                     self.invalidar();
                 }
             }
+            Resposta::Guardados { dados } => {
+                if let dag_core::DadosGuardados::Ok { mensagem } = dados {
+                    self.notificar("Guardados", Tom::Sucesso, mensagem);
+                }
+                self.invalidar();
+            }
             Resposta::Ok { mensagem } => {
                 if let Some(m) = mensagem {
-                    self.aviso(Tom::Sucesso, m);
+                    self.notificar("Agente", Tom::Sucesso, m);
                 }
                 self.invalidar();
             }
@@ -1004,7 +1145,7 @@ impl AppDag {
         match item {
             ItemMenu::MoverParaLixeira | ItemMenu::RestaurarDaLixeira => {
                 if let Some(m) = self.motivo_sem_escrita() {
-                    self.aviso(Tom::Aviso, m);
+                    self.notificar("Lixeira", Tom::Aviso, m);
                     return;
                 }
                 if item == ItemMenu::MoverParaLixeira {
@@ -1023,12 +1164,12 @@ impl AppDag {
                 if let Some(p) = caminho_para_abrir(&alvo, item)
                     && let Err(e) = self.lixeira.abridor.abrir(&p)
                 {
-                    self.aviso(Tom::Aviso, e);
+                    self.notificar("Arquivos", Tom::Aviso, e);
                 }
             }
             ItemMenu::MarcarDelecao | ItemMenu::DesmarcarDelecao => {
                 if let Some(m) = self.motivo_sem_escrita() {
-                    self.aviso(Tom::Aviso, m);
+                    self.notificar("Duplicados", Tom::Aviso, m);
                     return;
                 }
                 let marcar = item == ItemMenu::MarcarDelecao;
@@ -1086,7 +1227,7 @@ impl AppDag {
                 .discos
                 .marcados
                 .is_empty()
-                .then(|| "Marque ao menos um volume (caixa \"Varrer\")".to_string()),
+                .then(|| "Marque ao menos um volume na coluna Varrer".to_string()),
             "discos.incluir" => self
                 .discos
                 .montagem_selecionada()
@@ -1107,11 +1248,20 @@ impl AppDag {
             "varredura.cancelar" => {
                 (!self.scan_ativo()).then(|| "Nenhuma varredura em andamento".to_string())
             }
+            id if crate::chaves::chave_da_acao(id).is_some() => {
+                crate::chaves::chave_da_acao(id).and_then(|c| self.motivo_chave_desabilitada(c))
+            }
             "explorador.expandir" | "explorador.propriedades" => self
                 .explorador
                 .selecionada
                 .is_none()
                 .then(|| "Selecione uma pasta".to_string()),
+            "guardados.abrir_link" => self
+                .guardados
+                .selecionado
+                .is_none()
+                .then(|| "Escolha um Guardado na lista".to_string()),
+            "guardados.abrir_video" => self.guardados.motivo_sem_video(),
             "duplicados.reconstruir" => m(self.motivo_sem_escrita()),
             "duplicados.copia_principal"
             | "duplicados.marcar_backup"
@@ -1129,7 +1279,7 @@ impl AppDag {
     /// Executa uma ação do Ribbon.
     pub fn executar_acao(&mut self, ctx: &egui::Context, id: &str) {
         if let Some(motivo) = self.motivo_desabilitada(id) {
-            self.aviso(Tom::Aviso, motivo);
+            self.notificar("Ações", Tom::Aviso, motivo);
             return;
         }
         if paginas::biblioteca::executar_acao(self, ctx, id) {
@@ -1138,6 +1288,11 @@ impl AppDag {
         let abrir = |rota: &str| bancada_casca::abrir(ctx, rota);
         match id {
             "inicio.nova_varredura" | "varredura.selecionar_raizes" => abrir("varredura"),
+            id if ABRIR_PAGINA.iter().any(|(a, ..)| *a == id) => {
+                if let Some((_, _, _, pagina)) = ABRIR_PAGINA.iter().find(|(a, ..)| *a == id) {
+                    abrir(pagina);
+                }
+            }
             "inicio.atualizar" | "duplicados.grupos" => self.invalidar(),
             "discos.detectar" => self.atualizar_volumes(),
             "discos.propriedades" => self.discos.detalhes = !self.discos.detalhes,
@@ -1158,6 +1313,11 @@ impl AppDag {
             }
             "varredura.full_scan" => self.iniciar_full_scan(false),
             "varredura.full_scan_sem_hash" => self.iniciar_full_scan(true),
+            id if crate::chaves::chave_da_acao(id).is_some() => {
+                if let Some(c) = crate::chaves::chave_da_acao(id) {
+                    self.alternar_chave(c);
+                }
+            }
             "varredura.pausar" | "varredura.retomar" => self.alternar_pausa(),
             "varredura.cancelar" => self.worker.cancelar(),
             "explorador.expandir" => self.explorador.expandir_selecionada(&self.leitor),
@@ -1181,15 +1341,24 @@ impl AppDag {
                     Proposito::LixeiraRestaurar,
                 );
             }
-            "lixeira.atualizar" => self.invalidar(),
-            "lixeira.sobre" => self.aviso(
+            "lixeira.atualizar" | "guardados.atualizar" => self.invalidar(),
+            "guardados.abrir_link" => {
+                if let Some(url) = self.guardados.url_selecionada() {
+                    paginas::guardados::abrir_link(self, &url);
+                }
+            }
+            "guardados.abrir_video" => paginas::guardados::abrir_video(self, 0.0),
+            "lixeira.sobre" => self.notificar_com_detalhes(
+                "Lixeira",
                 Tom::Info,
+                "O DAG nunca apaga: esvazie a DAG-Lixeira pelo gerenciador de arquivos.",
                 "O DAG nunca apaga arquivos: para liberar espaço, esvazie a pasta DAG-Lixeira de \
                  cada Volume pelo gerenciador de arquivos.",
             ),
             "duplicados.reconstruir" => {
                 self.enviar(Comando::ReconstruirDuplicados, Proposito::Exportar);
-                self.aviso(
+                self.notificar(
+                    "Duplicados",
                     Tom::Info,
                     "Agrupando duplicados… (o agente avisa ao terminar)",
                 );
@@ -1197,7 +1366,8 @@ impl AppDag {
             "fila.atualizar" => self.invalidar(),
             "fila.ler_conteineres" => {
                 self.enviar(Comando::LerConteineres, Proposito::Exportar);
-                self.aviso(
+                self.notificar(
+                    "Contêineres",
                     Tom::Info,
                     "Lendo o conteúdo dos contêineres… (o agente avisa ao terminar)",
                 );
@@ -1213,7 +1383,8 @@ impl AppDag {
     /// Monta o plano da ação sobre a seleção atual e abre o diálogo de confirmação.
     pub fn pedir_confirmacao(&mut self, acao: AcaoMarcacao) {
         let Some(detalhe) = self.duplicados.detalhe.dado.as_ref() else {
-            self.aviso(
+            self.notificar(
+                "Duplicados",
                 Tom::Aviso,
                 "Selecione um grupo (e espere o detalhe carregar).",
             );
@@ -1224,14 +1395,18 @@ impl AppDag {
                 AlvoAcao::Copia(c)
             }
             (AcaoMarcacao::DefinirPrincipal, None, _) | (_, None, false) => {
-                self.aviso(Tom::Aviso, "Selecione uma cópia na tabela de cópias.");
+                self.notificar(
+                    "Duplicados",
+                    Tom::Aviso,
+                    "Selecione uma cópia na tabela de cópias.",
+                );
                 return;
             }
             (_, _, true) => AlvoAcao::Grupo,
         };
         match planejar(detalhe, acao, alvo) {
             Ok(p) => self.duplicados.confirmacao = Some(p),
-            Err(e) => self.aviso(Tom::Aviso, e),
+            Err(e) => self.notificar("Duplicados", Tom::Aviso, e),
         }
     }
 
@@ -1274,12 +1449,17 @@ impl AppDag {
             }
             _ => format!("Catálogo: {}", self.caminho.display()),
         };
+        let dica_worker = match &self.versao_agente_dica {
+            Some(v) => format!("{dica_worker}\n{v}"),
+            None => dica_worker,
+        };
         let mut v = vec![
             SegmentoStatus::novo("worker", modo.texto_status())
                 .tom(tom)
                 .dica(dica_worker),
         ];
         v.push(self.segmento_da_fase());
+        v.extend(self.segmentos_das_chaves());
         v.extend(self.bib_segmento_de_status());
         let totais = self.totais.dado.map_or_else(
             || "Catálogo: —".to_string(),
@@ -1364,7 +1544,7 @@ impl AppDag {
             .chain(paginas::biblioteca::todas())
             .flat_map(DefPagina::acoes)
             .map(|a| {
-                let mut acao = Acao::nova(a.id, a.rotulo).dica(a.dica);
+                let mut acao = Acao::nova(a.id, a.rotulo).dica(a.dica).icone(a.icone);
                 match a.id {
                     "analise.tree_view" => {
                         acao = acao.alternancia(self.analise.vista == analise::Vista::Tree);
@@ -1379,30 +1559,45 @@ impl AppDag {
                         acao =
                             acao.alternancia(self.analise.modo == analise::ModoAnalise::Computador);
                     }
-                    _ => {}
+                    "varredura.full_scan" => {
+                        acao =
+                            acao.dividida(&["varredura.full_scan_sem_hash", "varredura.fast_scan"]);
+                    }
+                    id => {
+                        if let Some(chave) = crate::chaves::chave_da_acao(id) {
+                            acao = acao.chave(self.estado_da_chave_na_casca(chave));
+                            if let Some(e) = self.estado_da_chave(chave) {
+                                let s = StatusChave {
+                                    chave,
+                                    estado: e.clone(),
+                                };
+                                acao = acao.dica(crate::chaves::dica_da_chave(&s));
+                            }
+                        }
+                    }
                 }
                 match self.motivo_desabilitada(a.id) {
                     Some(m) => acao.desabilitada(m),
                     None => acao,
                 }
             })
+            .chain(ABRIR_PAGINA.iter().map(|(id, rotulo, dica, pagina)| {
+                let icone = paginas::por_id(pagina).map_or("sobre", |p| p.icone);
+                Acao::nova(*id, *rotulo).dica(*dica).icone(icone)
+            }))
+            .chain(crate::temas::acoes(
+                &crate::temas::familias_embutidas(),
+                &self.tema_ativo,
+            ))
             .collect()
     }
 
-    /// Abas do Ribbon, uma por página.
+    /// As quatro abas fixas, por tarefa (Início, Catálogo, Biblioteca, Exibir), e uma aba
+    /// contextual por página que não é de nenhuma delas. `atual` é a página aberta: só a
+    /// contextual dela fica visível.
     #[must_use]
-    pub fn lista_de_abas() -> Vec<Aba> {
-        let mut abas: Vec<Aba> = paginas::todas()
-            .into_iter()
-            .map(|p| {
-                p.grupos
-                    .iter()
-                    .fold(Aba::nova(p.id, p.rotulo, p.keytip), |aba, g| {
-                        let ids: Vec<&str> = g.acoes.iter().map(|a| a.id).collect();
-                        aba.grupo(Grupo::novo(g.id, g.rotulo, &ids))
-                    })
-            })
-            .collect();
+    pub fn lista_de_abas(atual: Option<&str>) -> Vec<Aba> {
+        let mut abas = vec![aba_inicio(), aba_catalogo()];
         // A seção Biblioteca tem uma única aba com os grupos de todas as páginas dela.
         abas.push(paginas::biblioteca::grupos_do_ribbon().into_iter().fold(
             Aba::nova(
@@ -1410,13 +1605,202 @@ impl AppDag {
                 paginas::biblioteca::ROTULO_ABA,
                 paginas::biblioteca::KEYTIP_ABA,
             ),
-            |aba, g| {
-                let ids: Vec<&str> = g.acoes.iter().map(|a| a.id).collect();
-                aba.grupo(Grupo::novo(g.id, g.rotulo, &ids))
-            },
+            |aba, g| aba.grupo(g.grupo_do_ribbon()),
         ));
+        abas.push(aba_exibir());
+        abas.extend(
+            paginas::todas()
+                .into_iter()
+                .filter(|p| p.id != "inicio")
+                .map(|p| {
+                    p.grupos
+                        .iter()
+                        .fold(Aba::nova(p.id, p.rotulo, p.keytip), |aba, g| {
+                            aba.grupo(g.grupo_do_ribbon())
+                        })
+                        .contextual(atual == Some(p.id))
+                }),
+        );
         abas
     }
+
+    /// Guarda a página aberta e ativa a aba dela: a contextual da página ou, nas páginas sem
+    /// contextual, a aba fixa (Início, Biblioteca).
+    fn seguir_pagina(&mut self, ctx: &egui::Context, pagina: &str) {
+        self.pagina_atual = Some(pagina.to_string());
+        let aba = if paginas::todas()
+            .iter()
+            .any(|p| p.id == pagina && p.id != "inicio")
+        {
+            pagina
+        } else if paginas::biblioteca::todas().iter().any(|p| p.id == pagina) {
+            paginas::biblioteca::ABA_RIBBON
+        } else {
+            "inicio"
+        };
+        bancada_casca::pedir(ctx, bancada_casca::Pedido::AbrirAba(aba.to_string()));
+    }
+}
+
+/// Ações que abrem uma página do Catálogo: o lançador do grupo da aba Catálogo.
+/// `(ação, rótulo, dica, página)`.
+pub const ABRIR_PAGINA: [(&str, &str, &str, &str); 4] = [
+    (
+        "catalogo.abrir_varredura",
+        "Abrir Varredura",
+        "Abre a página Varredura, com raízes, exclusões e o andamento",
+        "varredura",
+    ),
+    (
+        "catalogo.abrir_discos",
+        "Abrir Discos",
+        "Abre a página Discos, com todos os volumes e as opções de inclusão",
+        "discos",
+    ),
+    (
+        "catalogo.abrir_fila",
+        "Abrir Fila de Serviço",
+        "Abre a página Fila de Serviço, com os itens pendentes",
+        "fila",
+    ),
+    (
+        "catalogo.abrir_monitoramento",
+        "Abrir Monitoramento",
+        "Abre a página Monitoramento, com taxa de eventos, logs e falhas",
+        "monitoramento",
+    ),
+];
+
+/// Ação de uma página pelo id, com o tamanho declarado pela página.
+fn acao_da_pagina(id: &str) -> Option<&'static paginas::DefAcao> {
+    paginas::todas()
+        .into_iter()
+        .flat_map(DefPagina::acoes)
+        .find(|a| a.id == id)
+}
+
+/// Grupo da aba Catálogo: reúne Ações de uma página (com o tamanho que ela declara) e põe o
+/// lançador que abre a página.
+fn grupo_do_catalogo(
+    id: &str,
+    rotulo: &str,
+    icone: &str,
+    prioridade: i32,
+    acoes: &[&str],
+    lancador: &str,
+) -> Grupo {
+    acoes
+        .iter()
+        .fold(Grupo::novo(id, rotulo, &[]), |g, a| {
+            match acao_da_pagina(a).map_or(bancada_casca::TamanhoAcao::Medio, |d| d.tamanho) {
+                bancada_casca::TamanhoAcao::Grande => g.grande(*a),
+                bancada_casca::TamanhoAcao::Medio => g.media(*a),
+                bancada_casca::TamanhoAcao::Pequeno => g.pequena(*a),
+            }
+        })
+        .icone(icone)
+        .prioridade(prioridade)
+        .lancador(lancador)
+}
+
+/// Início: abrir a coleção, os controles e o resumo (os grupos da página Início).
+fn aba_inicio() -> Aba {
+    paginas::inicio::PAGINA.grupos.iter().fold(
+        Aba::nova(
+            paginas::inicio::PAGINA.id,
+            paginas::inicio::PAGINA.rotulo,
+            paginas::inicio::PAGINA.keytip,
+        ),
+        |aba, g| aba.grupo(g.grupo_do_ribbon()),
+    )
+}
+
+/// Catálogo: a operação do dia a dia da coleção. Cada grupo tem um lançador que abre a página.
+fn aba_catalogo() -> Aba {
+    Aba::nova("catalogo", "Catálogo", "C")
+        .grupo(grupo_do_catalogo(
+            "catalogo.varredura",
+            "Varredura",
+            "varredura",
+            10,
+            &[
+                "varredura.full_scan",
+                "varredura.pausar",
+                "varredura.retomar",
+                "varredura.cancelar",
+            ],
+            "catalogo.abrir_varredura",
+        ))
+        .grupo(grupo_do_catalogo(
+            "catalogo.discos",
+            "Discos",
+            "discos",
+            8,
+            &["discos.detectar"],
+            "catalogo.abrir_discos",
+        ))
+        .grupo(grupo_do_catalogo(
+            "catalogo.fila",
+            "Fila",
+            "fila",
+            6,
+            &["fila.ler_conteineres"],
+            "catalogo.abrir_fila",
+        ))
+        .grupo(grupo_do_catalogo(
+            "catalogo.monitoramento",
+            "Monitoramento",
+            "monitoramento",
+            7,
+            &["monitoramento.iniciar", "monitoramento.parar"],
+            "catalogo.abrir_monitoramento",
+        ))
+}
+
+/// Exibir: as Ações de exibição da casca (modo do Ribbon, estilo do menu, Notificações).
+fn aba_exibir() -> Aba {
+    Aba::nova("exibir", "Exibir", "X")
+        .grupo(
+            Grupo::novo("exibir.ribbon", "Ribbon", &[])
+                .media(ids::RIBBON_CLASSICO)
+                .media(ids::RIBBON_SIMPLES)
+                .media(ids::RIBBON_RECOLHER)
+                .icone("ribbon-classico")
+                .prioridade(3),
+        )
+        .grupo(
+            Grupo::novo("exibir.menu", "Menu", &[])
+                .media(ids::MENU_PLANO)
+                .media(ids::MENU_ACORDEAO)
+                .media(ids::MENU_SUBMENUS)
+                .icone("expandir")
+                .prioridade(2),
+        )
+        .grupo(
+            Grupo::novo("exibir.notificacoes", "Notificações", &[])
+                .media(ids::NOTIFICACOES_JANELA)
+                .media(ids::NOTIFICACOES_MONITOR)
+                .media(ids::NOTIFICACOES_EXPIRACAO)
+                .icone("notificacao")
+                .prioridade(1),
+        )
+        .grupo(
+            Grupo::novo("exibir.densidade", "Densidade", &[])
+                .media(ids::DENSIDADE_COMPACTA)
+                .icone("densidade")
+                .prioridade(5),
+        )
+        .grupo(grupo_tema())
+}
+
+/// Grupo Tema: um botão com menu por família do catálogo, lido do `CatalogoDeTemas` da casca.
+fn grupo_tema() -> Grupo {
+    let familias = crate::temas::familias_embutidas();
+    let mut g = Grupo::novo("exibir.tema", "Tema", &[]);
+    for i in 0..familias.len() {
+        g = g.media(crate::temas::Familia::id_da_acao(i));
+    }
+    g.icone(crate::temas::ICONE).prioridade(4)
 }
 
 impl AppCasca for AppDag {
@@ -1425,7 +1809,7 @@ impl AppCasca for AppDag {
     }
 
     fn abas(&self) -> Vec<Aba> {
-        Self::lista_de_abas()
+        Self::lista_de_abas(self.pagina_atual.as_deref())
     }
 
     fn navegacao(&self) -> Vec<GrupoNavegacao> {
@@ -1475,13 +1859,18 @@ impl AppCasca for AppDag {
 
     fn desenhar_pagina(&mut self, ui: &mut egui::Ui, rota: &Rota, _local: Local) {
         self.acordador.definir(ui.ctx());
+        if let Some(t) = bancada_casca::TemaAtivo::do_contexto(ui.ctx())
+            && t.tema.id != self.tema_ativo
+        {
+            self.tema_ativo.clone_from(&t.tema.id);
+        }
         self.processar_eventos();
+        self.despachar_notificacoes(ui.ctx());
         if self.scan_ativo() {
             // Cadência baixa enquanto roda; os eventos do worker acordam a UI quando chegam.
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         self.faixa_de_versao(ui);
-        paginas::faixa_de_avisos(ui, &mut self.avisos);
         match paginas::por_id(rota.como_texto()) {
             Some(p) => {
                 paginas::com_rolagem(ui, p.id, |ui| (p.desenhar)(ui, self));
@@ -1491,8 +1880,11 @@ impl AppCasca for AppDag {
             }
         }
         duplicados::dialogo_de_confirmacao(ui.ctx(), self);
+        crate::mensagens::dialogo_de_detalhes(ui.ctx(), self);
         paginas::lixeira::dialogos(ui.ctx(), self);
         paginas::lixeira::dialogo_marca(ui.ctx(), self);
+        // Avisos emitidos durante o desenho (cliques) seguem no mesmo quadro.
+        self.despachar_notificacoes(ui.ctx());
     }
 
     fn status(&self) -> Vec<SegmentoStatus> {
@@ -1500,8 +1892,26 @@ impl AppCasca for AppDag {
     }
 
     fn ao_executar(&mut self, ctx: &egui::Context, id: &str) {
+        if let Some(pedido) = crate::temas::pedido_da_acao(id) {
+            bancada_casca::pedir(ctx, pedido);
+            return;
+        }
         self.acordador.definir(ctx);
         self.executar_acao(ctx, id);
+        self.despachar_notificacoes(ctx);
+    }
+
+    fn ao_abrir_rota(&mut self, ctx: &egui::Context, rota: &Rota, _local: Local) {
+        self.seguir_pagina(ctx, rota.como_texto());
+    }
+
+    fn ao_responder_notificacao(
+        &mut self,
+        ctx: &egui::Context,
+        resposta: bancada_casca::notificacoes::Resposta,
+    ) {
+        self.responder_notificacao(&resposta);
+        ctx.request_repaint();
     }
 }
 
@@ -1509,8 +1919,10 @@ impl AppCasca for AppDag {
 #[must_use]
 pub fn config() -> ConfigCasca {
     let mut c = ConfigCasca::nova(crate::TITULO, TOKENS, TEMAS);
-    c.tema_inicial = "salvia".into();
-    c.icones = FamiliaDeIcones::sem_fonte();
+    c.tema_inicial = TEMA_PADRAO.into();
+    c.icones = crate::icones::familia();
+    c.id_app = Some(dag_platform_linux::atalho::ID_APP.to_string());
+    c.icone_janela = crate::janela::icone_embutido();
     c
 }
 
@@ -1519,7 +1931,11 @@ pub fn config() -> ConfigCasca {
 /// # Errors
 /// Tokens ou temas embutidos inválidos.
 pub fn montar(cfg: ConfigApp) -> Result<Casca<AppDag>, Box<dyn std::error::Error>> {
-    Ok(Casca::nova(AppDag::novo(cfg), config())?)
+    let mut c = config();
+    if let Some(arquivo) = cfg.preferencias.clone() {
+        c = c.arquivo_de_preferencias(arquivo);
+    }
+    Ok(Casca::nova(AppDag::novo(cfg), c)?)
 }
 
 /// Caminho do arquivo de trava do Catálogo (para mostrar nas páginas de Configurações).
@@ -1535,18 +1951,33 @@ mod testes {
     use bancada_casca::{Disponibilidade, ListaDeAcoes};
     use std::collections::HashSet;
 
-    const ABAS: [&str; 11] = [
-        "Início",
+    /// Abas fixas, na ordem; depois vêm as contextuais (uma por página que não é Início).
+    const ABAS_FIXAS: [&str; 4] = ["Início", "Catálogo", "Biblioteca", "Exibir"];
+    const ABAS_CONTEXTUAIS: [&str; 10] = [
         "Discos",
         "Varredura",
         "Explorador",
         "Análise",
         "Duplicados",
         "Lixeira",
+        "Guardados",
         "Fila de Serviço",
         "Monitoramento",
         "Configurações",
-        "Biblioteca",
+    ];
+
+    /// Ações da casca que as abas do DAG usam (aba Exibir).
+    const ACOES_DA_CASCA: [&str; 10] = [
+        ids::DENSIDADE_COMPACTA,
+        ids::RIBBON_CLASSICO,
+        ids::RIBBON_SIMPLES,
+        ids::RIBBON_RECOLHER,
+        ids::MENU_PLANO,
+        ids::MENU_ACORDEAO,
+        ids::MENU_SUBMENUS,
+        ids::NOTIFICACOES_JANELA,
+        ids::NOTIFICACOES_MONITOR,
+        ids::NOTIFICACOES_EXPIRACAO,
     ];
 
     fn app() -> (tempfile::TempDir, AppDag) {
@@ -1569,6 +2000,185 @@ mod testes {
         }
     }
 
+    #[test]
+    fn aba_exibir_lista_todo_tema_do_catalogo_e_escolher_pede_o_tema() {
+        let (_tmp, app) = app();
+        let acoes = ListaDeAcoes::nova(acoes_com_as_da_casca(&app)).unwrap();
+        let exibir = AppDag::lista_de_abas(None)
+            .into_iter()
+            .find(|a| a.id == "exibir")
+            .unwrap();
+        let grupo = exibir
+            .grupos
+            .iter()
+            .find(|g| g.id == "exibir.tema")
+            .expect("grupo Tema na aba Exibir");
+        // Os Temas alcançáveis pelos botões de família do grupo.
+        let alcancaveis: Vec<&str> = grupo
+            .acoes
+            .iter()
+            .filter_map(|id| acoes.get(id))
+            .flat_map(|f| f.itens_do_menu().iter().map(String::as_str))
+            .collect();
+        let catalogo = crate::temas::catalogo().unwrap();
+        assert!(catalogo.descricoes().len() >= 20);
+        for d in catalogo.descricoes() {
+            let id = crate::temas::id_da_acao_do_tema(&d.id);
+            assert!(
+                alcancaveis.contains(&id.as_str()),
+                "Tema {} fora da aba",
+                d.id
+            );
+            let acao = acoes.get(&id).expect("Ação do Tema na lista única");
+            assert!(acao.rotulo.starts_with(&d.nome));
+            assert_eq!(
+                acao.rotulo.ends_with("AAA"),
+                d.nivel_de_contraste() == bancada_casca::tema::NivelDeContraste::Aaa
+            );
+            assert_eq!(
+                crate::temas::pedido_da_acao(&acao.id),
+                Some(bancada_casca::Pedido::Tema(d.id.clone()))
+            );
+        }
+        assert_eq!(alcancaveis.len(), catalogo.descricoes().len());
+        assert!(validar_abas(&AppDag::lista_de_abas(None), &acoes).is_ok());
+    }
+
+    #[test]
+    fn tema_padrao_e_salvia_e_preferencias_so_com_arquivo() {
+        assert_eq!(config().tema_inicial, "salvia");
+        let (_tmp, app) = app();
+        assert_eq!(app.tema_ativo, "salvia");
+        assert!(
+            ConfigApp::com_caminho(PathBuf::from("x"))
+                .preferencias
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn toda_acao_da_lista_unica_leva_icone() {
+        let (_tmp, app) = app();
+        for a in app.lista_de_acoes() {
+            assert!(!a.icone.is_empty(), "a Ação {} chega sem ícone", a.id);
+        }
+    }
+
+    /// Ações da casca que o Ribbon do DAG usa (as da Notificações), para validar as abas.
+    fn acoes_com_as_da_casca(app: &AppDag) -> Vec<Acao> {
+        let mut todas = app.lista_de_acoes();
+        for id in ACOES_DA_CASCA {
+            todas.push(Acao::nova(id, id).icone("notificacao"));
+        }
+        todas
+    }
+
+    #[test]
+    fn toda_acao_do_ribbon_resolve_icone_na_casca() {
+        let (_tmp, app) = app();
+        let familia = crate::icones::familia().com_base();
+        let sem = bancada_casca::teste::acoes_sem_icone(
+            &acoes_com_as_da_casca(&app),
+            &AppDag::lista_de_abas(None),
+            &familia,
+        );
+        assert!(sem.is_empty(), "Ações do Ribbon sem ícone: {sem:?}");
+    }
+
+    #[test]
+    fn todo_grupo_declara_tamanho_de_cada_acao_icone_e_prioridade() {
+        let (_tmp, app) = app();
+        let familia = crate::icones::familia().com_base();
+        let _ = &app;
+        for aba in AppDag::lista_de_abas(None) {
+            for g in &aba.grupos {
+                assert!(!g.acoes.is_empty(), "grupo {} vazio", g.id);
+                assert_eq!(
+                    g.tamanhos.len(),
+                    g.acoes.len(),
+                    "grupo {} sem tamanho para cada Ação",
+                    g.id
+                );
+                let icone = g.icone.as_deref().unwrap_or_default();
+                assert!(
+                    familia.glifo_e_familia(icone).is_some(),
+                    "grupo {} sem ícone resolvível ({icone:?})",
+                    g.id
+                );
+                assert!(g.prioridade > 0, "grupo {} sem prioridade", g.id);
+            }
+        }
+        // Cada DefAcao declara o tamanho que o grupo do Ribbon usa. Ações só do menu dividido
+        // não ocupam lugar no grupo, então não entram na conta.
+        for p in paginas::todas()
+            .into_iter()
+            .chain(paginas::biblioteca::todas())
+        {
+            for dg in p.grupos {
+                let g = dg.grupo_do_ribbon();
+                let esperado: Vec<_> = dg.acoes_do_ribbon().map(|a| a.tamanho).collect();
+                assert_eq!(g.tamanhos, esperado, "grupo {}", dg.id);
+                assert_eq!(g.prioridade, dg.prioridade);
+            }
+        }
+    }
+
+    #[test]
+    fn chaves_do_inicio_sao_grandes_e_o_scan_e_dividido() {
+        let (_tmp, app) = app();
+        let abas = AppDag::lista_de_abas(None);
+        let controles = abas
+            .iter()
+            .flat_map(|a| &a.grupos)
+            .find(|g| g.id == "inicio.controles")
+            .unwrap();
+        assert_eq!(controles.acoes.len(), 3);
+        assert!(
+            controles
+                .tamanhos
+                .iter()
+                .all(|t| *t == bancada_casca::TamanhoAcao::Grande)
+        );
+        let acoes = app.lista_de_acoes();
+        for id in ["controle.varredura", "controle.leitura", "controle.ia"] {
+            let a = acoes.iter().find(|a| a.id == id).unwrap();
+            assert_eq!(a.tipo, bancada_casca::TipoAcao::Chave, "{id}");
+        }
+        let scan = acoes
+            .iter()
+            .find(|a| a.id == "varredura.full_scan")
+            .unwrap();
+        assert!(scan.e_dividida());
+        assert_eq!(
+            scan.itens_do_menu(),
+            ["varredura.full_scan_sem_hash", "varredura.fast_scan"]
+        );
+    }
+
+    #[test]
+    fn acoes_do_menu_dividido_nao_ocupam_grupo_do_ribbon() {
+        let (_tmp, app) = app();
+        let acoes = app.lista_de_acoes();
+        let scan = acoes
+            .iter()
+            .find(|a| a.id == "varredura.full_scan")
+            .unwrap();
+        for id in ["varredura.full_scan_sem_hash", "varredura.fast_scan"] {
+            // Fora de todo grupo do Ribbon...
+            for aba in AppDag::lista_de_abas(None) {
+                for g in &aba.grupos {
+                    assert!(!g.acoes.iter().any(|a| a == id), "{id} no grupo {}", g.id);
+                }
+            }
+            // ...mas alcançável pelo menu do botão dividido.
+            assert!(
+                scan.itens_do_menu().iter().any(|m| m == id),
+                "{id} fora do menu"
+            );
+            assert!(acoes.iter().any(|a| a.id == id), "{id} fora da lista");
+        }
+    }
+
     fn habilitada(app: &AppDag, id: &str) -> bool {
         app.lista_de_acoes()
             .into_iter()
@@ -1578,18 +2188,104 @@ mod testes {
     }
 
     #[test]
-    fn as_nove_abas_estao_presentes_na_ordem() {
-        let rotulos: Vec<String> = AppDag::lista_de_abas()
-            .into_iter()
-            .map(|a| a.rotulo)
+    fn abas_fixas_por_tarefa_e_uma_contextual_por_pagina() {
+        let abas = AppDag::lista_de_abas(None);
+        let fixas: Vec<&str> = abas
+            .iter()
+            .filter(|a| !a.contextual)
+            .map(|a| a.rotulo.as_str())
             .collect();
-        assert_eq!(rotulos, ABAS);
+        assert_eq!(fixas, ABAS_FIXAS);
+        let contextuais: Vec<&str> = abas
+            .iter()
+            .filter(|a| a.contextual)
+            .map(|a| a.rotulo.as_str())
+            .collect();
+        assert_eq!(contextuais, ABAS_CONTEXTUAIS);
+        // Sem página aberta nenhuma contextual aparece; Início e Biblioteca nunca têm uma.
+        assert!(abas.iter().filter(|a| a.contextual).all(|a| !a.visivel));
+        assert!(
+            abas.iter()
+                .all(|a| !(a.contextual && (a.id == "inicio" || a.id == "biblioteca")))
+        );
+    }
+
+    #[test]
+    fn cada_pagina_menos_inicio_e_biblioteca_tem_aba_contextual_com_o_nome_dela() {
+        for p in paginas::todas().into_iter().filter(|p| p.id != "inicio") {
+            let abas = AppDag::lista_de_abas(Some(p.id));
+            let visiveis: Vec<_> = abas.iter().filter(|a| a.contextual && a.visivel).collect();
+            assert_eq!(visiveis.len(), 1, "{}", p.id);
+            assert_eq!(visiveis[0].rotulo, p.rotulo, "{}", p.id);
+            assert_eq!(visiveis[0].id, p.id);
+            assert_eq!(visiveis[0].grupos.len(), p.grupos.len(), "{}", p.id);
+        }
+        for id in std::iter::once("inicio").chain(paginas::biblioteca::todas().iter().map(|p| p.id))
+        {
+            let abas = AppDag::lista_de_abas(Some(id));
+            assert!(abas.iter().all(|a| !(a.contextual && a.visivel)), "{id}");
+        }
+    }
+
+    #[test]
+    fn abrir_pagina_ativa_a_aba_contextual() {
+        let (_t, mut app) = app();
+        let ctx = egui::Context::default();
+        app.seguir_pagina(&ctx, "duplicados");
+        let abas = AppDag::abas(&app);
+        let ativa: Vec<_> = abas.iter().filter(|a| a.contextual && a.visivel).collect();
+        assert_eq!(ativa.len(), 1);
+        assert_eq!(ativa[0].rotulo, "Duplicados");
+    }
+
+    #[test]
+    fn toda_acao_do_dag_e_alcancavel_por_alguma_aba() {
+        let (_t, app) = app();
+        let abas = AppDag::lista_de_abas(None);
+        let nas_abas: HashSet<&str> = abas.iter().flat_map(|a| a.acoes()).collect();
+        let do_menu_dividido: HashSet<String> = app
+            .lista_de_acoes()
+            .iter()
+            .flat_map(|a| a.itens_do_menu().to_vec())
+            .collect();
+        for a in app.lista_de_acoes() {
+            assert!(
+                nas_abas.contains(a.id.as_str()) || do_menu_dividido.contains(&a.id),
+                "a Ação {} não está em nenhuma aba",
+                a.id
+            );
+        }
+    }
+
+    #[test]
+    fn grupo_do_catalogo_tem_lancador_que_abre_a_pagina() {
+        let abas = AppDag::lista_de_abas(None);
+        let catalogo = abas.iter().find(|a| a.id == "catalogo").unwrap();
+        let grupos: Vec<(&str, Option<&str>)> = catalogo
+            .grupos
+            .iter()
+            .map(|g| (g.rotulo.as_str(), g.lancador.as_deref()))
+            .collect();
+        assert_eq!(
+            grupos,
+            [
+                ("Varredura", Some("catalogo.abrir_varredura")),
+                ("Discos", Some("catalogo.abrir_discos")),
+                ("Fila", Some("catalogo.abrir_fila")),
+                ("Monitoramento", Some("catalogo.abrir_monitoramento")),
+            ]
+        );
+        let exibir = abas.iter().find(|a| a.id == "exibir").unwrap();
+        assert!(exibir.acoes().any(|a| a == ids::RIBBON_SIMPLES));
+        assert!(exibir.acoes().any(|a| a == ids::MENU_PLANO));
+        assert!(exibir.acoes().any(|a| a == ids::NOTIFICACOES_JANELA));
+        assert!(exibir.acoes().any(|a| a == ids::DENSIDADE_COMPACTA));
     }
 
     #[test]
     fn ids_de_abas_acoes_e_keytips_sao_unicos() {
         let (_t, app) = app();
-        let abas = AppDag::lista_de_abas();
+        let abas = AppDag::lista_de_abas(None);
         let ids: HashSet<_> = abas.iter().map(|a| a.id.clone()).collect();
         assert_eq!(ids.len(), abas.len());
         let keytips: HashSet<_> = abas.iter().map(|a| a.keytip.clone()).collect();
@@ -1613,8 +2309,13 @@ mod testes {
     #[test]
     fn abas_e_acoes_sao_validas_para_a_casca() {
         let (_t, app) = app();
-        let lista = ListaDeAcoes::nova(app.lista_de_acoes()).expect("lista válida");
-        validar_abas(&AppDag::lista_de_abas(), &lista).expect("abas válidas");
+        // A casca acrescenta as Ações dela à lista única; aqui entram só as que o Ribbon do DAG usa.
+        let mut todas = app.lista_de_acoes();
+        for id in ACOES_DA_CASCA {
+            todas.push(Acao::nova(id, id));
+        }
+        let lista = ListaDeAcoes::nova(todas).expect("lista válida");
+        validar_abas(&AppDag::lista_de_abas(None), &lista).expect("abas válidas");
         assert!(paginas::todas().iter().all(|p| p.acoes().next().is_some()));
     }
 
@@ -1744,6 +2445,48 @@ mod testes {
         assert!(!habilitada(&app, "discos.detectar"));
         assert_eq!(app.motivo_sem_escrita(), Some(MOTIVO_SEM_ESCRITA));
         drop(dono);
+    }
+
+    #[test]
+    fn ajuda_da_lixeira_e_lancador_do_grupo_itens() {
+        let (_tmp, app) = app();
+        let abas = AppDag::lista_de_abas(None);
+        let grupos: Vec<_> = abas.iter().flat_map(|a| &a.grupos).collect();
+        assert!(grupos.iter().all(|g| g.id != "lixeira.ajuda"));
+        let itens = grupos.iter().find(|g| g.id == "lixeira.itens").unwrap();
+        assert_eq!(itens.lancador.as_deref(), Some("lixeira.sobre"));
+        assert_eq!(itens.acoes, ["lixeira.restaurar", "lixeira.atualizar"]);
+        assert_eq!(itens.tamanhos.len(), 2);
+        // A Ação segue na lista única e roda a mesma coisa.
+        assert!(app.lista_de_acoes().iter().any(|a| a.id == "lixeira.sobre"));
+        let obs = grupos
+            .iter()
+            .find(|g| g.id == "monitoramento.observador")
+            .unwrap();
+        assert_eq!(obs.lancador.as_deref(), Some("monitoramento.logs"));
+    }
+
+    #[test]
+    fn texto_longo_vira_frase_curta_com_botao_detalhes() {
+        use bancada_casca::notificacoes::{Resposta, TipoResposta};
+        let (_tmp, mut app) = app();
+        let bruto = "erro: catálogo: erro do SQLite: database is locked em /home/u/dados/c.sqlite";
+        app.notificar("Agente", Tom::Perigo, bruto);
+        app.notificar("Agente", Tom::Info, "Reconectado.");
+        let (n, detalhes) = &app.notificacoes_pendentes[0];
+        assert!(n.texto.chars().count() <= crate::mensagens::LIMITE);
+        assert!(!n.texto.contains("SQLite"));
+        assert!(detalhes.as_deref().unwrap().contains(bruto));
+        assert_eq!(app.notificacoes_pendentes[1].1, None);
+        // O clique em "Detalhes" abre o diálogo com o texto completo.
+        let ctx = egui::Context::default();
+        app.despachar_notificacoes(&ctx);
+        let id = *app.detalhes_das_notificacoes.keys().next().unwrap();
+        app.responder_notificacao(&Resposta {
+            notificacao: id,
+            tipo: TipoResposta::Botao(crate::mensagens::BOTAO_DETALHES.into()),
+        });
+        assert!(app.detalhes_abertos.as_ref().unwrap().1.contains(bruto));
     }
 
     #[test]

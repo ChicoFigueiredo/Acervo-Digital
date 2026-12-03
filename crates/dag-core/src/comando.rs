@@ -230,6 +230,58 @@ pub enum Comando {
         #[serde(default)]
         max_discos: Option<u32>,
     },
+    /// Parâmetros vivos de paralelismo e lote com seus valores. Resposta imediata (ADR 0009).
+    ParametrosObter,
+    /// Muda um parâmetro vivo (`nome` como em `ParametrosObter`). Resposta imediata; o trabalho em
+    /// curso passa a obedecer a partir do próximo item (ou do próximo trabalho, conforme a
+    /// vigência do parâmetro).
+    ParametroDefinir {
+        nome: String,
+        valor: u32,
+    },
+    /// Estado das três Chaves (Varredura, Leitura de Livros, IA). Resposta imediata, nunca
+    /// espera na fila de trabalhos (ADR 0009).
+    ChavesObter,
+    /// Liga (`ligada`) ou pausa pelo usuário a Chave. Resposta imediata; o estado persiste no
+    /// Catálogo e vale a partir do próximo ponto seguro do trabalho em curso.
+    ChaveDefinir {
+        chave: crate::Chave,
+        ligada: bool,
+    },
+    /// Regra de Autopausa da Chave IA (ADR 0009): sem campos só consulta; com campos grava os
+    /// limites no Catálogo e vale na hora. Resposta imediata.
+    AutopausaConfig {
+        #[serde(default)]
+        ativa: Option<bool>,
+        #[serde(default)]
+        min_tokens_por_seg: Option<u32>,
+        #[serde(default)]
+        janela_min: Option<u32>,
+        #[serde(default)]
+        verificar_retomada_min: Option<u32>,
+        #[serde(default)]
+        vram_modelo_mib: Option<u64>,
+    },
+    /// Autopausa Térmica e descanso entre lotes (ADR 0013): sem campos só consulta (e devolve as
+    /// temperaturas); com campos grava os limites no Catálogo e vale na hora.
+    AutopausaTermicaConfig {
+        #[serde(default)]
+        ativa: Option<bool>,
+        #[serde(default)]
+        limite_cpu_c: Option<u32>,
+        #[serde(default)]
+        limite_gpu_c: Option<u32>,
+        #[serde(default)]
+        janela_media_s: Option<u32>,
+        #[serde(default)]
+        retomar_abaixo_c: Option<u32>,
+        #[serde(default)]
+        estabilidade_s: Option<u32>,
+        #[serde(default)]
+        incluir_varredura: Option<bool>,
+        #[serde(default)]
+        descanso_entre_lotes_ms: Option<u32>,
+    },
     /// Gerencia o serviço em segundo plano.
     Servico {
         acao: AcaoServico,
@@ -293,6 +345,17 @@ pub enum Comando {
     /// Arquivos do Catálogo fora da Homologada com mesmo hash+tamanho de um Formato homologado
     /// (WOW-01/02), por livro e por bytes, com a decisão de descarte (só exibida).
     BibliotecaDuplicatas {
+        #[serde(default)]
+        raiz: Option<String>,
+        #[serde(default)]
+        limite: Option<u32>,
+        #[serde(default)]
+        cursor: Option<String>,
+    },
+    /// Duplicatas exatas já gravadas no Catálogo (candidatos abertos), do maior grupo em bytes
+    /// para o menor, com cursor `bytes:id`. Só leitura: não recalcula nem emite alertas; abre na
+    /// hora, sem esperar o trabalho longo de `BibliotecaDuplicatas`.
+    BibliotecaDuplicatasGravadas {
         #[serde(default)]
         raiz: Option<String>,
         #[serde(default)]
@@ -385,6 +448,12 @@ pub enum Comando {
         #[serde(default)]
         desde: Option<i64>,
     },
+    /// A Sessão de Curadoria aberta (ou a última fechada) com as últimas `horas` de ritmo
+    /// (padrão: 24). Responde na hora, sem esperar a curadoria.
+    BibliotecaSessao {
+        #[serde(default)]
+        horas: Option<u32>,
+    },
     /// Espaço recuperável das duplicatas de livros, por Volume (B-15).
     BibliotecaRelatorioEspaco {
         #[serde(default)]
@@ -402,6 +471,14 @@ pub enum Comando {
     /// Altera a configuração (JSON mesclado sobre a atual: só os campos enviados mudam).
     BibliotecaConfigDefinir {
         alteracoes: serde_json::Value,
+    },
+    /// Guardados (ADR 0010): vídeos e posts compartilhados, com Tags e Transcrição.
+    Guardados {
+        acao: crate::guardados::AcaoGuardados,
+    },
+    /// Acesso Direto (ADR 0014): Aparelhos Pareados, Raízes Privadas, índice e Busca do Acervo.
+    Acesso {
+        acao: crate::acesso::AcaoAcesso,
     },
     /// Lê o conteúdo dos Contêineres pendentes (etapa "Conteúdo de contêineres"; trabalho longo).
     LerConteineres,
@@ -770,6 +847,32 @@ pub enum Resposta {
         threads_por_disco: u32,
         max_discos: u32,
     },
+    /// Parâmetros vivos (resposta de `ParametrosObter` e `ParametroDefinir`).
+    Parametros {
+        parametros: Vec<crate::ParametroVivo>,
+    },
+    /// Estado de todas as Chaves (resposta de `ChavesObter` e `ChaveDefinir`).
+    Chaves {
+        chaves: Vec<crate::StatusChave>,
+    },
+    /// Limites da Regra de Autopausa da IA (resposta de `AutopausaConfig`).
+    Autopausa {
+        config: crate::ConfigAutopausa,
+    },
+    /// Autopausa Térmica (resposta de `AutopausaTermicaConfig`): limites, últimas temperaturas
+    /// lidas (`None`: sem sensor) e se alguma Chave está pausada pelo calor agora.
+    AutopausaTermica {
+        config: crate::ConfigAutopausaTermica,
+        cpu_c: Option<u32>,
+        gpu_c: Option<u32>,
+        /// Média da CPU na janela (`None`: sem leituras).
+        #[serde(default)]
+        media_cpu_c: Option<u32>,
+        /// Média da GPU na janela (`None`: sem leituras).
+        #[serde(default)]
+        media_gpu_c: Option<u32>,
+        pausando: bool,
+    },
     /// Resultado de mover ou restaurar (ou da simulação).
     Lixeira {
         resultado: crate::ResultadoLixeira,
@@ -800,6 +903,14 @@ pub enum Resposta {
     /// Resposta da Curadoria Bibliográfica (ver [`DadosBiblioteca`]).
     Biblioteca {
         dados: DadosBiblioteca,
+    },
+    /// Resposta dos Guardados (ver [`DadosGuardados`](crate::guardados::DadosGuardados)).
+    Guardados {
+        dados: crate::guardados::DadosGuardados,
+    },
+    /// Resposta do Acesso Direto (ver [`DadosAcesso`](crate::acesso::DadosAcesso)).
+    Acesso {
+        dados: crate::acesso::DadosAcesso,
     },
     /// Falha; `codigo` é estável para máquinas, `mensagem` é para humanos.
     Erro {
@@ -883,6 +994,33 @@ mod tests {
                 saida: Some("/tmp/r.csv".into()),
             },
             Comando::Pausar { execucao: None },
+            Comando::ParametrosObter,
+            Comando::ParametroDefinir {
+                nome: "ia.lote".into(),
+                valor: 4,
+            },
+            Comando::ChavesObter,
+            Comando::ChaveDefinir {
+                chave: crate::Chave::Ia,
+                ligada: false,
+            },
+            Comando::AutopausaConfig {
+                ativa: Some(true),
+                min_tokens_por_seg: Some(15),
+                janela_min: None,
+                verificar_retomada_min: Some(5),
+                vram_modelo_mib: None,
+            },
+            Comando::AutopausaTermicaConfig {
+                ativa: None,
+                limite_cpu_c: Some(82),
+                limite_gpu_c: None,
+                janela_media_s: Some(90),
+                retomar_abaixo_c: None,
+                estabilidade_s: Some(60),
+                incluir_varredura: Some(false),
+                descanso_entre_lotes_ms: Some(0),
+            },
             Comando::ErrosDaVarredura {
                 execucao: Some(ExecucaoId(7)),
                 agrupar: Some(crate::erros::AgruparErros::Pasta),
@@ -944,6 +1082,7 @@ mod tests {
             Comando::BibliotecaConfigDefinir {
                 alteracoes: serde_json::json!({"usar_unshare": true}),
             },
+            Comando::BibliotecaSessao { horas: Some(12) },
             Comando::BibliotecaPriorizar {
                 criterio: CriterioPrioridade::Tamanho,
             },

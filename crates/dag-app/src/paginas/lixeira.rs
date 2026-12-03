@@ -5,6 +5,7 @@ use super::{DefAcao, DefGrupo, DefPagina, cabecalho, estado_da_carga, estado_vaz
 use crate::app::{AppDag, Proposito};
 use crate::formato::{bytes_humanos, data_ns, inteiro_pt_br};
 use crate::lixeira::{AlvoMenu, FRASE, Passo, comando_restaurar};
+use bancada_casca::TamanhoAcao;
 use bancada_casca::egui;
 use dag_core::ResultadoLixeira;
 
@@ -13,33 +14,36 @@ pub static PAGINA: DefPagina = DefPagina {
     rotulo: "Lixeira",
     keytip: "L",
     icone: "lixeira",
-    grupos: &[
-        DefGrupo {
-            id: "lixeira.itens",
-            rotulo: "Itens",
-            acoes: &[
-                DefAcao {
-                    id: "lixeira.restaurar",
-                    rotulo: "Restaurar selecionados",
-                    dica: "Devolve os itens marcados ao caminho de origem",
-                },
-                DefAcao {
-                    id: "lixeira.atualizar",
-                    rotulo: "Atualizar",
-                    dica: "Relê a lista Na Lixeira",
-                },
-            ],
-        },
-        DefGrupo {
-            id: "lixeira.ajuda",
-            rotulo: "Ajuda",
-            acoes: &[DefAcao {
+    grupos: &[DefGrupo {
+        id: "lixeira.itens",
+        rotulo: "Itens",
+        icone: "lixeira",
+        prioridade: 8,
+        acoes: &[
+            DefAcao {
+                id: "lixeira.restaurar",
+                tamanho: TamanhoAcao::Grande,
+                icone: "restaurar",
+                rotulo: "Restaurar selecionados",
+                dica: "Devolve os itens marcados ao caminho de origem",
+            },
+            DefAcao {
+                id: "lixeira.atualizar",
+                tamanho: TamanhoAcao::Pequeno,
+                icone: "atualizar",
+                rotulo: "Atualizar",
+                dica: "Relê a lista Na Lixeira",
+            },
+            // Lançador do grupo (ver `LANCADORES`): não ocupa lugar entre as ações.
+            DefAcao {
                 id: "lixeira.sobre",
+                tamanho: TamanhoAcao::Pequeno,
+                icone: "sobre",
                 rotulo: "Como esvaziar",
                 dica: "O DAG nunca apaga: esvazie a DAG-Lixeira pelo gerenciador de arquivos",
-            }],
-        },
-    ],
+            },
+        ],
+    }],
     resumo: "Cópias com Marcação para Deleção movidas para a DAG-Lixeira do próprio Volume; restaure daqui.",
     desenhar,
 };

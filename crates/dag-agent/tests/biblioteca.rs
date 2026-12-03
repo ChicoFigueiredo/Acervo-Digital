@@ -447,6 +447,99 @@ fn ca_b04_duplicata_exata_sem_extracao_nem_ocr() {
 }
 
 #[test]
+fn duplicatas_gravadas_so_leem_ordenam_e_paginam() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    let originais = [
+        "Machado de Assis/Dom Casmurro (1)/Dom Casmurro.pdf",
+        "Machado de Assis/Memórias Póstumas (2)/Memórias Póstumas.epub",
+        "Machado de Assis/O Alienista (3)/O Alienista.pdf",
+    ];
+    for (i, o) in originais.iter().enumerate() {
+        fs::copy(
+            e.m.homologada.join(o),
+            e.m.downloads.join(format!("c{i}.bin")),
+        )
+        .unwrap();
+    }
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    let gravadas = |a: &mut Agente, limite: Option<u32>, cursor: Option<String>| {
+        let DadosBiblioteca::Duplicatas {
+            grupos,
+            alertas_emitidos,
+            proximo_cursor,
+            ..
+        } = bib(a.executar(Comando::BibliotecaDuplicatasGravadas {
+            raiz: None,
+            limite,
+            cursor,
+        }))
+        else {
+            panic!()
+        };
+        assert_eq!(alertas_emitidos, 0);
+        (grupos, proximo_cursor)
+    };
+    // Antes da busca nada foi gravado: lista vazia, sem escrever.
+    assert!(gravadas(&mut a, None, None).0.is_empty());
+    // A busca longa grava os candidatos.
+    let DadosBiblioteca::Duplicatas { grupos: busca, .. } =
+        bib(a.executar(Comando::BibliotecaDuplicatas {
+            raiz: None,
+            limite: None,
+            cursor: None,
+        }))
+    else {
+        panic!()
+    };
+    assert_eq!(busca.len(), 3);
+    // Observador separado: `data_version` só muda quando OUTRA conexão grava.
+    let obs = Connection::open(&e.m.catalogo).unwrap();
+    let versao = |c: &Connection| -> i64 {
+        c.query_row("PRAGMA data_version", [], |l| l.get(0))
+            .unwrap()
+    };
+    let tabelas = |c: &Connection| -> (i64, i64) {
+        (
+            c.query_row("SELECT COUNT(*) FROM candidatos_duplicidade", [], |l| {
+                l.get(0)
+            })
+            .unwrap(),
+            c.query_row("SELECT COUNT(*) FROM alertas_biblio", [], |l| l.get(0))
+                .unwrap(),
+        )
+    };
+    let antes = (versao(&obs), tabelas(&obs));
+    let (todos, prox) = gravadas(&mut a, None, None);
+    assert_eq!(prox, None);
+    assert_eq!(todos.len(), 3);
+    assert!(todos.iter().all(|g| g.copias.len() == 1));
+    let bytes: Vec<u64> = todos.iter().map(|g| g.bytes_totais).collect();
+    assert!(bytes.windows(2).all(|w| w[0] >= w[1]), "{bytes:?}");
+    // Mesma lista da busca (como conjunto de livros).
+    let mut ids_busca: Vec<i64> = busca.iter().map(|g| g.livro.id).collect();
+    let mut ids_gravadas: Vec<i64> = todos.iter().map(|g| g.livro.id).collect();
+    ids_busca.sort_unstable();
+    ids_gravadas.sort_unstable();
+    assert_eq!(ids_busca, ids_gravadas);
+    // Paginação de 2 em 2 reproduz a ordem, sem repetir nem perder grupo.
+    let (p1, c1) = gravadas(&mut a, Some(2), None);
+    assert_eq!(p1.len(), 2);
+    let c1 = c1.expect("há próxima página");
+    assert!(c1.contains(':'));
+    let (p2, c2) = gravadas(&mut a, Some(2), Some(c1));
+    assert_eq!(p2.len(), 1);
+    assert_eq!(c2, None);
+    let paginado: Vec<i64> = p1.iter().chain(&p2).map(|g| g.livro.id).collect();
+    let inteiro: Vec<i64> = todos.iter().map(|g| g.livro.id).collect();
+    assert_eq!(paginado, inteiro);
+    // Nada foi escrito pelas leituras.
+    assert_eq!((versao(&obs), tabelas(&obs)), antes);
+}
+
+#[test]
 fn ca_b11_reprocessar_tres_vezes_reaproveita() {
     let e = Ambiente::novo();
     let mut a = e.agente(Autor::Gui);
@@ -2679,4 +2772,576 @@ fn copia_de_original_em_excecao_nao_e_lida_de_novo() {
         .filter(|al| format!("{al:?}").contains("arquivo_igual"))
         .count();
     assert_eq!(copias, 2);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Chaves (ADR 0009): Varredura, Leitura de Livros e IA
+// ---------------------------------------------------------------------------------------------
+
+/// IA falsa que só conta as consultas.
+struct IaConta(Arc<AtomicUsize>);
+
+impl dag_agent::ClassificadorIa for IaConta {
+    fn nome(&self) -> String {
+        "conta:1b".into()
+    }
+
+    fn classificar(
+        &self,
+        _entrada: &EntradaClassificacao,
+    ) -> Result<ResultadoClassificacao, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(ResultadoClassificacao::default())
+    }
+}
+
+/// Extrator contável que avisa (com o número da chamada) a cada extração.
+struct ExtratorComGancho {
+    base: ExtratorContavel,
+    gancho: Box<dyn Fn(usize) + Send + Sync>,
+}
+
+impl ExtratorLivro for ExtratorComGancho {
+    fn nome(&self) -> String {
+        self.base.nome()
+    }
+
+    fn extrair(
+        &self,
+        caminho: &Path,
+        formato: FormatoLivro,
+        cfg: &ConfigBiblioteca,
+    ) -> Result<SaidaExtracao, String> {
+        let r = self.base.extrair(caminho, formato, cfg);
+        (self.gancho)(self.base.chamadas.load(Ordering::SeqCst));
+        r
+    }
+}
+
+/// Três livros novos em `downloads/`, o scan feito e a fila pronta.
+fn tres_livros_na_fila(e: &Ambiente, a: &mut Agente) {
+    for (i, n) in ["um", "dois", "tres"].iter().enumerate() {
+        fs::write(
+            e.m.downloads.join(format!("{n}.pdf")),
+            corpo(100 + i as u8, 30_000),
+        )
+        .unwrap();
+    }
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(a, &e.m);
+    sincronizar(a, id);
+    enfileirar(a, &e.m.downloads, MotivoFila::Novo);
+}
+
+fn processar_com_ia(a: &mut Agente) -> dag_core::ResumoProcessamento {
+    match bib(a.executar(Comando::BibliotecaProcessar {
+        limite: None,
+        ia: true,
+    })) {
+        DadosBiblioteca::Processada { resumo } => resumo,
+        d => panic!("{d:?}"),
+    }
+}
+
+fn contagem_fila(a: &mut Agente) -> dag_core::ContagemFila {
+    match bib(a.executar(Comando::BibliotecaFila {
+        estado: None,
+        limite: Some(1),
+        cursor: None,
+    })) {
+        DadosBiblioteca::Fila { contagem, .. } => contagem,
+        d => panic!("{d:?}"),
+    }
+}
+
+#[test]
+fn ia_pausada_deixa_os_livros_aguardando_ia_e_ao_religar_nao_reextrai() {
+    let e = Ambiente::novo();
+    let consultas = Arc::new(AtomicUsize::new(0));
+    let mut a = e
+        .agente(Autor::Gui)
+        .com_classificador_ia(Arc::new(IaConta(Arc::clone(&consultas))));
+    tres_livros_na_fila(&e, &mut a);
+    let chaves = a.chaves();
+    chaves.definir(dag_core::Chave::Ia, false).unwrap();
+
+    let r = processar_com_ia(&mut a);
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!(
+        consultas.load(Ordering::SeqCst),
+        0,
+        "a IA não pode ser consultada"
+    );
+    assert_eq!(r.aguardando_ia, 3, "{r:?}");
+    assert_eq!(r.revisao_pendente, 0, "{r:?}");
+    assert!(revisao(&mut a).is_empty());
+    let c = contagem_fila(&mut a);
+    assert_eq!(
+        (c.aguardando_ia, c.pendentes, c.concluidos),
+        (3, 0, 0),
+        "{c:?}"
+    );
+    // A extração ficou gravada.
+    let n: i64 = Connection::open(&e.m.catalogo)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM extracoes", [], |l| l.get(0))
+        .unwrap();
+    assert_eq!(n, 3);
+
+    // Outra rodada com a IA ainda pausada não faz nada nem relê.
+    let r = processar_com_ia(&mut a);
+    assert_eq!(r.processados, 0, "{r:?}");
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 3);
+
+    // IA de volta: os três passam pela IA, sem extrair de novo.
+    chaves.definir(dag_core::Chave::Ia, true).unwrap();
+    let r = processar_com_ia(&mut a);
+    assert_eq!(
+        e.chamadas.load(Ordering::SeqCst),
+        3,
+        "não pode reextrair: {r:?}"
+    );
+    assert_eq!(consultas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!((r.revisao_pendente, r.reaproveitados), (3, 3), "{r:?}");
+    let c = contagem_fila(&mut a);
+    assert_eq!((c.aguardando_ia, c.concluidos), (0, 3), "{c:?}");
+    assert_eq!(revisao(&mut a).len(), 3);
+}
+
+#[test]
+fn ia_religada_no_meio_do_processamento_e_atendida_na_mesma_rodada() {
+    let e = Ambiente::novo();
+    let consultas = Arc::new(AtomicUsize::new(0));
+    let a = e
+        .agente(Autor::Gui)
+        .com_classificador_ia(Arc::new(IaConta(Arc::clone(&consultas))));
+    let chaves = a.chaves();
+    // Liga a IA quando a terceira extração acaba: os que já esperavam são atendidos na mesma
+    // rodada do processar.
+    let c2 = Arc::clone(&chaves);
+    let mut a = a.com_extrator_livro(Arc::new(ExtratorComGancho {
+        base: ExtratorContavel {
+            chamadas: Arc::clone(&e.chamadas),
+            estado: EstadoLeitura::Lido,
+        },
+        gancho: Box::new(move |n| {
+            if n == 3 {
+                c2.definir(dag_core::Chave::Ia, true).unwrap();
+            }
+        }),
+    }));
+    tres_livros_na_fila(&e, &mut a);
+    chaves.definir(dag_core::Chave::Ia, false).unwrap();
+
+    let r = processar_com_ia(&mut a);
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!(consultas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!(contagem_fila(&mut a).aguardando_ia, 0);
+    assert_eq!(revisao(&mut a).len(), 3);
+}
+
+#[test]
+fn ia_desativada_na_configuracao_continua_sem_ia_mesmo_com_as_chaves_ligadas() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    tres_livros_na_fila(&e, &mut a);
+    let r = processar(&mut a);
+    assert_eq!(
+        (r.aguardando_ia, r.consultas_ia, r.revisao_pendente),
+        (0, 0, 3),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn leitura_de_livros_pausada_nao_inicia_itens_novos_e_segue_ao_religar() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    tres_livros_na_fila(&e, &mut a);
+    let chaves = a.chaves();
+    chaves
+        .definir(dag_core::Chave::LeituraDeLivros, false)
+        .unwrap();
+
+    let terminou = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let t = {
+        let fim = Arc::clone(&terminou);
+        std::thread::spawn(move || {
+            let r = processar(&mut a);
+            fim.store(true, Ordering::SeqCst);
+            (a, r)
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert_eq!(
+        e.chamadas.load(Ordering::SeqCst),
+        0,
+        "nenhum item pode começar"
+    );
+    assert!(!terminou.load(Ordering::SeqCst), "espera a Chave voltar");
+
+    chaves
+        .definir(dag_core::Chave::LeituraDeLivros, true)
+        .unwrap();
+    let (mut a, r) = t.join().unwrap();
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!((r.processados, r.revisao_pendente), (3, 3), "{r:?}");
+    assert_eq!(contagem_fila(&mut a).concluidos, 3);
+}
+
+#[test]
+fn varredura_pausada_faz_o_scan_esperar_sem_cancelar() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    fs::write(e.m.downloads.join("um.pdf"), corpo(9, 30_000)).unwrap();
+    let chaves = a.chaves();
+    chaves.definir(dag_core::Chave::Varredura, false).unwrap();
+    let comando = scan(&e.m, ModoVarredura::FullScan);
+    let terminou = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let t = {
+        let fim = Arc::clone(&terminou);
+        std::thread::spawn(move || {
+            let r = a.executar(comando);
+            fim.store(true, Ordering::SeqCst);
+            r
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert!(!terminou.load(Ordering::SeqCst), "o scan devia esperar");
+    chaves.definir(dag_core::Chave::Varredura, true).unwrap();
+    let Resposta::ScanConcluido { desfecho, .. } = t.join().unwrap() else {
+        panic!("esperava ScanConcluido")
+    };
+    assert_eq!(desfecho, "concluida");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Regra de Autopausa da IA (ADR 0009)
+// ---------------------------------------------------------------------------------------------
+
+/// IA falsa lenta: cada consulta leva 5 min do relógio injetado e gera 50 tokens em 5 s
+/// (`eval_count`/`eval_duration`), ou seja 10 tok/s.
+struct IaLenta {
+    relogio_ms: Arc<std::sync::atomic::AtomicU64>,
+    consultas: Arc<AtomicUsize>,
+}
+
+impl dag_agent::ClassificadorIa for IaLenta {
+    fn nome(&self) -> String {
+        "lenta:12b".into()
+    }
+
+    fn classificar(
+        &self,
+        _entrada: &EntradaClassificacao,
+    ) -> Result<ResultadoClassificacao, String> {
+        self.consultas.fetch_add(1, Ordering::SeqCst);
+        self.relogio_ms
+            .fetch_add(5 * 60_000, std::sync::atomic::Ordering::SeqCst);
+        Ok(ResultadoClassificacao {
+            registros: vec![RegistroInferencia {
+                papel: PapelModelo::Primario,
+                modelo: "lenta:12b".into(),
+                versao_modelo: "lenta:12b-q4".into(),
+                info_servidor: None,
+                etapa: "texto".into(),
+                versao_prompt: "p1".into(),
+                hash_prompt: "x".into(),
+                seed: 1,
+                temperatura: 0.0,
+                metricas: Metricas {
+                    tokens_saida: Some(50),
+                    ms_geracao: Some(5000.0),
+                    ..Metricas::default()
+                },
+                tempo_ms: 300_000,
+                resposta_bruta: None,
+                erro: None,
+                decisao: None,
+                material_truncado: false,
+                suspeitas_injecao: Vec::new(),
+                inicio_unix_ms: 0,
+            }],
+            ..ResultadoClassificacao::default()
+        })
+    }
+}
+
+/// Sonda de VRAM que devolve o que o teste mandar.
+struct SondaFalsa(std::sync::Mutex<dag_agent::Vram>);
+
+impl dag_agent::SondaVram for SondaFalsa {
+    fn sondar(&self) -> dag_agent::Vram {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[test]
+fn ia_lenta_entra_em_autopausa_deixa_aguardando_ia_e_ao_retomar_nao_reextrai() {
+    use dag_core::{Chave, EstadoChave};
+    let e = Ambiente::novo();
+    let relogio = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let consultas = Arc::new(AtomicUsize::new(0));
+    let sonda = Arc::new(SondaFalsa(std::sync::Mutex::new(
+        dag_agent::Vram::Desconhecida("nvidia-smi indisponível".into()),
+    )));
+    let r2 = Arc::clone(&relogio);
+    let mut a = e
+        .agente(Autor::Gui)
+        .com_classificador_ia(Arc::new(IaLenta {
+            relogio_ms: Arc::clone(&relogio),
+            consultas: Arc::clone(&consultas),
+        }))
+        .com_relogio_autopausa(Arc::new(move || {
+            r2.load(std::sync::atomic::Ordering::SeqCst)
+        }))
+        .com_sonda_vram(sonda.clone());
+    // Um livro por chamada: a pausa vale a partir do próximo bloco da IA.
+    a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {"lote": 1}}),
+    });
+    tres_livros_na_fila(&e, &mut a);
+    let chaves = a.chaves();
+    let regra = a.autopausa();
+
+    // Dois livros a 10 tok/s por 10 min: a regra pausa a IA; o terceiro espera.
+    let r = processar_com_ia(&mut a);
+    assert_eq!(consultas.load(Ordering::SeqCst), 2, "{r:?}");
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 3, "{r:?}");
+    assert_eq!(r.aguardando_ia, 1, "{r:?}");
+    let EstadoChave::Autopausa { motivo } = chaves.estado(Chave::Ia) else {
+        panic!(
+            "a Chave IA deveria estar em Autopausa: {:?}",
+            chaves.estado(Chave::Ia)
+        );
+    };
+    assert_eq!(motivo, "IA lenta: 10 tok/s por 10 min (mínimo 20)");
+    let c = contagem_fila(&mut a);
+    assert_eq!((c.aguardando_ia, c.concluidos), (1, 2), "{c:?}");
+
+    // Antes dos 15 min, nada é conferido; com a VRAM desconhecida, não religa e diz por quê.
+    assert_eq!(regra.passo_do_vigia(), None);
+    relogio.fetch_add(14 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(regra.passo_do_vigia(), None);
+    relogio.fetch_add(60_000, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        regra.passo_do_vigia(),
+        Some(dag_agent::autopausa::Retomada::Desconhecida(_))
+    ));
+    let m = chaves.estado(Chave::Ia).motivo().unwrap().to_owned();
+    assert!(m.contains("retomada automática indisponível"), "{m}");
+    let r = processar_com_ia(&mut a);
+    assert_eq!(r.processados, 0, "{r:?}");
+    assert_eq!(consultas.load(Ordering::SeqCst), 2);
+
+    // Com VRAM livre de sobra no próximo ciclo, religa sozinha.
+    *sonda.0.lock().unwrap() = dag_agent::Vram::Livre {
+        livre_mib: 10_000,
+        total_mib: 12_288,
+    };
+    relogio.fetch_add(15 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        regra.passo_do_vigia(),
+        Some(dag_agent::autopausa::Retomada::Retomou { livre_mib: 10_000 })
+    ));
+    assert!(chaves.estado(Chave::Ia).rodando());
+
+    // O livro que esperava passa pela IA sem extrair de novo.
+    let r = processar_com_ia(&mut a);
+    assert_eq!(
+        e.chamadas.load(Ordering::SeqCst),
+        3,
+        "não pode reextrair: {r:?}"
+    );
+    assert_eq!(consultas.load(Ordering::SeqCst), 3, "{r:?}");
+    let c = contagem_fila(&mut a);
+    assert_eq!((c.aguardando_ia, c.concluidos), (0, 3), "{c:?}");
+}
+
+#[test]
+fn autopausa_nunca_religa_pausa_do_usuario_e_a_config_persiste() {
+    use dag_core::{Chave, EstadoChave};
+    let e = Ambiente::novo();
+    let sonda = Arc::new(SondaFalsa(std::sync::Mutex::new(dag_agent::Vram::Livre {
+        livre_mib: 50_000,
+        total_mib: 50_000,
+    })));
+    let mut a = e.agente(Autor::Gui).com_sonda_vram(sonda);
+    a.chaves().definir(Chave::Ia, false).unwrap();
+    assert_eq!(
+        a.autopausa().verificar_retomada(),
+        dag_agent::autopausa::Retomada::NaoAplicavel
+    );
+    assert_eq!(
+        a.chaves().estado(Chave::Ia),
+        EstadoChave::PausadaPeloUsuario
+    );
+    // Config: grava, valida e sobrevive à reabertura do Catálogo.
+    let r = a.executar(Comando::AutopausaConfig {
+        ativa: Some(false),
+        min_tokens_por_seg: Some(30),
+        janela_min: Some(5),
+        verificar_retomada_min: None,
+        vram_modelo_mib: None,
+    });
+    let Resposta::Autopausa { config } = r else {
+        panic!("{r:?}");
+    };
+    assert_eq!((config.ativa, config.janela_min), (false, 5));
+    assert!(matches!(
+        a.executar(Comando::AutopausaConfig {
+            ativa: None,
+            min_tokens_por_seg: None,
+            janela_min: Some(0),
+            verificar_retomada_min: None,
+            vram_modelo_mib: None,
+        }),
+        Resposta::Erro { .. }
+    ));
+    drop(a);
+    let a = e.agente(Autor::Gui);
+    assert_eq!(a.autopausa().config(), config);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Faixas concorrentes: órfãos e espera por lock (ADR 0009, incremento 4)
+// ---------------------------------------------------------------------------------------------
+
+fn estados_dos_jobs(catalogo: &Path) -> Vec<String> {
+    let conn = Connection::open(catalogo).unwrap();
+    let mut st = conn
+        .prepare("SELECT estado FROM jobs_bibliograficos ORDER BY id")
+        .unwrap();
+    st.query_map([], |l| l.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Cria o Catálogo com `n` livros novos enfileirados e devolve o ambiente (agente fechado).
+fn ambiente_com_fila(n: u8) -> Ambiente {
+    let e = Ambiente::novo();
+    for i in 0..n {
+        fs::write(
+            e.m.downloads.join(format!("livro{i}.pdf")),
+            corpo(10 + i, 30_000),
+        )
+        .unwrap();
+    }
+    let mut a = e.agente(Autor::Gui);
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Novo);
+    drop(a);
+    e
+}
+
+#[test]
+fn orfaos_voltam_a_pendente_na_partida_do_servidor() {
+    let e = ambiente_com_fila(2);
+    {
+        let conn = Connection::open(&e.m.catalogo).unwrap();
+        conn.execute(
+            "UPDATE jobs_bibliograficos SET estado = 'em_andamento', etapa = 'extraindo', tentativas = 1",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(estados_dos_jobs(&e.m.catalogo), ["em_andamento"; 2]);
+    let socket = e.m.raiz.parent().unwrap().join("run/agente.sock");
+    let mut cfg = dag_agent::ConfigServidor::novo(&e.m.catalogo, &socket);
+    cfg.monitor = false;
+    cfg.volumes_fixos = Some(vec![volume(&e.m.raiz)]);
+    let srv = dag_agent::Servidor::iniciar(cfg).unwrap();
+    // Reclamados na partida, antes de qualquer processar.
+    assert_eq!(estados_dos_jobs(&e.m.catalogo), ["pendente"; 2]);
+    srv.encerrar();
+}
+
+#[test]
+fn processar_que_morre_no_meio_devolve_os_itens_pegos_a_fila() {
+    let e = ambiente_com_fila(2);
+    // Um gatilho impede concluir o job: o processar termina com erro depois de pegar o item.
+    {
+        let conn = Connection::open(&e.m.catalogo).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER impede_concluir BEFORE UPDATE OF estado ON jobs_bibliograficos
+             WHEN NEW.estado = 'concluido'
+             BEGIN SELECT RAISE(ABORT, 'falha simulada do Catálogo'); END;",
+        )
+        .unwrap();
+    }
+    let mut a = e.agente(Autor::Gui);
+    let r = a.executar(Comando::BibliotecaProcessar {
+        limite: None,
+        ia: false,
+    });
+    assert!(
+        !matches!(r, Resposta::Biblioteca { .. }),
+        "devia ter falhado: {r:?}"
+    );
+    // Nada ficou `em_andamento` esperando o próximo processo.
+    assert!(
+        !estados_dos_jobs(&e.m.catalogo)
+            .iter()
+            .any(|s| s == "em_andamento"),
+        "{:?}",
+        estados_dos_jobs(&e.m.catalogo)
+    );
+    // Sem a falha, o processar seguinte termina tudo.
+    Connection::open(&e.m.catalogo)
+        .unwrap()
+        .execute_batch("DROP TRIGGER impede_concluir")
+        .unwrap();
+    let r = processar(&mut a);
+    assert_eq!(r.pendentes_restantes, 0);
+    assert!(
+        estados_dos_jobs(&e.m.catalogo)
+            .iter()
+            .all(|s| s == "concluido")
+    );
+}
+
+#[test]
+fn processar_na_faixa_leitura_atravessa_um_lock_de_escrita_longo_sem_falhar() {
+    let e = ambiente_com_fila(3);
+    let escritor = e.agente(Autor::Gui);
+    // A faixa Leitura: agente-par, conexão própria (espera o lock sem desistir).
+    let mut leitura = escritor.abrir_par().unwrap().silencioso();
+    // Outra conexão (a Varredura reagrupando duplicados) segura o escritor por bem mais que
+    // qualquer espera curta de teste.
+    let (pronto_tx, pronto_rx) = std::sync::mpsc::channel();
+    let catalogo = e.m.catalogo.clone();
+    let dono = std::thread::spawn(move || {
+        let conn = Connection::open(&catalogo).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        pronto_tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2_500));
+        conn.execute_batch("COMMIT").unwrap();
+    });
+    pronto_rx.recv().unwrap();
+    let t = std::time::Instant::now();
+    let r = leitura.executar(Comando::BibliotecaProcessar {
+        limite: None,
+        ia: false,
+    });
+    let Resposta::Biblioteca {
+        dados: DadosBiblioteca::Processada { resumo },
+    } = r
+    else {
+        panic!("o processar falhou durante o lock: {r:?}")
+    };
+    dono.join().unwrap();
+    assert!(
+        t.elapsed() >= std::time::Duration::from_millis(2_000),
+        "gravou sem esperar o lock?"
+    );
+    assert_eq!((resumo.processados, resumo.pendentes_restantes), (3, 0));
+    assert!(
+        estados_dos_jobs(&e.m.catalogo)
+            .iter()
+            .all(|s| s == "concluido")
+    );
+    drop(escritor);
 }

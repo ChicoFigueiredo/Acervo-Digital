@@ -1,12 +1,16 @@
 //! Biblioteca > Visão Geral: bibliotecas registradas, fila, alertas, espaço recuperável seguro,
 //! e os botões Sincronizar, Enfileirar e Processar (com a IA ligada ou desligada).
 
+use bancada_casca::TamanhoAcao;
 use bancada_casca::{Tom, egui};
 use dag_core::{MotivoFila, PapelRegistro, RelatorioEspacoInfo};
 
 use super::comandos;
+use super::sessao;
 use super::texto::{self, rotulo_motivo, rotulo_papel};
-use super::{AcaoBib, Consulta, acao, erro_da_acao, estado_da_consulta, progresso_do_job, quadro};
+use super::{
+    AcaoBib, Consulta, acao, erro_da_acao, estado_da_consulta, progresso_do_job_com, quadro,
+};
 use crate::app::AppDag;
 use crate::formato::{bytes_humanos, data_s, inteiro_pt_br};
 use crate::paginas::tabela::{Chave, Coluna, tabela};
@@ -21,47 +25,65 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "biblioteca.trabalho",
             rotulo: "Trabalho",
+            icone: "biblioteca",
+            prioridade: 6,
             acoes: &[
                 acao(
                     "biblioteca.sincronizar",
                     "Sincronizar",
                     "Lê a Biblioteca Homologada (somente leitura) e confere que nada mudou",
+                    "sincronizar",
+                    TamanhoAcao::Medio,
                 ),
                 acao(
                     "biblioteca.enfileirar",
                     "Enfileirar",
                     "Põe na fila os livros sob as raízes digitadas na Visão Geral",
+                    "enfileirar",
+                    TamanhoAcao::Medio,
                 ),
                 acao(
                     "biblioteca.processar",
                     "Processar",
                     "Processa a fila (duplicata exata antes de qualquer extração)",
+                    "processar",
+                    TamanhoAcao::Grande,
                 ),
                 acao(
                     "biblioteca.atualizar",
                     "Atualizar",
                     "Relê tudo o que a seção Biblioteca mostra",
+                    "atualizar",
+                    TamanhoAcao::Pequeno,
                 ),
             ],
         },
         DefGrupo {
             id: "biblioteca.job",
             rotulo: "Trabalho em andamento",
+            icone: "pausar",
+            prioridade: 5,
             acoes: &[
                 acao(
                     "biblioteca.job_pausar",
                     "Pausar",
                     "Pausa o trabalho da Biblioteca entre dois itens",
+                    "pausar",
+                    TamanhoAcao::Medio,
                 ),
                 acao(
                     "biblioteca.job_retomar",
                     "Retomar",
                     "Continua o trabalho pausado",
+                    "retomar",
+                    TamanhoAcao::Medio,
                 ),
                 acao(
                     "biblioteca.job_cancelar",
                     "Cancelar",
                     "Termina no próximo item; o que já foi feito fica gravado",
+                    "cancelar",
+                    TamanhoAcao::Medio,
                 ),
             ],
         },
@@ -111,7 +133,11 @@ pub fn totais_de_espaco(r: &RelatorioEspacoInfo) -> (u64, u64, u64) {
 
 pub(super) fn sincronizar(app: &mut AppDag) {
     let Some(id) = app.biblioteca.homologada().map(|b| b.id) else {
-        app.aviso(Tom::Aviso, "Registre a Biblioteca Homologada primeiro.");
+        app.notificar(
+            "Biblioteca",
+            Tom::Aviso,
+            "Registre a Biblioteca Homologada primeiro.",
+        );
         return;
     };
     app.bib_acao(AcaoBib::Sincronizar, comandos::sincronizar(id));
@@ -120,7 +146,11 @@ pub(super) fn sincronizar(app: &mut AppDag) {
 pub(super) fn enfileirar(app: &mut AppDag) {
     let raizes = texto::raizes_de_texto(&app.biblioteca.visao.raizes);
     if raizes.is_empty() {
-        app.aviso(Tom::Aviso, "Digite ao menos uma raiz (caminho absoluto).");
+        app.notificar(
+            "Biblioteca",
+            Tom::Aviso,
+            "Digite ao menos uma raiz (caminho absoluto).",
+        );
         return;
     }
     let motivo = app.biblioteca.visao.motivo;
@@ -142,9 +172,10 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
         Consulta::Espaco,
         Consulta::Fila,
         Consulta::Config,
+        Consulta::Sessao,
     ]);
     estado_da_consulta(ui, &app.biblioteca, Consulta::Bibliotecas);
-    quadro(ui, "Trabalho em andamento", |ui| progresso_do_job(ui, app));
+    quadro(ui, "Curadoria", |ui| curadoria(ui, app));
     ui.add_space(6.0);
     bibliotecas(ui, app);
     ui.add_space(6.0);
@@ -158,6 +189,38 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
     registro(ui, app);
     ui.add_space(6.0);
     ultimos_resultados(ui, app);
+}
+
+/// Barra global (concluídos sobre a fila inteira), linha menor da Sessão de Curadoria com o
+/// ritmo por hora, e os detalhes do trabalho em curso (item atual, bytes, botões).
+fn curadoria(ui: &mut egui::Ui, app: &mut AppDag) {
+    match app.biblioteca.fila.as_ref().map(|f| f.contagem) {
+        Some(c) => {
+            let barra = egui::ProgressBar::new(sessao::fracao_global(&c).unwrap_or(0.0))
+                .text(sessao::texto_global(&c));
+            ui.add(barra);
+        }
+        None => {
+            ui.weak("Fila ainda não lida.");
+        }
+    }
+    if let Some(s) = app.biblioteca.sessao.clone() {
+        ui.horizontal_wrapped(|ui| {
+            ui.small(sessao::linha_sessao(
+                &s,
+                &sessao::data_hora_local(s.aberta_em),
+            ));
+        });
+        let barras =
+            sessao::barras_do_ritmo(&s, usize::try_from(sessao::HORAS_DO_GRAFICO).unwrap_or(24));
+        if barras.iter().any(|&b| b > 0) {
+            sessao::desenhar_ritmo(ui, &barras);
+        }
+    } else {
+        ui.small("Nenhuma Sessão de Curadoria: ela abre quando o processamento começa.");
+    }
+    ui.add_space(4.0);
+    progresso_do_job_com(ui, app, false);
 }
 
 const COLUNAS: [Coluna; 8] = [

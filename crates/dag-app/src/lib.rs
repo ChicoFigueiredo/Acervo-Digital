@@ -11,15 +11,21 @@
 
 pub mod app;
 pub mod bases;
+pub mod chaves;
 pub mod confirmacao;
 pub mod cores;
 pub mod formato;
+pub mod guardados;
+pub mod icones;
 pub mod janela;
 pub mod leitor;
 pub mod lixeira;
+pub mod mensagens;
 pub mod paginas;
+pub mod parametros;
 pub mod progresso;
 pub mod selecao;
+pub mod temas;
 pub mod treemap;
 pub mod worker;
 

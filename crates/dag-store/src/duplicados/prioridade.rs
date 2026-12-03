@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use dag_core::Autor;
 use rusqlite::Connection;
 
-use super::grupos::recalcular_principais;
+use super::grupos::recalcular_principais_em_lotes;
 use super::resolver::{resolver_pasta, resolver_volume};
 use super::{ErroDuplicados, Resultado};
 use crate::Catalogo;
@@ -58,7 +58,7 @@ pub fn definir_prioridade(
             "informe ao menos um Volume ou pasta".into(),
         ));
     }
-    cat.armazem_mut().transacao_imediata(|tx| {
+    let itens = cat.armazem_mut().transacao_imediata(|tx| {
         let mut vistos = HashSet::new();
         let mut itens = Vec::new();
         for r in ordem {
@@ -77,9 +77,12 @@ pub fn definir_prioridade(
                 rusqlite::params![volume, pasta, i as i64 + 1],
             )?;
         }
-        recalcular_principais(tx, None, agora)?;
         listar_prioridades(tx)
-    })
+    })?;
+    // A nova ordem vale desde já; as Cópias Principais seguem em transações curtas (em
+    // Catálogos grandes são milhões de grupos), e quem lê no meio vê as antigas por instantes.
+    recalcular_principais_em_lotes(cat, agora)?;
+    Ok(itens)
 }
 
 /// A lista de prioridade atual.

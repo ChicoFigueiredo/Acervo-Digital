@@ -1449,6 +1449,133 @@ pub fn membros(
     s
 }
 
+/// Estado de uma Chave em palavras (com o motivo da Autopausa ou do erro).
+pub fn estado_chave(e: &dag_core::EstadoChave) -> String {
+    match e.motivo() {
+        Some(m) => format!("{} ({m})", e.rotulo()),
+        None => e.rotulo().to_string(),
+    }
+}
+
+/// Tabela das Chaves.
+pub fn chaves(chaves: &[dag_core::StatusChave]) -> String {
+    let linhas: Vec<Vec<String>> = chaves
+        .iter()
+        .map(|c| {
+            vec![
+                c.chave.nome().to_string(),
+                c.chave.rotulo().to_string(),
+                estado_chave(&c.estado),
+            ]
+        })
+        .collect();
+    format!(
+        "Chaves do agente\n{}",
+        tabela(
+            &["CHAVE", "NOME", "ESTADO"],
+            &[false, false, false],
+            &linhas
+        )
+    )
+}
+
+/// Os limites da Regra de Autopausa da IA, numa linha.
+pub fn autopausa(c: &dag_core::ConfigAutopausa) -> String {
+    format!(
+        "Autopausa da IA ({}): abaixo de {} tok/s por {} min; testa a retomada a cada {} min (VRAM livre >= {} MiB)",
+        if c.ativa { "ativa" } else { "desligada" },
+        c.min_tokens_por_seg,
+        c.janela_min,
+        c.verificar_retomada_min,
+        c.vram_modelo_mib
+    )
+}
+
+fn grau(t: Option<u32>) -> String {
+    t.map_or_else(|| "?".to_string(), |t| format!("{t} °C"))
+}
+
+/// "78 °C (média 2 min 76 °C)"; sem média ainda, só a temperatura.
+fn grau_com_media(t: (Option<u32>, Option<u32>), rotulo: &str) -> String {
+    match t.1 {
+        Some(m) => format!("{} (média {rotulo} {m} °C)", grau(t.0)),
+        None => grau(t.0),
+    }
+}
+
+/// Janela em texto curto: `2 min`, `90 s`, `2 min 30 s`.
+fn janela_texto(s: u32) -> String {
+    match (s / 60, s % 60) {
+        (0, r) => format!("{r} s"),
+        (m, 0) => format!("{m} min"),
+        (m, r) => format!("{m} min {r} s"),
+    }
+}
+
+/// Os limites da Autopausa Térmica, numa linha.
+pub fn autopausa_termica(c: &dag_core::ConfigAutopausaTermica) -> String {
+    format!(
+        "Autopausa Térmica ({}): pausa com a média de {} da CPU acima de {} °C ou da GPU acima de {} °C; religa com ambas <= {} °C por {} s; varredura {}; descanso entre lotes {} ms",
+        if c.ativa { "ativa" } else { "desligada" },
+        janela_texto(c.janela_media_s),
+        c.limite_cpu_c,
+        c.limite_gpu_c,
+        c.retomar_abaixo_c,
+        inteiro_pt_br(u64::from(c.estabilidade_s)),
+        if c.incluir_varredura {
+            "incluída"
+        } else {
+            "fora"
+        },
+        inteiro_pt_br(u64::from(c.descanso_entre_lotes_ms))
+    )
+}
+
+/// A linha do `dag status`: temperaturas atuais e se a Autopausa Térmica está pausando.
+pub fn termica_status(
+    c: &dag_core::ConfigAutopausaTermica,
+    cpu: (Option<u32>, Option<u32>),
+    gpu: (Option<u32>, Option<u32>),
+    pausando: bool,
+) -> String {
+    let rotulo = janela_texto(c.janela_media_s);
+    format!(
+        "Temperatura: CPU {}, GPU {}; Autopausa Térmica {}{}",
+        grau_com_media(cpu, &rotulo),
+        grau_com_media(gpu, &rotulo),
+        if c.ativa { "ativa" } else { "desligada" },
+        if pausando {
+            " (PAUSANDO por calor)"
+        } else {
+            ""
+        }
+    )
+}
+
+/// Parâmetros vivos de paralelismo e lote (`dag controle parametros`).
+pub fn parametros(parametros: &[dag_core::ParametroVivo]) -> String {
+    let linhas: Vec<Vec<String>> = parametros
+        .iter()
+        .map(|p| {
+            vec![
+                p.nome.clone(),
+                p.valor.to_string(),
+                format!("{}..{}", p.minimo, p.maximo),
+                p.vigencia.rotulo().to_string(),
+                p.descricao.clone(),
+            ]
+        })
+        .collect();
+    format!(
+        "Parâmetros vivos (mudam sem reiniciar: `dag controle definir <parametro> <valor>`)\n{}",
+        tabela(
+            &["PARAMETRO", "VALOR", "FAIXA", "VALE", "DESCRICAO"],
+            &[false, true, false, false, false],
+            &linhas
+        )
+    )
+}
+
 pub fn jobs(jobs: &[dag_core::JobInfo]) -> String {
     jobs_com_catalogo(jobs, None, Some(agora_s()))
 }
@@ -1606,11 +1733,33 @@ pub fn imprimir(r: &Resposta, todos: bool) {
             linhas,
         } => print!("{}", exportado(*tipo, caminho, *formato, *linhas)),
         Resposta::Verificacao { resumo } => print!("{}", verificacao(resumo)),
+        Resposta::Chaves { chaves: c } => print!("{}", chaves(c)),
+        Resposta::Autopausa { config } => println!("{}", autopausa(config)),
+        Resposta::AutopausaTermica {
+            config,
+            cpu_c,
+            gpu_c,
+            media_cpu_c,
+            media_gpu_c,
+            pausando,
+        } => {
+            println!("{}", autopausa_termica(config));
+            println!(
+                "{}",
+                termica_status(
+                    config,
+                    (*cpu_c, *media_cpu_c),
+                    (*gpu_c, *media_gpu_c),
+                    *pausando
+                )
+            );
+        }
+        Resposta::Parametros { parametros: p } => print!("{}", parametros(p)),
         Resposta::ConfigHash {
             threads_por_disco,
             max_discos,
         } => println!(
-            "Hash Completo: {threads_por_disco} thread(s) por disco, até {max_discos} disco(s) em paralelo (vale na próxima execução ou retomada)"
+            "Hash Completo: {threads_por_disco} thread(s) por disco, até {max_discos} disco(s) em paralelo (discos: vale na hora; threads: no próximo trabalho)"
         ),
         Resposta::Explorar {
             pasta,
@@ -1632,6 +1781,8 @@ pub fn imprimir(r: &Resposta, todos: bool) {
             membros(conteiner, entradas, proximo_cursor.as_deref())
         ),
         Resposta::Biblioteca { dados } => print!("{}", crate::saida_biblioteca::texto(dados)),
+        Resposta::Guardados { dados } => print!("{}", crate::guardados::texto(dados)),
+        Resposta::Acesso { dados } => print!("{}", crate::acesso::texto(dados)),
         Resposta::Erro { codigo, mensagem } => {
             eprintln!("erro: {mensagem}");
             if let Some(dica) = crate::saida_biblioteca::dica_de_erro(codigo) {

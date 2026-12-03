@@ -36,7 +36,8 @@ fn ambiente() -> Ambiente {
 
 fn dag_cmd(a: &Ambiente) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_dag"));
-    c.env_remove("DAG_CATALOGO")
+    c.env("DAG_SEM_SYSTEMD", "1")
+        .env_remove("DAG_CATALOGO")
         .env_remove("DAG_SOCKET")
         .arg("--catalogo")
         .arg(&a.catalogo)
@@ -245,6 +246,7 @@ fn dag_agente_recusa_segundo_agente_no_mesmo_catalogo() {
     let mut outro = a.socket.clone();
     outro.set_file_name("outro.sock");
     let o = Command::new(env!("CARGO_BIN_EXE_dag"))
+        .env("DAG_SEM_SYSTEMD", "1")
         .env_remove("DAG_CATALOGO")
         .arg("--catalogo")
         .arg(&a.catalogo)

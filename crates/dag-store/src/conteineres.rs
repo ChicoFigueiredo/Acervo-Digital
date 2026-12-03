@@ -298,8 +298,9 @@ pub fn reservar(
     )?;
     for i in &itens {
         if i.retomada.is_none() {
-            // Sem cursor válido (ou com o hash mudado): lista parcial velha não vale.
-            apagar_membros(conn, i.file_id)?;
+            // Sem cursor válido (ou com o hash mudado): a leitura recomeça. Os Membros antigos
+            // ficam de lado para a releitura casar com eles (só o que mudou mexe nos gatilhos).
+            preparar_releitura(conn, i.file_id)?;
         }
         up.execute(params![i.file_id, agora, i.retomada.is_some()])?;
     }
@@ -372,6 +373,64 @@ pub fn apagar_membros(conn: &Connection, file_id: i64) -> Resultado<()> {
         "DELETE FROM membros WHERE conteiner_file_id = ?1",
         [file_id],
     )?;
+    limpar_referencias(conn, file_id)?;
+    conn.execute(
+        "UPDATE conteineres SET retomada_indice = NULL, retomada_ordem = NULL,
+                retomada_bytes = NULL, retomada_hash = NULL WHERE file_id = ?1",
+        [file_id],
+    )?;
+    Ok(())
+}
+
+/// Tabela temporária (por conexão) com os Membros da leitura anterior, indexados pela identidade
+/// estável: caminho dentro do Contêiner e tipo. Não é persistida: se sumir, a releitura só deixa
+/// de reaproveitar linhas e os antigos são apagados ao concluir.
+fn garantir_referencias(conn: &Connection) -> Resultado<()> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS membros_ref (
+            conteiner_file_id INTEGER NOT NULL, caminho_raw BLOB NOT NULL, tipo TEXT NOT NULL,
+            ordem INTEGER NOT NULL, id INTEGER NOT NULL,
+            PRIMARY KEY (conteiner_file_id, caminho_raw, tipo, ordem)
+         ) WITHOUT ROWID",
+    )?;
+    Ok(())
+}
+
+fn limpar_referencias(conn: &Connection, file_id: i64) -> Resultado<()> {
+    garantir_referencias(conn)?;
+    conn.execute(
+        "DELETE FROM temp.membros_ref WHERE conteiner_file_id = ?1",
+        [file_id],
+    )?;
+    Ok(())
+}
+
+/// Início de uma releitura sem cursor: em vez de apagar os Membros da leitura anterior, põe-nos
+/// de lado (`ordem` negativa) e os indexa; [`inserir_membros`] casa os novos com eles e
+/// [`concluir`] apaga os que sumiram. Se já há sobras de uma leitura abortada, recomeça do zero.
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn preparar_releitura(conn: &Connection, file_id: i64) -> Resultado<()> {
+    limpar_referencias(conn, file_id)?;
+    let sobras: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM membros WHERE conteiner_file_id = ?1 AND ordem < 0)",
+        [file_id],
+        |l| l.get(0),
+    )?;
+    if sobras {
+        return apagar_membros(conn, file_id);
+    }
+    conn.execute(
+        "UPDATE membros SET ordem = -1 - ordem WHERE conteiner_file_id = ?1",
+        [file_id],
+    )?;
+    conn.execute(
+        "INSERT INTO temp.membros_ref (conteiner_file_id, caminho_raw, tipo, ordem, id)
+         SELECT conteiner_file_id, caminho_raw, tipo, ordem, id FROM membros
+         WHERE conteiner_file_id = ?1",
+        [file_id],
+    )?;
     conn.execute(
         "UPDATE conteineres SET retomada_indice = NULL, retomada_ordem = NULL,
                 retomada_bytes = NULL, retomada_hash = NULL WHERE file_id = ?1",
@@ -439,6 +498,12 @@ pub fn devolver_preservando(conn: &Connection, file_id: i64, agora: i64) -> Resu
 /// # Errors
 /// Falha do SQLite.
 pub fn inserir_membros(conn: &Connection, file_id: i64, membros: &[NovoMembro]) -> Resultado<()> {
+    garantir_referencias(conn)?;
+    let ha_antigos: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM temp.membros_ref WHERE conteiner_file_id = ?1)",
+        [file_id],
+        |l| l.get(0),
+    )?;
     let mut st = conn.prepare_cached(
         "INSERT INTO membros (conteiner_file_id, ordem, pai_ordem, caminho_raw, caminho_display, tipo,
                               tamanho, mtime_ns, cifrado, hash, estado, motivo, formato_interno)
@@ -447,6 +512,10 @@ pub fn inserir_membros(conn: &Connection, file_id: i64, membros: &[NovoMembro]) 
     for m in membros {
         let mut c = m.caminho.clone();
         limpar(&mut c);
+        let hash = m.hash.as_ref().map(<[u8; 32]>::as_slice);
+        if ha_antigos && reaproveitar(conn, file_id, m, &c, hash)? {
+            continue;
+        }
         st.execute(params![
             file_id,
             m.ordem,
@@ -457,13 +526,66 @@ pub fn inserir_membros(conn: &Connection, file_id: i64, membros: &[NovoMembro]) 
             m.tamanho,
             m.mtime_ns,
             i64::from(m.cifrado),
-            m.hash.as_ref().map(<[u8; 32]>::as_slice),
+            hash,
             m.estado,
             m.motivo,
             m.formato_interno,
         ])?;
     }
     Ok(())
+}
+
+/// Casa o Membro lido agora com o da leitura anterior (mesmo caminho e tipo). Mesmo Hash e
+/// tamanho: atualiza a linha no lugar (nenhum gatilho dispara; o id fica) e devolve `true`.
+/// Hash ou tamanho diferente: apaga a antiga (os gatilhos sujam só as chaves dela) e devolve
+/// `false` para o chamador inserir a nova.
+fn reaproveitar(
+    conn: &Connection,
+    file_id: i64,
+    m: &NovoMembro,
+    caminho: &[u8],
+    hash: Option<&[u8]>,
+) -> Resultado<bool> {
+    #[allow(clippy::type_complexity)]
+    let achado: Option<(i64, i64, Option<i64>, Option<Vec<u8>>)> = conn
+        .prepare_cached(
+            "SELECT r.id, r.ordem, mb.tamanho, mb.hash
+             FROM temp.membros_ref r JOIN membros mb ON mb.id = r.id
+             WHERE r.conteiner_file_id = ?1 AND r.caminho_raw = ?2 AND r.tipo = ?3
+             ORDER BY r.ordem DESC LIMIT 1",
+        )?
+        .query_row(params![file_id, caminho, m.tipo], |l| {
+            Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?))
+        })
+        .optional()?;
+    let Some((id, ordem_antiga, tamanho, hash_antigo)) = achado else {
+        return Ok(false);
+    };
+    conn.execute(
+        "DELETE FROM temp.membros_ref
+         WHERE conteiner_file_id = ?1 AND caminho_raw = ?2 AND tipo = ?3 AND ordem = ?4",
+        params![file_id, caminho, m.tipo, ordem_antiga],
+    )?;
+    if tamanho == m.tamanho && hash_antigo.as_deref() == hash {
+        conn.execute(
+            "UPDATE membros SET ordem = ?2, pai_ordem = ?3, mtime_ns = ?4, cifrado = ?5,
+                    estado = ?6, motivo = ?7, formato_interno = ?8 WHERE id = ?1",
+            params![
+                id,
+                m.ordem,
+                m.pai_ordem,
+                m.mtime_ns,
+                i64::from(m.cifrado),
+                m.estado,
+                m.motivo,
+                m.formato_interno,
+            ],
+        )?;
+        Ok(true)
+    } else {
+        conn.execute("DELETE FROM membros WHERE id = ?1", [id])?;
+        Ok(false)
+    }
 }
 
 /// Registra os bytes lidos até agora (progresso e batimento).
@@ -500,6 +622,12 @@ pub fn concluir(
          WHERE file_id = ?1",
         params![file_id, hash.as_slice(), formato, membros, bytes, i64::from(com_senha), agora],
     )?;
+    // Releitura: o que sobrou da lista anterior (ordem negativa) sumiu do Contêiner.
+    conn.execute(
+        "DELETE FROM membros WHERE conteiner_file_id = ?1 AND ordem < 0",
+        [file_id],
+    )?;
+    limpar_referencias(conn, file_id)?;
     resolver_pedidos_do_objeto(conn, file_id, agora)?;
     Ok(())
 }

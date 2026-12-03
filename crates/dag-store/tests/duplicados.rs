@@ -9,7 +9,7 @@ use dag_core::{
 use dag_store::Catalogo;
 use dag_store::duplicados::{
     self, ErroDuplicados, Escopo, FiltroGrupos, definir_copia_principal, definir_prioridade,
-    detalhar_grupo, listar_grupos, reconstruir_grupos,
+    detalhar_grupo, listar_grupos, reconstruir_grupos, reconstruir_grupos_pendentes,
 };
 use rusqlite::params;
 
@@ -101,8 +101,11 @@ impl Fx {
     fn dar_hash(&self, id: i64, hs: [u8; 32]) {
         self.conn()
             .execute(
-                "INSERT OR REPLACE INTO hashes (file_id, hash, hashed_at, size_bytes, mtime_ns, ctime_ns, native_file_id)
-                 SELECT id, ?2, 1, logical_bytes, mtime_ns, ctime_ns, native_file_id FROM files WHERE id = ?1",
+                "INSERT INTO hashes (file_id, hash, hashed_at, size_bytes, mtime_ns, ctime_ns, native_file_id)
+                 SELECT id, ?2, 1, logical_bytes, mtime_ns, ctime_ns, native_file_id FROM files WHERE id = ?1
+                 ON CONFLICT (file_id) DO UPDATE SET hash = excluded.hash,
+                    size_bytes = excluded.size_bytes, mtime_ns = excluded.mtime_ns,
+                    ctime_ns = excluded.ctime_ns, native_file_id = excluded.native_file_id",
                 params![id, hs.as_slice()],
             )
             .unwrap();
@@ -1494,4 +1497,238 @@ fn copia_principal_de_todos_os_grupos_alem_da_primeira_pagina() {
         0,
         "todos os grupos, também os de depois da primeira página, têm Cópia Principal"
     );
+}
+
+// ---------------------------------------------------------------------- reconstrução incremental
+
+impl Fx {
+    fn pendentes(&mut self) -> (duplicados::ModoReconstrucao, duplicados::ResumoReconstrucao) {
+        reconstruir_grupos_pendentes(&mut self.c, Autor::Cli, T + 10, false).unwrap()
+    }
+
+    fn atualizado_em(&self, tam: i64, hs: [u8; 32]) -> Option<i64> {
+        self.conn()
+            .query_row(
+                "SELECT atualizado_em FROM grupos_duplicados WHERE logical_bytes = ?1 AND hash = ?2",
+                params![tam, hs.as_slice()],
+                |l| l.get(0),
+            )
+            .ok()
+    }
+
+    fn membros_do_grupo(&self, tam: i64, hs: [u8; 32]) -> i64 {
+        self.conn()
+            .query_row(
+                "SELECT COUNT(*) FROM grupo_membros gm JOIN grupos_duplicados g ON g.id = gm.grupo_id
+                 WHERE g.logical_bytes = ?1 AND g.hash = ?2",
+                params![tam, hs.as_slice()],
+                |l| l.get(0),
+            )
+            .unwrap()
+    }
+}
+
+/// Cinco grupos de 2 cópias (tamanhos 100..500, hash `n`), grupos já construídos por `Tudo`.
+fn cinco_grupos() -> (Fx, Vec<[i64; 2]>) {
+    let mut f = Fx::novo();
+    let (d1, d2) = (f.dispositivo("d1"), f.dispositivo("d2"));
+    let a = f.volume("A", Some(d1), true);
+    let b = f.volume("B", Some(d2), true);
+    let pa = f.pasta(a, None, "/a");
+    let pb = f.pasta(b, None, "/b");
+    let mut ids = Vec::new();
+    for n in 1..=5u8 {
+        let tam = i64::from(n) * 100;
+        let x = f.arq(a, pa, &format!("/a/{n}"), tam, i64::from(n), Some(h(n)));
+        let y = f.arq(
+            b,
+            pb,
+            &format!("/b/{n}"),
+            tam,
+            100 + i64::from(n),
+            Some(h(n)),
+        );
+        ids.push([x, y]);
+    }
+    f.reconstruir();
+    f.conn()
+        .execute("UPDATE grupos_duplicados SET atualizado_em = 7", [])
+        .unwrap();
+    (f, ids)
+}
+
+#[test]
+fn passada_que_mudou_tres_arquivos_refaz_so_as_chaves_deles() {
+    let (mut f, ids) = cinco_grupos();
+    // 1: arquivo some; 2: arquivo vira conteúdo novo (sai do grupo 2, que desfaz); 3: ganha cópia.
+    f.conn()
+        .execute(
+            "UPDATE files SET state = 'ausente' WHERE id = ?1",
+            [ids[0][1]],
+        )
+        .unwrap();
+    f.novo_conteudo(ids[1][0], h(42));
+    let pasta: i64 = f.contar("SELECT id FROM folders LIMIT 1");
+    let vol: i64 = f.contar("SELECT volume_id FROM folders LIMIT 1");
+    f.arq(vol, pasta, "/a/nova", 300, 999, Some(h(3)));
+
+    let (modo, r) = f.pendentes();
+    // Chaves: (100,h1), (200,h2), (200 -> h42 não forma grupo, mas é chave) e (300,h3).
+    assert_eq!(modo, duplicados::ModoReconstrucao::Alvo { chaves: 4 });
+    assert_eq!(r.grupos_removidos, 2, "grupos 1 e 2 ficaram com 1 cópia");
+    assert_eq!(f.membros_do_grupo(300, h(3)), 3);
+    // Os grupos 4 e 5 não foram tocados.
+    assert_eq!(f.atualizado_em(400, h(4)), Some(7));
+    assert_eq!(f.atualizado_em(500, h(5)), Some(7));
+    assert_eq!(f.atualizado_em(100, h(1)), None);
+    // Tudo fica consistente com uma reconstrução completa.
+    let antes = f.grupos().len();
+    let completa = f.reconstruir();
+    assert_eq!(f.grupos().len(), antes);
+    assert_eq!(completa.grupos_criados + completa.grupos_removidos, 0);
+    assert_eq!(completa.membros_adicionados + completa.membros_removidos, 0);
+}
+
+#[test]
+fn passada_sem_mudanca_nao_reconstroi() {
+    let (mut f, _) = cinco_grupos();
+    let (modo, r) = f.pendentes();
+    assert_eq!(modo, duplicados::ModoReconstrucao::Nenhuma);
+    assert_eq!(r.lotes, 0);
+    // Gravar de novo o mesmo hash (hash reaproveitado) também não suja nada.
+    f.conn()
+        .execute(
+            "UPDATE hashes SET hashed_at = 9, verified_at = 1, verification_state = 'ok'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(f.pendentes().0, duplicados::ModoReconstrucao::Nenhuma);
+    assert!(!dag_store::hashes::grupos_desatualizados(f.conn()).unwrap());
+}
+
+#[test]
+fn arquivo_que_troca_de_hash_atualiza_os_dois_grupos() {
+    let (mut f, ids) = cinco_grupos();
+    // O arquivo do grupo 1 passa a ter o conteúdo do grupo 2 (mesmo tamanho e hash K2).
+    f.conn()
+        .execute(
+            "UPDATE files SET logical_bytes = 200 WHERE id = ?1",
+            [ids[0][0]],
+        )
+        .unwrap();
+    f.novo_conteudo(ids[0][0], h(2));
+    let (modo, _) = f.pendentes();
+    // K1 = (100, h1) e K2 = (200, h2); a chave (200, h1) não tem grupo, mas também é suja.
+    assert!(matches!(modo, duplicados::ModoReconstrucao::Alvo { chaves } if chaves <= 3));
+    assert_eq!(f.membros_do_grupo(200, h(2)), 3);
+    assert_eq!(
+        f.atualizado_em(100, h(1)),
+        None,
+        "o grupo 1 ficou com 1 cópia"
+    );
+    assert_eq!(f.atualizado_em(300, h(3)), Some(7));
+    // Volta: o arquivo retorna a K1 e os dois grupos refletem isso.
+    f.conn()
+        .execute(
+            "UPDATE files SET logical_bytes = 100 WHERE id = ?1",
+            [ids[0][0]],
+        )
+        .unwrap();
+    f.novo_conteudo(ids[0][0], h(1));
+    f.pendentes();
+    assert_eq!(f.membros_do_grupo(200, h(2)), 2);
+    assert_eq!(f.membros_do_grupo(100, h(1)), 2);
+}
+
+#[test]
+fn primeira_construcao_e_reconstrucao_interrompida_sao_completas() {
+    let mut f = Fx::novo();
+    let d = f.dispositivo("d1");
+    let v = f.volume("A", Some(d), true);
+    let p = f.pasta(v, None, "/a");
+    f.arq(v, p, "/a/1", 10, 1, Some(h(1)));
+    f.arq(v, p, "/a/2", 10, 2, Some(h(1)));
+    assert_eq!(f.pendentes().0, duplicados::ModoReconstrucao::Tudo);
+    assert_eq!(f.grupos().len(), 1);
+    // Reconstrução completa interrompida (marcador de andamento ligado): a próxima é completa.
+    f.conn()
+        .execute(
+            "UPDATE contadores SET valor = 1 WHERE chave = 'grupos_andamento'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(f.pendentes().0, duplicados::ModoReconstrucao::Tudo);
+    assert_eq!(f.pendentes().0, duplicados::ModoReconstrucao::Nenhuma);
+}
+
+#[test]
+fn limite_de_chaves_sujas_e_o_maior_entre_o_piso_e_a_fracao_dos_grupos() {
+    use duplicados::{FRACAO_CHAVES_SUJAS_PERCENT, PISO_CHAVES_SUJAS, limite_chaves_sujas};
+    assert_eq!(PISO_CHAVES_SUJAS, 2_000_000);
+    assert_eq!(FRACAO_CHAVES_SUJAS_PERCENT, 40);
+    // Catálogo vazio ou do tamanho do de produção: vale o piso (430 mil chaves sujas não
+    // forçam mais a reconstrução completa).
+    assert_eq!(limite_chaves_sujas(0), PISO_CHAVES_SUJAS);
+    assert_eq!(limite_chaves_sujas(3_270_000), PISO_CHAVES_SUJAS);
+    assert_eq!(limite_chaves_sujas(5_000_000), PISO_CHAVES_SUJAS);
+    // Catálogo grande: 40 % dos grupos.
+    assert_eq!(limite_chaves_sujas(10_000_000), 4_000_000);
+    assert!(limite_chaves_sujas(i64::MAX) > PISO_CHAVES_SUJAS);
+}
+
+/// Muitas chaves sujas continuam na reconstrução por chave, dividida em vários lotes curtos.
+#[test]
+fn reconstrucao_por_chave_de_muitas_chaves_e_dividida_em_lotes() {
+    let mut f = Fx::novo();
+    let d = f.dispositivo("d1");
+    let v = f.volume("A", Some(d), true);
+    let p = f.pasta(v, None, "/a");
+    let grupos = 2_500_i64; // mais que o primeiro lote (1.000)
+    let hash_de = |g: i64| {
+        let mut hs = [0u8; 32];
+        hs[..8].copy_from_slice(&(g as u64 + 1).to_le_bytes());
+        hs
+    };
+    f.conn().execute_batch("BEGIN").unwrap();
+    for g in 0..grupos {
+        for c in 0..2 {
+            f.arq(
+                v,
+                p,
+                &format!("/a/g{g}c{c}"),
+                10,
+                g * 3 + c + 1,
+                Some(hash_de(g)),
+            );
+        }
+    }
+    f.conn().execute_batch("COMMIT").unwrap();
+    f.reconstruir();
+    assert_eq!(f.pendentes().0, duplicados::ModoReconstrucao::Nenhuma);
+    // Uma terceira cópia em cada grupo suja as 2.500 chaves.
+    f.conn().execute_batch("BEGIN").unwrap();
+    for g in 0..grupos {
+        f.arq(v, p, &format!("/a/g{g}c2"), 10, g * 3 + 3, Some(hash_de(g)));
+    }
+    f.conn().execute_batch("COMMIT").unwrap();
+    let (modo, r) = f.pendentes();
+    assert_eq!(
+        modo,
+        duplicados::ModoReconstrucao::Alvo {
+            chaves: grupos as u64
+        }
+    );
+    assert_eq!(r.membros_adicionados, grupos as u64);
+    assert!(
+        r.lotes >= 4,
+        "o trabalho foi dividido em lotes: {}",
+        r.lotes
+    );
+    assert_eq!(f.contar("SELECT COUNT(*) FROM grupo_membros"), grupos * 3);
+    assert_eq!(f.contar("SELECT COUNT(*) FROM grupos_sujos"), 0);
+    assert_eq!(
+        f.contar("SELECT COUNT(*) FROM grupos_duplicados WHERE copia_principal_file_id IS NULL"),
+        0
+    );
+    assert_eq!(f.pendentes().0, duplicados::ModoReconstrucao::Nenhuma);
 }

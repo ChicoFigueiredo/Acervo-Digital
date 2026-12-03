@@ -8,6 +8,7 @@
 
 mod biblioteca;
 mod ferramentas;
+mod guardados;
 mod resumo;
 mod resumo_biblioteca;
 mod servidor;

@@ -1,0 +1,343 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.chico-hub.example.invalid/v1/plugin-manifest.schema.json",
+  "title": "Chico Hub Plugin Manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "version",
+    "type",
+    "minHubVersion",
+    "minSdkVersion",
+    "requestedCapabilities",
+    "enabled"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+      "maxLength": 128
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+    },
+    "type": {
+      "enum": [
+        "declarative",
+        "webview",
+        "compiled"
+      ],
+      "description": "declarative: backend-described screens rendered natively by the host (default). webview: remote web UI over the bridge. compiled: RN package built into the host. Alerts-only plugins use declarative with no screens."
+    },
+    "entryUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://"
+    },
+    "allowedOrigins": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "^https://[^/?#]+$"
+      }
+    },
+    "minHubVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "minSdkVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "requestedCapabilities": {
+      "type": "array",
+      "maxItems": 12,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "notifications.preferences.read",
+          "alerts.read",
+          "alerts.acknowledge",
+          "alerts.snooze",
+          "ui.dialog",
+          "ui.overlay.request",
+          "navigation.open",
+          "badges.set",
+          "share.receive"
+        ]
+      },
+      "description": "Capabilities (unit of permission). capabilities.list and getContext are always available and are not capabilities. M2M scopes (alerts.publish, alerts.resolve, screens.publish, actions.consume, shares.consume, tags.publish, voice.transcribe) can never be requested here. share.receive (0.2.0) is declarative-only and has no bridge method: it lets the Owner grant the plugin a place in the host's share form."
+    },
+    "route": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 256
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "icon": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "iconId of an Icon the plugin published (PUT /v1/plugins/{id}/icons/{iconId}); shown on the catalog tile."
+    },
+    "hostModule": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "maxLength": 64,
+      "description": "compiled only: module name registered in the host build."
+    },
+    "homeScreen": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$",
+      "description": "declarative only: screenId shown when the plugin is opened."
+    },
+    "homeGroup": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,23}$",
+      "description": "declarative only (0.8): groupId of a Screen group. Opening the plugin opens that carousel on its `home` page (replaces homeScreen on a Hub 0.14+; keep homeScreen for older ones). Needs minHubVersion 0.14.0."
+    },
+    "onDemand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actionId"],
+      "description": "declarative only (0.8): when the host opens a Screen of this plugin that does not exist (404), it sends this durable Action with params {screenId} and waits for the Screen to appear. Needs minHubVersion 0.14.0.",
+      "properties": { "actionId": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,63}$" } }
+    },
+    "direct": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pairing"],
+      "description": "any plugin type (0.9): the plugin offers a Direct Connection (Conexão Direta): the host pairs with the plugin's own HTTPS service (baseUrl + pairing code), keeps baseUrl + key in the device keystore and talks to it directly, without the Gateway. Needs minHubVersion 0.15.0.",
+      "properties": { "pairing": { "const": true } }
+    },
+    "shareTargets": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "description": "declarative only (0.2.0): where this plugin accepts Android/iOS shares. Requires the share.receive capability. Target ids are unique (checked by validateManifest).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "accepts"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+          "accepts": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "enum": ["url", "image", "pdf", "video"] }, "description": "What the target takes: url (a link), image (jpeg/png/webp up to 32 MiB), pdf (up to 64 MiB) and/or video (mp4, quicktime/mov, webm, 3gpp, matroska, up to 2 GiB). image and pdf need minHubVersion 0.13.0 (0.7); video needs 0.15.0 (0.9)." },
+          "tagsSource": { "type": "boolean", "description": "true: the host offers the Tags this plugin published (tags.publish) in the form. Default false." },
+          "suggestFor": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" }, "description": "0.7: kinds of content the host may suggest this target first for (today: \"receipt\", a payment receipt recognised on the device). Only a hint; the owner still picks the destination." }
+        }
+      }
+    },
+    "links": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "description": "declarative only (0.6): web links the host opens inside the plugin instead of the browser. A tapped URL that starts with `prefix` and continues with one id ([A-Za-z0-9_-]{1,64}, optional trailing slash, query and fragment ignored) opens `route` with {id} replaced. `route` is a screenId or grupo/<groupId>/<screenId>. Prefixes are unique (checked by validateManifest). The Android build must also list the host (intent filter).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["prefix", "route"],
+        "properties": {
+          "prefix": { "type": "string", "pattern": "^https://[a-z0-9.-]+(:[0-9]{1,5})?/([A-Za-z0-9._~-]+/)*$", "maxLength": 200 },
+          "route": { "type": "string", "pattern": "^(grupo/[a-z][a-z0-9-]{0,23}/)?[a-z][a-z0-9-]{0,40}\\{id\\}[a-z0-9-]{0,20}$", "maxLength": 120 }
+        }
+      }
+    }
+  },
+  "description": "Plugin manifest v1. entryUrl/allowedOrigins exist only for type=webview; hostModule only for type=compiled. Declarative screen definitions are a separate, still-open contract (docs/PENDING.md).",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "webview"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "entryUrl",
+          "allowedOrigins"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "hostModule"
+              ]
+            },
+            {
+              "required": [
+                "homeScreen"
+              ]
+            },
+            {
+              "required": [
+                "shareTargets"
+              ]
+            },
+            {
+              "required": [
+                "links"
+              ]
+            },
+            {
+              "required": [
+                "homeGroup"
+              ]
+            },
+            {
+              "required": [
+                "onDemand"
+              ]
+            }
+          ]
+        },
+        "properties": {
+          "requestedCapabilities": {
+            "items": {
+              "not": {
+                "const": "share.receive"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "compiled"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "hostModule"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "entryUrl"
+              ]
+            },
+            {
+              "required": [
+                "allowedOrigins"
+              ]
+            },
+            {
+              "required": [
+                "homeScreen"
+              ]
+            },
+            {
+              "required": [
+                "shareTargets"
+              ]
+            },
+            {
+              "required": [
+                "links"
+              ]
+            },
+            {
+              "required": [
+                "homeGroup"
+              ]
+            },
+            {
+              "required": [
+                "onDemand"
+              ]
+            }
+          ]
+        },
+        "properties": {
+          "requestedCapabilities": {
+            "items": {
+              "not": {
+                "const": "share.receive"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "declarative"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "entryUrl"
+              ]
+            },
+            {
+              "required": [
+                "allowedOrigins"
+              ]
+            },
+            {
+              "required": [
+                "hostModule"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ,
+    {
+      "if": {
+        "required": [
+          "shareTargets"
+        ]
+      },
+      "then": {
+        "properties": {
+          "requestedCapabilities": {
+            "contains": {
+              "const": "share.receive"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

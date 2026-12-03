@@ -5,8 +5,8 @@
   "version": "0.2.0",
   "type": "declarative",
   "homeScreen": "visao-geral",
-  "minHubVersion": "0.2.0",
-  "minSdkVersion": "0.2.0",
+  "minHubVersion": "0.15.0",
+  "minSdkVersion": "0.9.0",
   "requestedCapabilities": ["share.receive"],
   "shareTargets": [
     {
@@ -16,5 +16,6 @@
       "tagsSource": true
     }
   ],
+  "direct": { "pairing": true },
   "enabled": true
 }

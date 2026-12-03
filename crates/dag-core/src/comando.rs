@@ -476,6 +476,10 @@ pub enum Comando {
     Guardados {
         acao: crate::guardados::AcaoGuardados,
     },
+    /// Acesso Direto (ADR 0014): Aparelhos Pareados, Raízes Privadas, índice e Busca do Acervo.
+    Acesso {
+        acao: crate::acesso::AcaoAcesso,
+    },
     /// Lê o conteúdo dos Contêineres pendentes (etapa "Conteúdo de contêineres"; trabalho longo).
     LerConteineres,
     /// Andamento da etapa de Contêineres e da Fila de Serviço.
@@ -903,6 +907,10 @@ pub enum Resposta {
     /// Resposta dos Guardados (ver [`DadosGuardados`](crate::guardados::DadosGuardados)).
     Guardados {
         dados: crate::guardados::DadosGuardados,
+    },
+    /// Resposta do Acesso Direto (ver [`DadosAcesso`](crate::acesso::DadosAcesso)).
+    Acesso {
+        dados: crate::acesso::DadosAcesso,
     },
     /// Falha; `codigo` é estável para máquinas, `mensagem` é para humanos.
     Erro {

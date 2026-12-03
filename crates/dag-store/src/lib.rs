@@ -4,6 +4,8 @@
 //!
 //! O worker é o único escritor; a GUI e a CLI leem pela conexão de leitura (WAL).
 
+pub mod acervo;
+pub mod acesso;
 pub mod biblioteca;
 pub mod confianca;
 pub mod configuracao;
@@ -97,6 +99,10 @@ pub const MIGRACOES: &[Migracao] = &[
     Migracao::sql(
         "Guardados do Chico Hub (ADR 0012): origem do texto, instante do envio e envios já gravados",
         include_str!("../migrations/0018_guardados_envios.sql"),
+    ),
+    Migracao::sql(
+        "Acesso Direto (ADR 0014): Aparelhos Pareados, Raízes Privadas e índice da Busca do Acervo",
+        include_str!("../migrations/0019_acesso.sql"),
     ),
 ];
 

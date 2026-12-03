@@ -75,6 +75,7 @@ pub(crate) fn agora() -> i64 {
 pub fn somente_leitura(c: &Comando) -> bool {
     crate::biblioteca::somente_leitura_biblioteca(c)
         || crate::guardados::somente_leitura_guardados(c)
+        || crate::acesso::somente_leitura_acesso(c)
         || matches!(
             c,
             Comando::Status { .. }
@@ -541,6 +542,9 @@ impl Agente {
         }
         if crate::biblioteca::e_biblioteca(&comando) {
             return self.executar_biblioteca(comando);
+        }
+        if crate::acesso::e_acesso(&comando) {
+            return self.executar_acesso(comando);
         }
         if crate::guardados::e_guardados(&comando) {
             return self.executar_guardados(comando);

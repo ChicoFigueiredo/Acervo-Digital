@@ -1096,12 +1096,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "dag-acesso"
+version = "0.1.0"
+dependencies = [
+ "dag-conteineres",
+ "dag-core",
+ "dag-hub",
+ "dag-store",
+ "getrandom 0.4.3",
+ "hmac",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dag-agent"
 version = "0.1.0"
 dependencies = [
  "bancada-segredos",
  "blake3",
  "chacha20poly1305",
+ "dag-acesso",
  "dag-biblio",
  "dag-biblio-ebook",
  "dag-biblio-ia",

@@ -96,6 +96,11 @@ pub struct ConfigServidor {
     /// Tempos dos laços dos Guardados no Hub (Caixa de Entrada, Ações e agenda); só valem com
     /// `hub`.
     pub cadencia_guardados: crate::guardados_hub::CadenciaGuardados,
+    /// Sobe o Acesso Direto (servidor HTTP só de leitura e índice da Busca do Acervo, ADR 0014),
+    /// se a configuração (`dag acesso config`) o deixar ligado. Padrão: não (`dag agente` liga).
+    pub acesso: bool,
+    /// Porta do Acesso Direto no lugar da configurada (testes usam 0 = uma livre).
+    pub acesso_porta: Option<u16>,
 }
 
 /// Cofre alternativo para o Hub (só para testes: o padrão é o Cofre do DAG).
@@ -124,6 +129,8 @@ impl ConfigServidor {
             hub: true,
             cofre_hub: None,
             cadencia_guardados: crate::guardados_hub::CadenciaGuardados::default(),
+            acesso: false,
+            acesso_porta: None,
         }
     }
 }
@@ -304,6 +311,7 @@ pub struct Servidor {
     vigia: Option<JoinHandle<()>>,
     vigia_exe: Option<JoinHandle<()>>,
     hub: Option<(JoinHandle<()>, Arc<dag_hub::Hub>)>,
+    acesso: Option<crate::acesso::Acesso>,
 }
 
 impl std::fmt::Debug for Compartilhado {
@@ -507,6 +515,10 @@ impl Servidor {
         } else {
             None
         };
+        let acesso = cfg.acesso.then(|| {
+            let fonte: Arc<dyn crate::hub::FonteHub> = comp.clone();
+            crate::acesso::iniciar(&fonte, &cfg.catalogo, &comp.cofre, cfg.acesso_porta)
+        });
         let aceitador = {
             let comp = Arc::clone(&comp);
             std::thread::Builder::new()
@@ -528,6 +540,7 @@ impl Servidor {
             vigia: Some(vigia),
             vigia_exe,
             hub,
+            acesso,
         })
     }
 
@@ -608,6 +621,9 @@ impl Servidor {
         if let Some((t, hub)) = self.hub.take() {
             let _ = t.join();
             dag_hub::desregistrar_se(&hub);
+        }
+        if let Some(mut a) = self.acesso.take() {
+            a.encerrar();
         }
         let fim = Instant::now() + ESPERA_CONEXOES;
         while self.comp.conexoes.load(Ordering::SeqCst) > 0 && Instant::now() < fim {

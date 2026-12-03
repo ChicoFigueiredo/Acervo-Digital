@@ -5,6 +5,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+pub mod acesso;
 pub mod biblioteca;
 pub mod chaves;
 pub mod classificacao;
@@ -28,6 +29,10 @@ pub mod reconciliacao;
 pub mod regras;
 pub mod tipos;
 
+pub use acesso::{
+    AcaoAcesso, AchadoAcervo, AparelhoInfo, ConfigAcessoInfo, DadosAcesso, PORTA_PADRAO,
+    ProgressoIndice, RaizPrivadaInfo, TipoAchado,
+};
 pub use biblioteca::{
     AcaoRevisao, AlertaInfo, AlvoRevisao, AprovacaoHumana, BibliotecaInfo, CampoInfo,
     CampoLadoALado, ConfigBiblioteca, ConfigHomologacao, ConfigIaBiblioteca, ConfigOcrBiblioteca,

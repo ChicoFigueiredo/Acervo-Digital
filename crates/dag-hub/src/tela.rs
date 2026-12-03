@@ -20,11 +20,12 @@ const MAX_ITENS_LISTA: usize = 20;
 #[must_use]
 pub fn montar(inst: &Instantaneo) -> Value {
     // Ordem pedida pelo Chico: o progresso no topo, como no dag-app; a Fila de Serviço por último.
-    // Busca do Acervo (ADR 0014): o campo de texto é o primeiro componente.
-    let mut componentes = vec![crate::tela_acervo::campo_busca()];
+    let mut componentes = Vec::new();
     if let Some(s) = secao_progresso(inst) {
         componentes.push(s);
     }
+    // Busca do Acervo (ADR 0014): logo depois do progresso.
+    componentes.push(crate::tela_acervo::campo_busca());
     componentes.extend([
         secao_biblioteca(inst),
         secao_catalogo(inst),

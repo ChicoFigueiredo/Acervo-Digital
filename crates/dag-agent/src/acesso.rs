@@ -282,12 +282,19 @@ pub(crate) struct Acesso {
 }
 
 impl Acesso {
-    pub(crate) fn encerrar(&mut self) {
+    /// Para de aceitar conexões (só o fio que aceita é juntado).
+    pub(crate) fn parar_servidor(&mut self) {
         if let Some(mut s) = self.servidor.take() {
             s.parar();
         }
+    }
+
+    /// O laço do índice olha `encerrando` a cada 250 ms, mas pode estar num lote ou numa escrita
+    /// do escritor: espera só até `fim`.
+    pub(crate) fn encerrar(&mut self, fim: std::time::Instant) {
+        self.parar_servidor();
         if let Some(t) = self.indexador.take() {
-            let _ = t.join();
+            crate::servidor::juntar_ate(t, fim, "índice do Acesso Direto");
         }
     }
 }

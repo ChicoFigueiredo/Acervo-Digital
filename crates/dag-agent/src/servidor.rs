@@ -65,6 +65,11 @@ const INTERVALO_VIGIA: Duration = Duration::from_secs(1);
 const INTERVALO_BATIDA: Duration = Duration::from_secs(3);
 /// Quanto o encerramento espera as conexões entregarem a última resposta.
 const ESPERA_CONEXOES: Duration = Duration::from_secs(3);
+/// Prazo para os fios de trabalho (escritor, socket, vigias) terminarem depois do pedido de parada.
+/// O systemd mata o agente em 90 s; um `Processar` de horas não pode consumir esse tempo.
+const PRAZO_TRABALHO: Duration = Duration::from_secs(8);
+/// Prazo, depois do anterior, para o laço do Hub e o índice do Acesso Direto.
+const PRAZO_LACOS: Duration = Duration::from_secs(4);
 
 /// Parâmetros do agente em segundo plano.
 #[derive(Debug, Clone)]
@@ -595,19 +600,29 @@ impl Servidor {
             // continua sozinho na próxima abertura.
             f.controle.encerrar();
         }
-        // Thread que terminou em pânico: o encerramento não é mais limpo, e nada o registra.
+        // O Acesso Direto para de receber pedidos já: nada novo chega ao escritor enquanto ele
+        // encerra (só o fio que aceita; as conexões em curso acabam sozinhas e nunca são juntadas).
+        if let Some(a) = self.acesso.as_mut() {
+            a.parar_servidor();
+        }
+        // Todo o encerramento tem prazo: um fio preso em E/S longa (download de horas, Transcrição,
+        // Captura, rede do Hub) não pode segurar o `systemctl stop` até o SIGKILL. O que ficar
+        // para trás é largado (o processo sai logo depois) e o trabalho interrompido é retomado
+        // na próxima abertura; o encerramento deixa de ser "limpo" e nada o registra como planejado.
+        let fim_trabalho = Instant::now() + PRAZO_TRABALHO;
         let mut limpo = true;
+        // Thread que terminou em pânico ou ficou para trás: o encerramento não é mais limpo.
         if let Some(t) = self.aceitador.take() {
-            limpo &= t.join().is_ok();
+            limpo &= juntar_ate(t, fim_trabalho, "socket");
         }
         for t in self.trabalhadores.drain(..) {
-            limpo &= t.join().is_ok();
+            limpo &= juntar_ate(t, fim_trabalho, "trabalho");
         }
         if let Some(t) = self.vigia.take() {
-            limpo &= t.join().is_ok();
+            limpo &= juntar_ate(t, fim_trabalho, "vigia");
         }
         if let Some(t) = self.vigia_exe.take() {
-            limpo &= t.join().is_ok();
+            limpo &= juntar_ate(t, fim_trabalho, "vigia do binário");
         }
         // Todo o trabalho parou (fila de retomada e escritas gravadas): se é um reinício no lugar,
         // o agente novo precisa saber que foi de propósito. Quem morre antes daqui (SIGKILL,
@@ -618,12 +633,15 @@ impl Servidor {
                 Err(e) => eprintln!("agente: não consegui registrar o reinício planejado: {e}"),
             }
         }
+        let fim_lacos = Instant::now() + PRAZO_LACOS;
         if let Some((t, hub)) = self.hub.take() {
-            let _ = t.join();
+            // Sem isto o ciclo em curso ainda publicaria Alertas, um pedido de cada vez.
+            hub.cancelar();
+            juntar_ate(t, fim_lacos, "Hub");
             dag_hub::desregistrar_se(&hub);
         }
         if let Some(mut a) = self.acesso.take() {
-            a.encerrar();
+            a.encerrar(fim_lacos);
         }
         let fim = Instant::now() + ESPERA_CONEXOES;
         while self.comp.conexoes.load(Ordering::SeqCst) > 0 && Instant::now() < fim {
@@ -638,6 +656,19 @@ impl Drop for Servidor {
     fn drop(&mut self) {
         self.parar_tudo();
     }
+}
+
+/// Espera o fio terminar até `fim`; passado o prazo, larga o fio (não o junta mais) e avisa.
+/// `true` se o fio terminou sem pânico.
+pub(crate) fn juntar_ate<T>(t: std::thread::JoinHandle<T>, fim: Instant, nome: &str) -> bool {
+    while !t.is_finished() {
+        if Instant::now() >= fim {
+            eprintln!("agente: o fio «{nome}» não terminou no prazo; o encerramento segue sem ele");
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    t.join().is_ok()
 }
 
 // ---------------------------------------------------------------------- socket

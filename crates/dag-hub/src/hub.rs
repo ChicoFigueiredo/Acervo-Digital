@@ -146,6 +146,8 @@ pub struct Hub {
     relogio: Relogio,
     cadencia: Cadencia,
     interno: Mutex<Interno>,
+    /// Ligado por [`cancelar`](Self::cancelar): o cliente não manda mais pedidos.
+    cancelado: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -189,6 +191,7 @@ impl Hub {
             cofre,
             relogio,
             cadencia,
+            cancelado: Arc::default(),
             interno: Mutex::new(Interno {
                 carregado: None,
                 estado,
@@ -232,7 +235,8 @@ impl Hub {
             Arc::clone(&self.relogio),
             Duration::from_secs(20),
         )?
-        .com_ritmo(self.cadencia.ritmo);
+        .com_ritmo(self.cadencia.ritmo)
+        .com_cancelamento(Arc::clone(&self.cancelado));
         i.carregado = Some(Carregado {
             config: salva.config,
             cliente: Arc::new(cliente),
@@ -242,6 +246,13 @@ impl Hub {
         i.proxima_tentativa = None;
         i.ultima_coleta = None;
         Ok(true)
+    }
+
+    /// O agente está encerrando: o ciclo em curso e os laços que usam o cliente terminam sem
+    /// mandar mais nenhum pedido ao Gateway (só o que já está no ar espera o prazo da rede).
+    pub fn cancelar(&self) {
+        self.cancelado
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// O Hub tem configuração utilizável (arquivo válido e segredo que o cofre decifra)?
@@ -341,6 +352,14 @@ impl Hub {
         };
         if erro.is_none() {
             erro.clone_from(&alertas.erro);
+        }
+        // Cancelado no meio do ciclo: não é falha do Gateway, e o recuo não vai para o disco.
+        if self.cancelado.load(std::sync::atomic::Ordering::SeqCst) {
+            return ResultadoCiclo::Feito {
+                tela: resultado_tela,
+                alertas,
+                erro: None,
+            };
         }
         match &erro {
             Some(msg) => self.registrar_falha(&mut i, msg),

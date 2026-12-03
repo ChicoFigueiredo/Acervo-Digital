@@ -40,6 +40,9 @@ pub struct ClienteHub {
     http_arquivo: Http,
     /// Intervalo mínimo entre pedidos ao Gateway, somado em todo o processo ([`esperar_vez`]).
     ritmo: Duration,
+    /// Ligado quando o agente encerra: nenhum pedido novo sai (cada um custaria 250 ms de ritmo
+    /// e até o prazo da rede).
+    cancelado: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Prazo total de um download de arquivo de Envio.
@@ -130,6 +133,21 @@ impl ClienteHub {
         self
     }
 
+    /// Faz o cliente recusar todo pedido novo quando `cancelado` for ligado.
+    #[must_use]
+    pub fn com_cancelamento(mut self, cancelado: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.cancelado = cancelado;
+        self
+    }
+
+    /// Recusa o pedido se o agente está encerrando (erro transitório: os laços param e saem).
+    fn conferir_cancelado(&self) -> Resultado<()> {
+        if self.cancelado.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ErroHub::Rede("o agente está encerrando".into()));
+        }
+        Ok(())
+    }
+
     /// Como [`novo`](Self::novo), com relógio e prazo injetáveis (testes).
     ///
     /// # Errors
@@ -158,6 +176,7 @@ impl ClienteHub {
             http_longo,
             http_arquivo: Http::novo(PRAZO_DO_ARQUIVO),
             ritmo: Duration::ZERO,
+            cancelado: Arc::default(),
         })
     }
 
@@ -192,6 +211,7 @@ impl ClienteHub {
     ) -> Resultado<RespostaHttp> {
         let url = format!("{}{caminho}", self.base);
         for tentativa in 0..2 {
+            self.conferir_cancelado()?;
             esperar_vez(self.ritmo)?;
             let t = self.token.obter()?;
             let auth = format!("Bearer {}", t.expor());
@@ -363,6 +383,8 @@ impl ClienteHub {
         }
         let mut buf = vec![0u8; 256 * 1024];
         loop {
+            // O parcial fica no disco: a reentrega retoma de onde parou.
+            self.conferir_cancelado()?;
             let n = resp
                 .leitor
                 .read(&mut buf)
@@ -385,6 +407,7 @@ impl ClienteHub {
     fn pedir_arquivo(&self, caminho: &str, de: u64) -> Resultado<RespostaFluxo> {
         let url = format!("{}{caminho}", self.base);
         for tentativa in 0..2 {
+            self.conferir_cancelado()?;
             esperar_vez(self.ritmo)?;
             let t = self.token.obter()?;
             let auth = format!("Bearer {}", t.expor());

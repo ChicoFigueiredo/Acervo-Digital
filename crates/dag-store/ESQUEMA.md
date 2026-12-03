@@ -76,7 +76,7 @@ API em `src/guardados.rs` (funções recebem `&Connection`). `guardados` é cada
 
 ## Índices principais
 
-`folders(parent_folder_id)`, `files(folder_id)`, `files(folder_id, logical_bytes DESC, id)`, `files(volume_id, state)`, `files(volume_id, native_dev, native_file_id)`, `files(volume_id, hardlink_group)` parcial, `files(logical_bytes)`, `seen_run_id` e `first_run_id` em pastas e arquivos, `hashes(size_bytes, hash)`, `grupo_membros(grupo_id)`, `fila_hash(state, priority)`, `membros(tamanho, hash)` parcial (hash não nulo), `membros(conteiner_file_id, pai_ordem, caminho_raw)`, `conteineres(estado, volume_id)`, `marcacoes(tipo, estado)`, `scan_events(observed_at DESC, id DESC)`.
+`folders(parent_folder_id)`, `files(folder_id)`, `files(folder_id, logical_bytes DESC, id)`, `files(volume_id, state)`, `files(volume_id, native_dev, native_file_id)`, `files(volume_id, hardlink_group)` parcial, `files(logical_bytes)`, `seen_run_id` e `first_run_id` em pastas e arquivos, `hashes(size_bytes, hash)`, `grupo_membros(grupo_id)`, `fila_hash(state, priority)`, `membros(tamanho, hash)` parcial (hash não nulo), `membros(conteiner_file_id, pai_ordem, caminho_raw)`, `conteineres(estado, volume_id)`, `marcacoes(tipo, estado)`, `scan_events(observed_at DESC, id DESC)`, `scan_queue(directory_id)` (migração 0019: FK para `folders`; sem ele a renomeação de pasta e a cascata varriam a fila inteira).
 
 ## Backup
 

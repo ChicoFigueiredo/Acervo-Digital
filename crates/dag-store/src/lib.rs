@@ -114,6 +114,10 @@ pub const MIGRACOES: &[Migracao] = &[
         "Falantes (diarização, nomes e embeddings) e Captura da Página dos Guardados (ADR 0015)",
         include_str!("../migrations/0021_falantes_e_captura.sql"),
     ),
+    Migracao::sql(
+        "Repara a colisão das duas 0019: índice em scan_queue(directory_id) e objetos do Acesso Direto, sem efeito onde já existem",
+        include_str!("../migrations/0022_reparo_colisao_0019.sql"),
+    ),
 ];
 
 /// Migração 0014: amplia o `CHECK` de `jobs_bibliograficos.estado` com `aguardando_ia` (mesmo

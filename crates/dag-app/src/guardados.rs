@@ -128,6 +128,7 @@ pub fn rotulo_origem(o: OrigemAchado) -> &'static str {
         OrigemAchado::Hashtags => "hashtags",
         OrigemAchado::Documento => "documento",
         OrigemAchado::Ocr => "texto da foto",
+        OrigemAchado::Pagina => "página capturada",
     }
 }
 
@@ -385,6 +386,10 @@ pub struct Detalhe {
     pub info: GuardadoInfo,
     pub segmentos: Vec<SegmentoTranscricao>,
     pub raiz: Option<String>,
+    /// Falantes da Transcrição (vazio se as vozes ainda não foram separadas).
+    pub falantes: Vec<dag_core::FalanteInfo>,
+    /// A Captura da Página, se o Guardado tem ou já teve o estágio.
+    pub captura: Option<dag_core::CapturaInfo>,
 }
 
 impl Detalhe {
@@ -515,6 +520,43 @@ pub fn metadados(d: &Detalhe) -> Vec<CampoMeta> {
             e => Some(e.como_texto().replace('_', " ")),
         },
     );
+    p(
+        "Falantes",
+        (!d.falantes.is_empty()).then(|| {
+            d.falantes
+                .iter()
+                .map(|f| match &f.nome {
+                    Some(n) => format!("{} ({n})", f.rotulo),
+                    None => f.rotulo.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        }),
+    );
+    p(
+        "Falantes sugeridos",
+        d.falantes
+            .iter()
+            .any(|f| !f.sugeridos.is_empty())
+            .then(|| "há nomes sugeridos por decidir".to_string()),
+    );
+    if let Some(c) = &d.captura {
+        p(
+            "Captura da página",
+            Some(match c.estado.as_str() {
+                "pronta" => format!(
+                    "feita{} ({} imagens)",
+                    c.capturado_em
+                        .map(|s| format!(" em {}", crate::formato::data_s(Some(s))))
+                        .unwrap_or_default(),
+                    c.imagens
+                ),
+                "desistiu" => "desistiu (veja `retentar`)".to_string(),
+                _ => "pendente".to_string(),
+            }),
+        );
+        p("Título da página", c.titulo_da_pagina.clone());
+    }
     p("Pasta", i.pasta.clone());
     p("Arquivo", i.midia.clone());
     p(
@@ -746,6 +788,8 @@ fn carregar_detalhe(c: &rusqlite::Connection, id: i64) -> Result<Detalhe, String
     Ok(Detalhe {
         segmentos: db::segmentos(c, id).map_err(erro)?,
         raiz: raiz_dos_guardados(c)?,
+        falantes: dag_store::guardados_falantes::listar_falantes(c, id).map_err(erro)?,
+        captura: dag_store::guardados_falantes::captura_info(c, id).map_err(erro)?,
         info,
     })
 }
@@ -1041,6 +1085,8 @@ mod testes {
             info: info(1, EstadoGuardado::ComMidia, EstadoTranscricao::Pronta),
             segmentos: vec![],
             raiz: Some("/g".into()),
+            falantes: vec![],
+            captura: None,
         };
         assert_eq!(
             d.arquivo(),
@@ -1062,6 +1108,8 @@ mod testes {
             info: i,
             segmentos: vec![],
             raiz: None,
+            falantes: vec![],
+            captura: None,
         };
         let m = metadados(&d);
         let tem = |r: &str| m.iter().find(|c| c.rotulo == r).map(|c| c.valor.as_str());
@@ -1114,6 +1162,8 @@ mod testes {
             info: i,
             segmentos: vec![],
             raiz: None,
+            falantes: vec![],
+            captura: None,
         };
         let m = metadados(&d);
         let tem = |r: &str| m.iter().find(|c| c.rotulo == r).map(|c| c.valor.as_str());

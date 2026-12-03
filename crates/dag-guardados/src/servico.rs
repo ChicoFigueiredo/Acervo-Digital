@@ -10,24 +10,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dag_core::{
-    ArquivoGuardado, CausaFalha, EstadoGuardado, EstadoTranscricao, GuardadoInfo,
-    ResumoProcessamentoGuardados,
+    ArquivoGuardado, CapturaInfo, CausaFalha, EstadoGuardado, EstadoTranscricao, FalanteInfo,
+    FalanteSugeridoPendente, GuardadoInfo, ResumoProcessamentoGuardados,
 };
 use dag_store::guardados as db;
 use dag_store::guardados_arquivo as db_arq;
-use db::SegmentoTranscricao;
+use dag_store::guardados_falantes as vozes;
 use rusqlite::Connection;
 
 use crate::baixador::{Baixador, PedidoDownload, YtDlp};
+use crate::capturador::{Capturador, ErroCaptura, comentarios_legiveis, texto_legivel};
 use crate::cifrador::Cifrador;
 use crate::config::Config;
 use crate::cookies::parece_netscape;
+use crate::diarizador::{Diarizador, HttpDiarizador, atribuir};
 use crate::erro::{ErroGuardados, Resultado};
 use crate::extrator::{ExtratorDeTexto, PdfToText};
 use crate::fonte::{Envio, FonteDeEnvios, gravar_arquivo_do_envio};
 use crate::info;
 use crate::lixeira::Lixeira;
-use crate::pasta::{PastaDosGuardados, nome_do_arquivo_enviado};
+use crate::navegador::{ChromeCapturador, OpcoesNavegador, localizar_chrome};
+use crate::pasta::{PastaDosGuardados, nome_de_imagem, nome_do_arquivo_enviado};
 use crate::sugestor::{EntradaSugestao, SugestorDeTags, SugestorIa};
 use crate::transcritor::{HttpTranscritor, Transcritor};
 use crate::url::analisar;
@@ -92,6 +95,70 @@ impl Dependencias {
     }
 }
 
+/// Plataformas cujo login vive no perfil do navegador do DAG (ADR 0015).
+pub const PLATAFORMAS_COM_LOGIN_NO_PERFIL: [&str; 2] = ["instagram", "facebook"];
+
+/// Os estágios novos da fila (ADR 0015), à parte de [`Dependencias`]: a separação de vozes e a
+/// Captura da Página. Sem o serviço ou o navegador, o estágio fica parado, **sem erro**.
+#[derive(Default)]
+pub struct Estagios {
+    /// `None` = sem serviço de diarização: os Falantes ficam parados.
+    pub diarizador: Option<Arc<dyn Diarizador>>,
+    /// `None` = sem navegador: a Captura da Página fica pendente.
+    pub capturador: Option<Arc<dyn Capturador>>,
+}
+
+impl std::fmt::Debug for Estagios {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Estagios")
+            .field("diarizador", &self.diarizador.is_some())
+            .field("capturador", &self.capturador.is_some())
+            .finish()
+    }
+}
+
+impl Estagios {
+    /// Opções do navegador do DAG a partir da configuração (`None` sem `HOME` para o perfil).
+    #[must_use]
+    pub fn opcoes_do_navegador(cfg: &Config) -> Option<OpcoesNavegador> {
+        Some(OpcoesNavegador {
+            perfil: cfg.perfil_do_navegador()?,
+            chrome: cfg.chrome.clone(),
+            sem_sandbox: cfg.chrome_sem_sandbox
+                || std::env::var_os("DAG_CHROME_SEM_SANDBOX").is_some_and(|v| v == "1"),
+            tempo_de_captura: Duration::from_secs(cfg.timeout_captura_s),
+        })
+    }
+
+    /// A Captura da Página pode rodar? Ligada na configuração e com um Chrome instalado.
+    #[must_use]
+    pub fn captura_possivel(cfg: &Config) -> bool {
+        cfg.captura
+            && cfg.perfil_do_navegador().is_some()
+            && localizar_chrome(cfg.chrome.as_deref()).is_some()
+    }
+
+    /// As implementações reais, a partir da configuração.
+    #[must_use]
+    pub fn da_config(cfg: &Config) -> Self {
+        let diarizador = cfg.diarizacao_url.as_ref().map(|u| {
+            Arc::new(HttpDiarizador::novo(
+                u,
+                cfg.ffmpeg.clone(),
+                Duration::from_secs(cfg.timeout_diarizacao_s),
+            )) as Arc<dyn Diarizador>
+        });
+        let capturador = Self::captura_possivel(cfg)
+            .then(|| Self::opcoes_do_navegador(cfg))
+            .flatten()
+            .map(|o| Arc::new(ChromeCapturador::novo(o)) as Arc<dyn Capturador>);
+        Self {
+            diarizador,
+            capturador,
+        }
+    }
+}
+
 impl YtDlp {
     fn new_com(cfg: &Config) -> Self {
         Self::novo(
@@ -142,6 +209,7 @@ pub struct Servico<'c> {
     pasta: PastaDosGuardados,
     deps: Dependencias,
     extrator: Arc<dyn ExtratorDeTexto>,
+    estagios: Estagios,
 }
 
 impl std::fmt::Debug for Servico<'_> {
@@ -169,6 +237,7 @@ impl<'c> Servico<'c> {
             pasta,
             deps,
             extrator,
+            estagios: Estagios::default(),
         })
     }
 
@@ -176,6 +245,13 @@ impl<'c> Servico<'c> {
     #[must_use]
     pub fn com_extrator(mut self, extrator: Arc<dyn ExtratorDeTexto>) -> Self {
         self.extrator = extrator;
+        self
+    }
+
+    /// Liga os estágios dos Falantes e da Captura da Página (ADR 0015).
+    #[must_use]
+    pub fn com_estagios(mut self, estagios: Estagios) -> Self {
+        self.estagios = estagios;
         self
     }
 
@@ -498,6 +574,43 @@ impl<'c> Servico<'c> {
                 r.falhas_extracao += 1;
             }
         }
+        if let Some(c) = &self.estagios.capturador {
+            for id in vozes::proximas_capturas(self.conn, agora, limite)? {
+                if !db::chave_liberada(self.conn, CHAVE_GUARDADOS)? {
+                    break;
+                }
+                match self.capturar_um(c.as_ref(), id, agora)? {
+                    Some(true) => r.capturas += 1,
+                    Some(false) => r.falhas_captura += 1,
+                    // Sem navegador agora (Chrome fora, perfil em uso): o resto espera também.
+                    None => break,
+                }
+            }
+        }
+        if let Some(d) = &self.estagios.diarizador {
+            for id in vozes::proximos_falantes(self.conn, agora, limite)? {
+                if !db::chave_liberada(self.conn, CHAVE_GUARDADOS)? {
+                    break;
+                }
+                if self.separar_vozes_um(d.as_ref(), id, agora)? {
+                    r.falantes_separados += 1;
+                } else {
+                    r.falhas_falantes += 1;
+                }
+            }
+        }
+        for id in vozes::proximos_a_sugerir_falantes(self.conn, limite)? {
+            let novas = vozes::calcular_sugestoes_de_falantes(
+                self.conn,
+                id,
+                self.cfg.diarizacao_limiar,
+                agora,
+            )?;
+            r.falantes_sugeridos += novas;
+            if novas > 0 {
+                self.escrever_metadados(id)?;
+            }
+        }
         if let Some(s) = &self.deps.sugestor
             && db::chave_liberada(self.conn, CHAVE_IA)?
         {
@@ -523,7 +636,7 @@ impl<'c> Servico<'c> {
         let sub = self.subpasta_de(&info)?;
         let dir = self.pasta.garantir_subpasta(&sub)?;
         db::marcar_baixando(self.conn, id)?;
-        let cookies = self.cookies_de(&info.plataforma)?;
+        let cookies = self.cookies_para(&info.plataforma)?;
         let pedido = PedidoDownload {
             url: &info.url,
             destino: &dir,
@@ -553,8 +666,8 @@ impl<'c> Servico<'c> {
                         &info.plataforma,
                         CausaFalha::Login,
                         &format!(
-                            "Cookies de {} ausentes, inválidos ou vencidos: renove-os para baixar os Guardados dessa plataforma",
-                            info.plataforma
+                            "Login de {} ausente, inválido ou vencido: entre de novo (`dag guardados navegador login {}`) ou renove os cookies do cofre para baixar os Guardados dessa plataforma",
+                            info.plataforma, info.plataforma
                         ),
                         Some(id),
                         agora,
@@ -633,6 +746,18 @@ impl<'c> Servico<'c> {
         }
     }
 
+    /// Cookies para o yt-dlp: primeiro o login do **perfil do navegador do DAG** (Instagram e
+    /// Facebook; exportado por CDP, só em memória), depois o cofre de cookies, como reserva.
+    fn cookies_para(&self, plataforma: &str) -> Resultado<Option<String>> {
+        if let Some(c) = &self.estagios.capturador
+            && PLATAFORMAS_COM_LOGIN_NO_PERFIL.contains(&plataforma)
+            && let Ok(Some(do_perfil)) = c.cookies_do_perfil(plataforma)
+        {
+            return Ok(Some(do_perfil));
+        }
+        self.cookies_de(plataforma)
+    }
+
     /// Cookies em claro da plataforma, se houver e o Cofre os abrir.
     fn cookies_de(&self, plataforma: &str) -> Resultado<Option<String>> {
         let Some(blob) = db::ler_cookies_cifrados(self.conn, plataforma)? else {
@@ -706,10 +831,195 @@ impl<'c> Servico<'c> {
         }
     }
 
+    // ------------------------------------------------------------ Falantes (ADR 0015)
+
+    /// Espera da próxima tentativa de um estágio (lista `backoff_s`, repetindo a última).
+    fn espera_de(&self, tentativa: u32, max: u32, agora: i64) -> Option<i64> {
+        (tentativa < max)
+            .then(|| {
+                self.espera_do_backoff(tentativa as usize).or_else(|| {
+                    self.cfg
+                        .backoff_s
+                        .last()
+                        .map(|s| i64::try_from(*s).unwrap_or(i64::MAX))
+                })
+            })
+            .flatten()
+            .map(|s| agora.saturating_add(s))
+    }
+
+    /// Separa as vozes da Transcrição de um Guardado. `true` = Falantes prontos.
+    fn separar_vozes_um(&self, d: &dyn Diarizador, id: i64, agora: i64) -> Resultado<bool> {
+        let info = self.obter(id)?;
+        let (Some(sub), Some(midia)) = (&info.pasta, &info.midia) else {
+            return Ok(false);
+        };
+        let caminho = self.pasta.raiz().join(sub).join(midia);
+        match d.diarizar(&caminho) {
+            Ok(dia) => {
+                let segs = db::segmentos(self.conn, id)?;
+                let (rotulos, falantes) = atribuir(&segs, &dia);
+                vozes::gravar_falantes(self.conn, id, &rotulos, &falantes)?;
+                self.escrever_transcricao(id)?;
+                self.escrever_metadados(id)?;
+                Ok(true)
+            }
+            Err(e) => {
+                let n = vozes::tentativas_falantes(self.conn, id)? + 1;
+                let proxima = self.espera_de(n, self.cfg.max_tentativas_falantes, agora);
+                vozes::registrar_falha_falantes(self.conn, id, &e.0, proxima)?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Os Falantes da Transcrição: rótulo, nome, trechos e nomes sugeridos por decidir.
+    ///
+    /// # Errors
+    /// Guardado inexistente; falha de Catálogo.
+    pub fn falantes(&self, id: i64) -> Resultado<(String, Vec<FalanteInfo>)> {
+        self.obter(id)?;
+        let estado = vozes::estado_falantes(self.conn, id)?.unwrap_or_default();
+        Ok((estado, vozes::listar_falantes(self.conn, id)?))
+    }
+
+    /// Dá nome a um Falante (`nome` vazio tira o nome). A voz nomeada passa a gerar Falantes
+    /// Sugeridos nos outros Guardados; o nome entra na busca junto com o que o Falante disse.
+    ///
+    /// # Errors
+    /// [`ErroGuardados::Invalido`] se o Falante não existe; Guardado inexistente; falhas de
+    /// Catálogo e de pasta.
+    pub fn nomear_falante(&self, id: i64, rotulo: &str, nome: &str, agora: i64) -> Resultado<()> {
+        self.obter(id)?;
+        if !vozes::nomear_falante(self.conn, id, rotulo.trim(), Some(nome), agora)? {
+            return Err(ErroGuardados::Invalido(format!(
+                "o Guardado {id} não tem o Falante {rotulo:?}"
+            )));
+        }
+        self.escrever_transcricao(id)?;
+        self.escrever_metadados(id)
+    }
+
+    /// Aceita Falantes Sugeridos (`rotulos` vazio = todos; `nome` = só essa sugestão). Devolve
+    /// `(rótulo, nome)` dos aceitos.
+    ///
+    /// # Errors
+    /// Guardado inexistente; falhas de Catálogo e de pasta.
+    pub fn aceitar_falantes(
+        &self,
+        id: i64,
+        rotulos: &[String],
+        nome: Option<&str>,
+        agora: i64,
+    ) -> Resultado<Vec<(String, String)>> {
+        self.obter(id)?;
+        let v = vozes::aceitar_falantes_sugeridos(self.conn, id, rotulos, nome, agora)?;
+        self.escrever_transcricao(id)?;
+        self.escrever_metadados(id)?;
+        Ok(v)
+    }
+
+    /// Recusa Falantes Sugeridos; nunca voltam a ser propostos para o mesmo Falante. Devolve
+    /// `(rótulo, nome)` dos recusados.
+    ///
+    /// # Errors
+    /// Guardado inexistente; falhas de Catálogo e de pasta.
+    pub fn recusar_falantes(
+        &self,
+        id: i64,
+        rotulos: &[String],
+        nome: Option<&str>,
+        agora: i64,
+    ) -> Resultado<Vec<(String, String)>> {
+        self.obter(id)?;
+        let v = vozes::recusar_falantes_sugeridos(self.conn, id, rotulos, nome, agora)?;
+        self.escrever_metadados(id)?;
+        Ok(v)
+    }
+
+    /// Falantes Sugeridos esperando decisão, em todos os Guardados.
+    ///
+    /// # Errors
+    /// Falha de Catálogo.
+    pub fn falantes_sugeridos(&self, limite: u32) -> Resultado<Vec<FalanteSugeridoPendente>> {
+        Ok(vozes::sugestoes_pendentes(self.conn, limite)?)
+    }
+
+    // ------------------------------------------------- Captura da Página (ADR 0015)
+
+    /// Captura a página de um Guardado e grava os arquivos na subpasta dele (pela porta
+    /// `pasta.rs`). `Some(true)` = capturada; `Some(false)` = falhou (nova tentativa agendada);
+    /// `None` = sem navegador agora (nada é registrado, o Guardado segue pendente).
+    fn capturar_um(&self, c: &dyn Capturador, id: i64, agora: i64) -> Resultado<Option<bool>> {
+        let info = self.obter(id)?;
+        match c.capturar(&info.url) {
+            Ok(cap) => {
+                let sub = self.subpasta_de(&info)?;
+                if let Some(png) = &cap.imagem_da_pagina {
+                    self.pasta.gravar(&sub, "captura.png", png)?;
+                }
+                if !cap.html.is_empty() {
+                    self.pasta
+                        .gravar(&sub, "captura.html", cap.html.as_bytes())?;
+                }
+                self.pasta.gravar(
+                    &sub,
+                    "captura.txt",
+                    texto_legivel(&cap, &info.url).as_bytes(),
+                )?;
+                if !cap.comentarios.is_empty() {
+                    self.pasta.gravar(
+                        &sub,
+                        "comentarios.txt",
+                        comentarios_legiveis(&cap).as_bytes(),
+                    )?;
+                }
+                let mut fotos = 0u32;
+                for (i, img) in cap.imagens.iter().enumerate() {
+                    let Some(nome) = u32::try_from(i + 1)
+                        .ok()
+                        .and_then(|n| nome_de_imagem(n, &img.extensao))
+                    else {
+                        continue;
+                    };
+                    self.pasta.gravar(&sub, &nome, &img.bytes)?;
+                    fotos += 1;
+                }
+                vozes::gravar_captura(
+                    self.conn,
+                    id,
+                    cap.titulo.as_deref(),
+                    &cap.texto,
+                    &cap.comentarios.join("\n\n"),
+                    fotos,
+                    agora,
+                )?;
+                self.escrever_metadados(id)?;
+                Ok(Some(true))
+            }
+            Err(ErroCaptura::Indisponivel(_)) => Ok(None),
+            Err(ErroCaptura::Falhou(m)) => {
+                let n = vozes::tentativas_captura(self.conn, id)? + 1;
+                let proxima = self.espera_de(n, self.cfg.max_tentativas_captura, agora);
+                vozes::registrar_falha_captura(self.conn, id, &m, proxima)?;
+                self.escrever_metadados(id)?;
+                Ok(Some(false))
+            }
+        }
+    }
+
+    /// O estado da Captura da Página do Guardado.
+    ///
+    /// # Errors
+    /// Guardado inexistente; falha de Catálogo.
+    pub fn captura(&self, id: i64) -> Resultado<CapturaInfo> {
+        vozes::captura_info(self.conn, id)?.ok_or(ErroGuardados::NaoEncontrado(id))
+    }
+
     // ----------------------------------------------------------------- retentar e remover
 
-    /// Zera as tentativas e agenda um novo download agora (também reabre a Transcrição que
-    /// desistiu).
+    /// Zera as tentativas e agenda um novo download agora (também reabre a Transcrição, os
+    /// Falantes e a Captura da Página que desistiram).
     ///
     /// # Errors
     /// Guardado inexistente; falha de Catálogo.
@@ -718,6 +1028,8 @@ impl<'c> Servico<'c> {
         db::reagendar_download(self.conn, id, agora)?;
         db::reagendar_transcricao(self.conn, id, agora)?;
         db_arq::reagendar_extracao(self.conn, id)?;
+        vozes::reagendar_falantes(self.conn, id, agora)?;
+        vozes::reagendar_captura(self.conn, id, agora)?;
         Ok(())
     }
 
@@ -830,6 +1142,24 @@ impl<'c> Servico<'c> {
             "estado": info.estado,
             "transcricao": info.transcricao,
             "ultimo_erro": info.ultimo_erro,
+            "falantes": vozes::listar_falantes(self.conn, id)?
+                .iter()
+                .map(|f| {
+                    serde_json::json!({
+                        "rotulo": f.rotulo,
+                        "nome": f.nome,
+                        "trechos": f.trechos,
+                        "sugeridos": f.sugeridos.iter().map(|s| &s.nome).collect::<Vec<_>>(),
+                    })
+                })
+                .collect::<Vec<_>>(),
+            "captura": vozes::captura_info(self.conn, id)?.map(|c| serde_json::json!({
+                "estado": c.estado,
+                "titulo_da_pagina": c.titulo_da_pagina,
+                "imagens": c.imagens,
+                "capturado_em": c.capturado_em,
+                "ultimo_erro": c.ultimo_erro,
+            })),
         });
         self.pasta.gravar(
             sub,
@@ -847,15 +1177,35 @@ impl<'c> Servico<'c> {
         if info.transcricao != EstadoTranscricao::Pronta {
             return Ok(());
         }
-        let segs = db::segmentos(self.conn, id)?;
+        let segs = vozes::segmentos_com_falantes(self.conn, id)?;
+        let json: Vec<serde_json::Value> = segs
+            .iter()
+            .map(|s| {
+                let mut v = serde_json::json!({
+                    "inicio_s": s.inicio_s,
+                    "fim_s": s.fim_s,
+                    "texto": s.texto,
+                });
+                if let Some(r) = &s.rotulo {
+                    v["falante"] = serde_json::json!(r);
+                }
+                if let Some(n) = &s.nome {
+                    v["nome"] = serde_json::json!(n);
+                }
+                v
+            })
+            .collect();
         self.pasta.gravar(
             sub,
             "transcricao.json",
-            serde_json::to_string_pretty(&segs)?.as_bytes(),
+            serde_json::to_string_pretty(&json)?.as_bytes(),
         )?;
         let txt: String = segs
             .iter()
-            .map(|s: &SegmentoTranscricao| format!("[{}] {}\n", hms(s.inicio_s), s.texto))
+            .map(|s| match s.nome.as_ref().or(s.rotulo.as_ref()) {
+                Some(quem) => format!("[{}] {quem}: {}\n", hms(s.inicio_s), s.texto),
+                None => format!("[{}] {}\n", hms(s.inicio_s), s.texto),
+            })
             .collect();
         self.pasta.gravar(sub, "transcricao.txt", txt.as_bytes())
     }

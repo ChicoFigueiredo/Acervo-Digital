@@ -1213,6 +1213,8 @@ fn executar(cli: Cli) -> Execucao {
         _ => None,
     };
     let mut fluxo = biblioteca::Fluxo::Simples;
+    // `dag guardados navegador login`: o Chrome abre aqui, na sessão de quem digitou.
+    let mut login_no_navegador: Option<String> = None;
     let comando = match cli.comando {
         Sub::Biblioteca(b) => match biblioteca::preparar(b, saida::agora_s()) {
             Ok((c, f)) => {
@@ -1222,10 +1224,13 @@ fn executar(cli: Cli) -> Execucao {
             Err(e) => return sem(*e),
         },
         Sub::Acesso(a) => acesso::preparar(a),
-        Sub::Guardados(g) => match guardados::preparar(g) {
-            Ok(c) => c,
-            Err(e) => return sem(*e),
-        },
+        Sub::Guardados(g) => {
+            login_no_navegador = guardados::pedido_de_login(&g);
+            match guardados::preparar(g) {
+                Ok(c) => c,
+                Err(e) => return sem(*e),
+            }
+        }
         outro => match montar(outro) {
             Some(c) => c,
             None => {
@@ -1268,6 +1273,21 @@ fn executar(cli: Cli) -> Execucao {
         Err(e) => return sem(e.para_resposta()),
     };
     instalar_ctrl_c(conexao.cancelador());
+    if let Some(plataforma) = login_no_navegador {
+        let mut enviar = |c: Comando| match conexao.enviar(
+            Pedido {
+                autor: Autor::Cli,
+                comando: c,
+            },
+            &mut |_| {},
+        ) {
+            Ok(r) => r,
+            Err(e) => e.para_resposta(),
+        };
+        return sem(guardados::fluxo_login(&plataforma, &mut enviar, &mut |m| {
+            eprintln!("{m}")
+        }));
+    }
     // Fluxos de vários passos da curadoria (homologação com confirmação dupla, conjunto ouro).
     match fluxo {
         biblioteca::Fluxo::Simples => {}

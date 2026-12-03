@@ -16,6 +16,7 @@ pub mod erros;
 pub mod espera;
 pub mod guardados;
 pub mod guardados_arquivo;
+pub mod guardados_falantes;
 pub mod hashes;
 pub mod inventario;
 pub mod lixeira;
@@ -108,6 +109,10 @@ pub const MIGRACOES: &[Migracao] = &[
     Migracao::sql(
         "Guardado de arquivo e metadados completos da plataforma (ADR 0017): Autores, hashtags, legendas, contagens, texto de PDF",
         include_str!("../migrations/0020_guardados_arquivo_e_metadados.sql"),
+    ),
+    Migracao::sql(
+        "Falantes (diarização, nomes e embeddings) e Captura da Página dos Guardados (ADR 0015)",
+        include_str!("../migrations/0021_falantes_e_captura.sql"),
     ),
 ];
 

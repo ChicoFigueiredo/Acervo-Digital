@@ -16,6 +16,8 @@ pub fn ferramentas() -> Vec<Ferramenta> {
     let id = json!({"id": {"type": "integer", "minimum": 1, "description": "Id do Guardado"}});
     let tags = json!({"tags": {"type": "array", "items": {"type": "string"},
         "description": "Nomes das Tags; vazio ou ausente = todas as sugeridas"}});
+    let rotulos = json!({"rotulos": {"type": "array", "items": {"type": "string"},
+        "description": "Rótulos dos Falantes (ex.: Falante 1); vazio ou ausente = todos com sugestão"}});
     let com = |a: &Value, b: &Value| {
         let mut m = a.as_object().cloned().unwrap_or_default();
         m.extend(b.as_object().cloned().unwrap_or_default());
@@ -92,6 +94,45 @@ pub fn ferramentas() -> Vec<Ferramenta> {
             objeto(com(&id, &tags), &["id"]),
         ),
         f(
+            "guardados_falantes",
+            "guardados",
+            &format!(
+                "Os Falantes (vozes) da Transcrição de um Guardado: rótulo, nome dado pelo usuário, trechos e nomes sugeridos por semelhança de voz (Falantes Sugeridos). Somente leitura. {DADO_NAO_CONFIAVEL}"
+            ),
+            objeto(id.clone(), &["id"]),
+        ),
+        f(
+            "guardados_falantes_nomear",
+            "guardados",
+            "Dá nome a um Falante de um Guardado (nome vazio tira o nome). O nome entra na busca (\"o que Fulano falou\") e a voz passa a gerar Falantes Sugeridos em outros Guardados. Decisão do usuário, que pediu por esta via.",
+            objeto(
+                com(
+                    &id,
+                    &json!({"rotulo": {"type": "string", "description": "Ex.: Falante 1"},
+                        "nome": {"type": "string"}}),
+                ),
+                &["id", "rotulo", "nome"],
+            ),
+        ),
+        f(
+            "guardados_falantes_aceitar",
+            "guardados",
+            "Aceita Falantes Sugeridos de um Guardado: o Falante recebe o nome proposto. Sem rótulos, todos. Decisão do usuário, que pediu por esta via.",
+            objeto(com(&id, &rotulos), &["id"]),
+        ),
+        f(
+            "guardados_falantes_recusar",
+            "guardados",
+            "Recusa Falantes Sugeridos de um Guardado; não voltam a ser propostos para o mesmo Falante.",
+            objeto(com(&id, &rotulos), &["id"]),
+        ),
+        f(
+            "guardados_captura",
+            "guardados",
+            "Estado da Captura da Página de um Guardado (imagem da tela, texto, comentários e fotos feitos pelo navegador do DAG). Somente leitura.",
+            objeto(id.clone(), &["id"]),
+        ),
+        f(
             "guardados_processar",
             "guardados",
             &format!(
@@ -140,12 +181,19 @@ pub fn preparar(nome: &str, obj: &mut Map<String, Value>) -> Result<(), String> 
         "guardados_processar" => "processar",
         "guardados_retentar" => "retentar",
         "guardados_reprocessar" => "reprocessar_metadados",
+        "guardados_falantes" => "falantes_listar",
+        "guardados_falantes_nomear" => "falantes_nomear",
+        "guardados_falantes_aceitar" => "falantes_aceitar",
+        "guardados_falantes_recusar" => "falantes_recusar",
+        "guardados_captura" => "captura",
         outro => return Err(format!("ferramenta desconhecida: {outro}")),
     };
     let exige = match acao {
         "buscar" => Some("termo"),
         "adicionar" => Some("url"),
-        "detalhar" | "tags_aceitar" | "tags_recusar" | "retentar" => Some("id"),
+        "falantes_nomear" => Some("rotulo"),
+        "detalhar" | "tags_aceitar" | "tags_recusar" | "retentar" | "falantes_listar"
+        | "falantes_aceitar" | "falantes_recusar" | "captura" => Some("id"),
         _ => None,
     };
     if let Some(k) = exige
@@ -300,11 +348,16 @@ pub fn resumir_guardados(d: &DadosGuardados) -> String {
                 "A Chave dos Guardados está pausada: nada foi feito.".into()
             } else {
                 format!(
-                    "Baixados {} (falhas {}); transcritos {} (falhas {}); Tags Sugeridas {}; retomados {}.",
+                    "Baixados {} (falhas {}); transcritos {} (falhas {}); vozes separadas {} (falhas {}); Falantes Sugeridos {}; capturas {} (falhas {}); Tags Sugeridas {}; retomados {}.",
                     r.baixados,
                     r.falhas_download,
                     r.transcritos,
                     r.falhas_transcricao,
+                    r.falantes_separados,
+                    r.falhas_falantes,
+                    r.falantes_sugeridos,
+                    r.capturas,
+                    r.falhas_captura,
                     r.tags_sugeridas,
                     r.recuperados
                 )
@@ -360,5 +413,71 @@ pub fn resumir_guardados(d: &DadosGuardados) -> String {
             f.total, f.pendentes, f.baixando, f.com_midia, f.sem_midia, f.prontos_agora
         ),
         DadosGuardados::Tags { tags } => format!("{} Tag(s): {}.", tags.len(), tags.join(", ")),
+        DadosGuardados::Falantes {
+            guardado_id,
+            estado,
+            falantes,
+        } => {
+            if falantes.is_empty() {
+                return format!("Guardado #{guardado_id}: sem Falantes (estado {estado}).");
+            }
+            let mut s = format!(
+                "Guardado #{guardado_id}, {} Falante(s) (estado {estado}):",
+                falantes.len()
+            );
+            for f in falantes {
+                s.push_str(&format!(
+                    "\n- {}: {}; {} trecho(s), {:.0} s",
+                    f.rotulo,
+                    f.nome
+                        .as_deref()
+                        .map_or("sem nome".to_string(), |n| cortar(n, 80)),
+                    f.trechos,
+                    f.duracao_s
+                ));
+                if !f.sugeridos.is_empty() {
+                    let nomes: Vec<String> = f
+                        .sugeridos
+                        .iter()
+                        .map(|x| {
+                            format!("{} ({:.0}%)", cortar(&x.nome, 80), x.similaridade * 100.0)
+                        })
+                        .collect();
+                    s.push_str(&format!(" | sugerido: {}", nomes.join(", ")));
+                }
+            }
+            s
+        }
+        DadosGuardados::FalantesSugeridos { itens } => {
+            if itens.is_empty() {
+                "Nenhum Falante Sugerido esperando decisão.".into()
+            } else {
+                itens
+                    .iter()
+                    .map(|i| {
+                        format!(
+                            "- #{} {}: talvez {} ({:.0}%)",
+                            i.guardado_id,
+                            i.rotulo,
+                            cortar(&i.nome, 80),
+                            i.similaridade * 100.0
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        }
+        DadosGuardados::Captura { captura: c } => format!(
+            "Captura do Guardado #{}: {}; {} caractere(s) de texto, {} de comentários, {} foto(s).{}",
+            c.guardado_id,
+            c.estado,
+            c.texto_caracteres,
+            c.comentarios_caracteres,
+            c.imagens,
+            c.ultimo_erro.as_ref().map_or(String::new(), |e| format!(
+                " Último erro: {}",
+                cortar(e, 200)
+            ))
+        ),
     }
 }

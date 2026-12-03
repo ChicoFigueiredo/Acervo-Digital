@@ -85,51 +85,65 @@ impl HttpTranscritor {
     }
 
     fn audio(&self, midia: &Path) -> Result<(Vec<u8>, &'static str, String), ErroTranscricao> {
-        if let Some(ff) = &self.ffmpeg {
-            let mut cmd = Command::new(ff);
-            cmd.args(["-nostdin", "-v", "error", "-i"])
-                .arg(midia)
-                .args([
-                    "-vn",
-                    "-ac",
-                    "1",
-                    "-ar",
-                    "16000",
-                    "-c:a",
-                    "libmp3lame",
-                    "-b:a",
-                    "48k",
-                ])
-                .args(["-f", "mp3", "pipe:1"]);
-            let s = rodar(
-                &mut cmd,
-                self.tempo,
-                usize::try_from(LIMITE_ENVIO).unwrap_or(usize::MAX),
-            )
-            .map_err(|e| ErroTranscricao(format!("não consegui executar o ffmpeg `{ff}`: {e}")))?;
-            if s.codigo != Some(0) || s.stdout.is_empty() {
-                return Err(ErroTranscricao(format!(
-                    "o ffmpeg não extraiu o áudio: {}",
-                    String::from_utf8_lossy(&s.stderr).trim()
-                )));
-            }
-            return Ok((s.stdout, "audio/mpeg", "audio.mp3".into()));
-        }
-        let tam = std::fs::metadata(midia)
-            .map_err(|e| ErroTranscricao(format!("{}: {e}", midia.display())))?
-            .len();
-        if tam > LIMITE_ENVIO {
+        audio_para_envio(self.ffmpeg.as_deref(), self.tempo, midia)
+    }
+}
+
+/// O que se envia ao serviço de voz (Transcrição e diarização): com ffmpeg, o áudio extraído
+/// **para a memória** (mono, 16 kHz, mp3); sem ele, a própria mídia (até o limite de envio).
+/// Devolve `(bytes, tipo MIME, nome do arquivo)`.
+///
+/// # Errors
+/// [`ErroTranscricao`] se o ffmpeg falhar ou a mídia passar do limite.
+pub fn audio_para_envio(
+    ffmpeg: Option<&str>,
+    tempo: Duration,
+    midia: &Path,
+) -> Result<(Vec<u8>, &'static str, String), ErroTranscricao> {
+    if let Some(ff) = ffmpeg {
+        let mut cmd = Command::new(ff);
+        cmd.args(["-nostdin", "-v", "error", "-i"])
+            .arg(midia)
+            .args([
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "48k",
+            ])
+            .args(["-f", "mp3", "pipe:1"]);
+        let s = rodar(
+            &mut cmd,
+            tempo,
+            usize::try_from(LIMITE_ENVIO).unwrap_or(usize::MAX),
+        )
+        .map_err(|e| ErroTranscricao(format!("não consegui executar o ffmpeg `{ff}`: {e}")))?;
+        if s.codigo != Some(0) || s.stdout.is_empty() {
             return Err(ErroTranscricao(format!(
-                "a mídia tem {tam} bytes e passa do limite de envio; configure o ffmpeg para extrair só o áudio"
+                "o ffmpeg não extraiu o áudio: {}",
+                String::from_utf8_lossy(&s.stderr).trim()
             )));
         }
-        let bytes = std::fs::read(midia)
-            .map_err(|e| ErroTranscricao(format!("{}: {e}", midia.display())))?;
-        let nome = midia
-            .file_name()
-            .map_or_else(|| "midia".to_string(), |n| n.to_string_lossy().into_owned());
-        Ok((bytes, "application/octet-stream", nome))
+        return Ok((s.stdout, "audio/mpeg", "audio.mp3".into()));
     }
+    let tam = std::fs::metadata(midia)
+        .map_err(|e| ErroTranscricao(format!("{}: {e}", midia.display())))?
+        .len();
+    if tam > LIMITE_ENVIO {
+        return Err(ErroTranscricao(format!(
+            "a mídia tem {tam} bytes e passa do limite de envio; configure o ffmpeg para extrair só o áudio"
+        )));
+    }
+    let bytes =
+        std::fs::read(midia).map_err(|e| ErroTranscricao(format!("{}: {e}", midia.display())))?;
+    let nome = midia
+        .file_name()
+        .map_or_else(|| "midia".to_string(), |n| n.to_string_lossy().into_owned());
+    Ok((bytes, "application/octet-stream", nome))
 }
 
 /// Corpo `multipart/form-data` do pedido (público para os testes conferirem os campos).

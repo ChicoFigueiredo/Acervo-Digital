@@ -35,11 +35,13 @@ dag acesso buscar vila velha                 # a mesma Busca do Acervo, no termi
 Ids opacos: `a<id>` Arquivo, `l<id>` livro, `g<id>` Guardado, `f<id>` formato de livro (anexo),
 `m<id>` Membro de Contêiner.
 
-## Pontos de integração
+## Integração com os Guardados
 
-* Falantes dos segmentos: `itens::falante_do_segmento` (hoje "Falante 1").
-* Anexos de Guardado (Captura da Página): `itens::anexos_do_guardado` (hoje vazio). O `id` de cada
-  anexo precisa ser um id de item válido em `GET /v1/itens/{id}` e `POST .../abrir`.
+* Falantes dos segmentos: `itens::falante_do_segmento` devolve o nome dado pelo usuário, senão
+  "Falante N" (ADR 0015); sem as vozes separadas, "Falante 1".
+* Anexos de Guardado: os arquivos da Captura da Página (`captura.png`, `captura.html`,
+  `captura.txt`, `comentarios.txt`, `imagem-NN`) saem com ids de prefixo `c` (`guardado * 1000 + k`),
+  válidos em `GET /v1/itens/{id}` e `POST .../abrir`. Só leitura, pela Pasta dos Guardados.
 
 ## Testes
 

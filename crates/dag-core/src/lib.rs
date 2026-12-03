@@ -77,10 +77,11 @@ pub use duplicados::{
     ResumoDuplicados, ResumoHash, ResumoVerificacao, TipoRelatorio,
 };
 pub use guardados::{
-    AcaoGuardados, AchadoBusca, AlertaGuardados, ArquivoGuardado, AutorInfo, CausaFalha,
-    ConfigGuardadosInfo, DadosGuardados, DetalhesPlataforma, EnvioDeArquivo, EstadoExtracao,
-    EstadoGuardado, EstadoTranscricao, FilaGuardados, GuardadoInfo, GuardadoResumo, LegendaInfo,
-    OrigemAchado, ResumoProcessamentoGuardados,
+    AcaoGuardados, AchadoBusca, AlertaGuardados, ArquivoGuardado, AutorInfo, CapturaInfo,
+    CausaFalha, ConfigGuardadosInfo, DadosGuardados, DetalhesPlataforma, EnvioDeArquivo,
+    EstadoExtracao, EstadoGuardado, EstadoTranscricao, FalanteInfo, FalanteSugeridoPendente,
+    FilaGuardados, GuardadoInfo, GuardadoResumo, LegendaInfo, OrigemAchado,
+    ResumoProcessamentoGuardados, SugestaoDeFalante,
 };
 pub use hash::{HashCompleto, HashInvalido};
 pub use ids::{ArquivoId, DispositivoId, ExecucaoId, GrupoId, MarcacaoId, PastaId, VolumeId};

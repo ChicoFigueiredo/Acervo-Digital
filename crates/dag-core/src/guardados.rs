@@ -294,6 +294,8 @@ pub enum OrigemAchado {
     Documento,
     /// Texto que o aparelho leu numa foto.
     Ocr,
+    /// Texto e comentários da Captura da Página (ADR 0015).
+    Pagina,
 }
 
 impl OrigemAchado {
@@ -309,6 +311,7 @@ impl OrigemAchado {
             Self::Hashtags => "hashtags",
             Self::Documento => "documento",
             Self::Ocr => "ocr",
+            Self::Pagina => "pagina",
         }
     }
 
@@ -324,6 +327,7 @@ impl OrigemAchado {
             "hashtags" => Self::Hashtags,
             "documento" => Self::Documento,
             "ocr" => Self::Ocr,
+            "pagina" => Self::Pagina,
             _ => return None,
         })
     }
@@ -372,6 +376,19 @@ pub struct ResumoProcessamentoGuardados {
     /// Guardados cujo `midia.info.json` foi lido para o Catálogo.
     #[serde(default)]
     pub metadados_lidos: u32,
+    /// Transcrições em que as vozes foram separadas (Falantes).
+    #[serde(default)]
+    pub falantes_separados: u32,
+    #[serde(default)]
+    pub falhas_falantes: u32,
+    /// Falantes Sugeridos propostos (por similaridade de voz) nesta passada.
+    #[serde(default)]
+    pub falantes_sugeridos: u32,
+    /// Capturas da Página feitas.
+    #[serde(default)]
+    pub capturas: u32,
+    #[serde(default)]
+    pub falhas_captura: u32,
 }
 
 /// Contagens da fila dos Guardados.
@@ -397,6 +414,15 @@ pub struct FilaGuardados {
     /// Guardados baixados cujo `midia.info.json` ainda não foi lido para o Catálogo.
     #[serde(default)]
     pub metadados_pendentes: u32,
+    /// Com Transcrição pronta e as vozes ainda por separar.
+    #[serde(default)]
+    pub falantes_pendentes: u32,
+    /// Guardados com Falantes Sugeridos esperando o usuário aceitar ou recusar.
+    #[serde(default)]
+    pub com_falantes_sugeridos: u32,
+    /// Capturas da Página por fazer (pendentes, vencidas ou não).
+    #[serde(default)]
+    pub captura_pendente: u32,
     /// Itens que `Processar` trabalharia agora (já venceu a espera da retentativa, o serviço
     /// da etapa existe e a Chave deixa). Zero = nada a fazer até o próximo horário.
     pub prontos_agora: u32,
@@ -419,6 +445,74 @@ pub struct ConfigGuardadosInfo {
     pub altura_maxima: u32,
     pub backoff_s: Vec<u64>,
     pub pausada: bool,
+    /// Serviço de diarização (separação de vozes); `None` = Falantes parados.
+    #[serde(default)]
+    pub diarizacao_url: Option<String>,
+    /// Similaridade mínima (cosseno, 0 a 1) para propor um Falante Sugerido.
+    #[serde(default)]
+    pub diarizacao_limiar: f64,
+    /// Captura da Página ligada.
+    #[serde(default)]
+    pub captura: bool,
+    /// Perfil do navegador do DAG (o login do Instagram e do Facebook vive aqui).
+    #[serde(default)]
+    pub navegador_perfil: Option<String>,
+    /// Chrome (nome ou caminho); `None` = procura nos lugares de sempre.
+    #[serde(default)]
+    pub chrome: Option<String>,
+    /// Chrome sem o sandbox (só para máquina sem *user namespaces*).
+    #[serde(default)]
+    pub chrome_sem_sandbox: bool,
+}
+
+/// Um Falante da Transcrição de um Guardado.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FalanteInfo {
+    /// "Falante 1", "Falante 2"...
+    pub rotulo: String,
+    /// O nome que o usuário deu (ou aceitou).
+    pub nome: Option<String>,
+    /// Quantos trechos da Transcrição são dele.
+    pub trechos: u32,
+    pub duracao_s: f64,
+    /// Falantes Sugeridos ainda por decidir, do mais parecido ao menos.
+    pub sugeridos: Vec<SugestaoDeFalante>,
+}
+
+/// Um nome proposto por semelhança de voz.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SugestaoDeFalante {
+    pub nome: String,
+    /// Cosseno entre as impressões de voz, de 0 a 1.
+    pub similaridade: f64,
+}
+
+/// Um Falante Sugerido esperando decisão, com o Guardado a que pertence (para o Hub).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FalanteSugeridoPendente {
+    pub guardado_id: i64,
+    pub titulo: Option<String>,
+    pub rotulo: String,
+    pub nome: String,
+    pub similaridade: f64,
+}
+
+/// A Captura da Página de um Guardado.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CapturaInfo {
+    pub guardado_id: i64,
+    /// `pendente`, `pronta` ou `desistiu`.
+    pub estado: String,
+    pub tentativas: u32,
+    pub proxima_tentativa: Option<i64>,
+    pub ultimo_erro: Option<String>,
+    pub titulo_da_pagina: Option<String>,
+    /// Tamanho do texto e dos comentários capturados, em caracteres.
+    pub texto_caracteres: u32,
+    pub comentarios_caracteres: u32,
+    /// Quantas imagens do post foram guardadas.
+    pub imagens: u32,
+    pub capturado_em: Option<i64>,
 }
 
 /// Pedidos dos Guardados.
@@ -538,6 +632,43 @@ pub enum AcaoGuardados {
     Chave {
         pausada: bool,
     },
+    /// Os Falantes da Transcrição do Guardado, com os nomes e os Falantes Sugeridos.
+    FalantesListar {
+        id: i64,
+    },
+    /// Dá nome a um Falante (`nome` vazio tira o nome). A voz nomeada passa a gerar Falantes
+    /// Sugeridos nos outros Guardados.
+    FalantesNomear {
+        id: i64,
+        rotulo: String,
+        nome: String,
+    },
+    /// Aceita Falantes Sugeridos (vazio = todos os rótulos com sugestão). Com `nome`, aceita só
+    /// essa sugestão.
+    FalantesAceitar {
+        id: i64,
+        #[serde(default)]
+        rotulos: Vec<String>,
+        #[serde(default)]
+        nome: Option<String>,
+    },
+    /// Recusa Falantes Sugeridos (não voltam). Mesmos parâmetros de `FalantesAceitar`.
+    FalantesRecusar {
+        id: i64,
+        #[serde(default)]
+        rotulos: Vec<String>,
+        #[serde(default)]
+        nome: Option<String>,
+    },
+    /// Falantes Sugeridos esperando decisão em todos os Guardados (para o Hub).
+    FalantesSugeridos {
+        #[serde(default)]
+        limite: Option<u32>,
+    },
+    /// O estado da Captura da Página do Guardado.
+    Captura {
+        id: i64,
+    },
 }
 
 /// Respostas dos Guardados.
@@ -590,6 +721,18 @@ pub enum DadosGuardados {
     },
     Tags {
         tags: Vec<String>,
+    },
+    Falantes {
+        guardado_id: i64,
+        /// `sem_transcricao`, `pendente`, `pronta` ou `desistiu`.
+        estado: String,
+        falantes: Vec<FalanteInfo>,
+    },
+    FalantesSugeridos {
+        itens: Vec<FalanteSugeridoPendente>,
+    },
+    Captura {
+        captura: CapturaInfo,
     },
     Ok {
         mensagem: String,
@@ -649,6 +792,17 @@ mod testes {
             },
             AcaoGuardados::Fila,
             AcaoGuardados::TagsConhecidas,
+            AcaoGuardados::FalantesNomear {
+                id: 1,
+                rotulo: "Falante 1".into(),
+                nome: "Fulano".into(),
+            },
+            AcaoGuardados::FalantesAceitar {
+                id: 1,
+                rotulos: vec![],
+                nome: None,
+            },
+            AcaoGuardados::Captura { id: 2 },
         ] {
             let j = serde_json::to_string(&a).unwrap();
             assert_eq!(serde_json::from_str::<AcaoGuardados>(&j).unwrap(), a);

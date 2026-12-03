@@ -21,7 +21,10 @@ use std::time::{Duration, Instant};
 use dag_core::{AcaoGuardados, Comando, DadosGuardados, FilaGuardados, Resposta};
 use dag_guardados::{ErroGuardados, PastaDosGuardados, gravar_arquivo_do_envio};
 use dag_hub::alertas_guardados::{PREFIXO_COOKIE, alerta_de_cookie, chave_cookie};
-use dag_hub::tela_guardados::{ACAO_BUSCAR, ACAO_TAG_ACEITAR, ACAO_TAG_RECUSAR, tela_busca};
+use dag_hub::tela_guardados::{
+    ACAO_BUSCAR, ACAO_FALANTE_ACEITAR, ACAO_FALANTE_NOMEAR, ACAO_FALANTE_RECUSAR, ACAO_TAG_ACEITAR,
+    ACAO_TAG_RECUSAR, tela_busca,
+};
 use dag_hub::{AcaoHub, Efeito, EnvioHub, ErroHub, Hub};
 
 use crate::hub::FonteHub;
@@ -429,6 +432,9 @@ fn atender_acao(f: &dyn FonteHub, hub: &Hub, a: &AcaoHub) -> RespostaAcao {
         ACAO_BUSCAR => buscar(f, a),
         dag_hub::ACAO_ACERVO_BUSCAR => buscar_acervo(f, a),
         ACAO_TAG_ACEITAR | ACAO_TAG_RECUSAR => decidir_tag(f, hub, a),
+        ACAO_FALANTE_NOMEAR | ACAO_FALANTE_ACEITAR | ACAO_FALANTE_RECUSAR => {
+            decidir_falante(f, hub, a)
+        }
         outra => RespostaAcao::erro(format!("Ação desconhecida: {outra}")),
     }
 }
@@ -515,6 +521,51 @@ fn decidir_tag(f: &dyn FonteHub, hub: &Hub, a: &AcaoHub) -> RespostaAcao {
     }
 }
 
+/// Nomear, aceitar ou recusar um Falante (ADR 0015). O nome de `nomear` vem do campo de texto da
+/// Ação (`nome`, ou `query` quando é o campo de busca/ditado).
+fn decidir_falante(f: &dyn FonteHub, hub: &Hub, a: &AcaoHub) -> RespostaAcao {
+    let Some(id) = a.inteiro("guardado") else {
+        return RespostaAcao::erro("Falta o Guardado.");
+    };
+    let rotulo = a.texto("falante").map(str::trim).filter(|t| !t.is_empty());
+    let nome = a
+        .texto("nome")
+        .or_else(|| a.texto("query"))
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let rotulos: Vec<String> = rotulo.map(|r| vec![r.to_string()]).unwrap_or_default();
+    let acao = match a.acao.as_str() {
+        ACAO_FALANTE_NOMEAR => {
+            let (Some(rotulo), Some(nome)) = (rotulo, nome) else {
+                return RespostaAcao::erro("Diga qual Falante e o nome dele.");
+            };
+            AcaoGuardados::FalantesNomear {
+                id,
+                rotulo: rotulo.to_string(),
+                nome: nome.to_string(),
+            }
+        }
+        ACAO_FALANTE_ACEITAR => AcaoGuardados::FalantesAceitar {
+            id,
+            rotulos,
+            nome: nome.map(str::to_string),
+        },
+        _ => AcaoGuardados::FalantesRecusar {
+            id,
+            rotulos,
+            nome: nome.map(str::to_string),
+        },
+    };
+    match resposta_de_guardados(f.executar(Comando::Guardados { acao })) {
+        Ok(DadosGuardados::Ok { mensagem }) => {
+            hub.forcar_coleta();
+            RespostaAcao::ok(mensagem)
+        }
+        Ok(_) => RespostaAcao::ok("Feito."),
+        Err(e) => RespostaAcao::erro(e),
+    }
+}
+
 // --------------------------------------------------------------------------------------- Agenda
 
 fn laco_agenda(f: &Arc<dyn FonteHub>, hub: &Arc<Hub>, cad: CadenciaGuardados, sinal: &AtomicBool) {
@@ -573,6 +624,11 @@ fn processar(f: &dyn FonteHub) -> Result<bool, String> {
                 + r.falhas_transcricao
                 + r.tags_sugeridas
                 + r.recuperados
+                + r.falantes_separados
+                + r.falhas_falantes
+                + r.falantes_sugeridos
+                + r.capturas
+                + r.falhas_captura
                 > 0),
         _ => Ok(false),
     }

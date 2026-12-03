@@ -2,7 +2,10 @@
 //! declarativo do Hub (0.2.0): `search`, `section`, `metric`, `text`, `list`, `action` e
 //! `results`. Nada de HTML nem Markdown: os destaques do trecho são faixas em unidades UTF-16.
 
-use dag_core::{AchadoBusca, EstadoGuardado, EstadoTranscricao, GuardadoResumo, OrigemAchado};
+use dag_core::{
+    AchadoBusca, EstadoGuardado, EstadoTranscricao, FalanteSugeridoPendente, GuardadoResumo,
+    OrigemAchado,
+};
 use serde_json::{Value, json};
 
 use crate::instantaneo::GuardadosVistos;
@@ -16,11 +19,21 @@ pub const ACAO_TAG_ACEITAR: &str = "guardados.tag_aceitar";
 /// Recusa uma Tag Sugerida (mesmos `params`).
 pub const ACAO_TAG_RECUSAR: &str = "guardados.tag_recusar";
 
+/// Dá nome a um Falante (`params`: `guardado`, `falante` = rótulo; o nome vem do campo de texto
+/// da Ação, em `nome` ou, no campo de busca/ditado do Hub, em `query`).
+pub const ACAO_FALANTE_NOMEAR: &str = "guardados.falante_nomear";
+/// Aceita o Falante Sugerido (`params`: `guardado`, `falante`; `nome` opcional escolhe uma).
+pub const ACAO_FALANTE_ACEITAR: &str = "guardados.falante_aceitar";
+/// Recusa o Falante Sugerido (mesmos `params`); não volta.
+pub const ACAO_FALANTE_RECUSAR: &str = "guardados.falante_recusar";
+
 /// Quantos Guardados a Tela lista.
 const MAX_RECENTES: usize = 20;
 /// Guardados com Tags Sugeridas mostrados de uma vez, e Tags por Guardado.
 const MAX_COM_SUGESTAO: usize = 4;
 const MAX_SUGESTOES: usize = 6;
+/// Falantes Sugeridos mostrados de uma vez.
+const MAX_FALANTES_SUGERIDOS: usize = 6;
 /// Resultados da busca na Tela efêmera.
 pub const MAX_RESULTADOS: usize = 20;
 
@@ -153,6 +166,9 @@ pub fn montar(g: &GuardadosVistos) -> Value {
     if let Some(s) = secao_sugestoes(&g.recentes) {
         componentes.push(s);
     }
+    if let Some(s) = secao_falantes_sugeridos(&g.falantes_sugeridos) {
+        componentes.push(s);
+    }
     let itens: Vec<Value> = g
         .recentes
         .iter()
@@ -227,6 +243,45 @@ fn secao_sugestoes(recentes: &[GuardadoResumo]) -> Option<Value> {
     }
     (!filhos.is_empty()).then(|| {
         json!({"type": "section", "id": "tags-sugeridas", "title": "Tags Sugeridas", "children": filhos})
+    })
+}
+
+/// Falantes Sugeridos: "Falante 2 pode ser Fulano (82%)", com aceitar e recusar.
+fn secao_falantes_sugeridos(itens: &[FalanteSugeridoPendente]) -> Option<Value> {
+    let mut filhos: Vec<Value> = Vec::new();
+    for (n, s) in itens.iter().take(MAX_FALANTES_SUGERIDOS).enumerate() {
+        let onde = s
+            .titulo
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .map_or_else(
+                || format!("Guardado {}", s.guardado_id),
+                ToString::to_string,
+            );
+        filhos.push(json!({
+            "type": "text", "id": format!("fal-{n}"),
+            "text": truncar_u16(
+                &format!("{onde}: {} pode ser {} ({:.0}%)", s.rotulo, s.nome, s.similaridade * 100.0),
+                200,
+            ),
+            "style": "body",
+        }));
+        let params = json!({"guardado": s.guardado_id, "falante": s.rotulo, "nome": s.nome});
+        filhos.push(json!({
+            "type": "action", "id": format!("fal-aceitar-{n}"),
+            "actionId": ACAO_FALANTE_ACEITAR,
+            "label": truncar_u16(&format!("Aceitar: {}", s.nome), 40),
+            "style": "primary", "params": params,
+        }));
+        filhos.push(json!({
+            "type": "action", "id": format!("fal-recusar-{n}"),
+            "actionId": ACAO_FALANTE_RECUSAR,
+            "label": truncar_u16(&format!("Recusar: {}", s.nome), 40),
+            "style": "secondary", "params": params,
+        }));
+    }
+    (!filhos.is_empty()).then(|| {
+        json!({"type": "section", "id": "falantes-sugeridos", "title": "Falantes Sugeridos", "children": filhos})
     })
 }
 
@@ -335,6 +390,7 @@ pub fn tela_busca(termo: &str, achados: &[AchadoBusca]) -> Value {
                 OrigemAchado::Hashtags => "Hashtags",
                 OrigemAchado::Documento => "Texto do PDF",
                 OrigemAchado::Ocr => "Texto da foto",
+                OrigemAchado::Pagina => "Página capturada",
             };
             let subtitulo = match instante {
                 Some(s) => format!("{origem} · {}", instante_legivel(s)),

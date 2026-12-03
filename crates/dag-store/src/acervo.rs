@@ -38,7 +38,7 @@ pub fn ler_id(id: &str) -> Option<(char, i64)> {
     let mut c = id.chars();
     let p = c.next()?;
     let n: i64 = c.as_str().parse().ok().filter(|n| *n > 0)?;
-    matches!(p, 'a' | 'l' | 'g' | 'm' | 'f').then_some((p, n))
+    matches!(p, 'a' | 'l' | 'g' | 'm' | 'f' | 'c').then_some((p, n))
 }
 
 // ------------------------------------------------------------------------------ indexação

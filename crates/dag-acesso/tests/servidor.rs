@@ -203,6 +203,22 @@ fn cenario() -> Cenario {
             [],
         )
         .unwrap();
+        // Falante nomeado num segundo segmento e arquivos da Captura da Página.
+        c.execute(
+            "INSERT INTO guardado_segmentos (guardado_id, ordem, inicio_s, fim_s, texto, falante) VALUES (1, 1, 761.0, 765.0, 'concordo', 'Falante 2')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO guardado_falantes (guardado_id, rotulo, nome, nome_chave) VALUES (1, 'Falante 2', 'Ana', 'ana')",
+            [],
+        )
+        .unwrap();
+        gravar(
+            &guardados.join("g1").join("captura.txt"),
+            b"TEXTO-DA-PAGINA",
+        );
+        gravar(&guardados.join("g1").join("imagem-01.jpg"), b"JPEGBYTES");
         c.execute(
             "INSERT INTO guardados_fts (texto, guardado_id, origem, inicio_s) VALUES ('a história da vila velha', 1, 'transcricao', 754.2)",
             [],
@@ -535,6 +551,43 @@ fn itens_abrir_e_conteudo_com_range() {
     let gd = http(c.addr, "GET", "/v1/itens/g1", Some(&k), &[], "").json();
     assert_eq!(gd["segmentos"][0]["falante"], "Falante 1");
     assert_eq!(gd["segmentos"][0]["inicioS"], 754.2);
+    assert_eq!(gd["segmentos"][1]["falante"], "Ana");
+    // Anexos: os arquivos da Captura, com ids que abrem em /itens/{id} e em /abrir/conteúdo.
+    let anexos = gd["anexos"].as_array().unwrap();
+    let rotulos: Vec<&str> = anexos
+        .iter()
+        .map(|a| a["rotulo"].as_str().unwrap())
+        .collect();
+    assert_eq!(rotulos, ["Texto da página", "Imagem 01"]);
+    let txt = anexos[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        http(
+            c.addr,
+            "GET",
+            &format!("/v1/itens/{txt}"),
+            Some(&k),
+            &[],
+            ""
+        )
+        .status,
+        200
+    );
+    let ab = http(
+        c.addr,
+        "POST",
+        &format!("/v1/itens/{txt}/abrir"),
+        Some(&k),
+        &[],
+        "",
+    )
+    .json();
+    let conteudo = http(c.addr, "GET", ab["url"].as_str().unwrap(), None, &[], "");
+    assert_eq!(conteudo.corpo, b"TEXTO-DA-PAGINA");
+    // Um id de captura que não existe (ou de Guardado alheio) não abre.
+    assert_eq!(
+        http(c.addr, "GET", "/v1/itens/c1001", Some(&k), &[], "").status,
+        404
+    );
     let ld = http(c.addr, "GET", "/v1/itens/l1", Some(&k), &[], "").json();
     let anexo = ld["anexos"][0]["id"].as_str().unwrap().to_string();
     assert_eq!(

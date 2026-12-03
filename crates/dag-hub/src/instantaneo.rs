@@ -4,8 +4,8 @@
 //! `BibliotecaListar`, `BibliotecaResumo`, `ListarPedidos`, `ListarJobs`); o agente só os junta.
 
 use dag_core::{
-    BibliotecaInfo, EstadoExecucao, EstadoJob, FilaGuardados, GuardadoResumo, JobInfo, PedidoInfo,
-    ResumoBiblioteca, ResumoCatalogo, StatusExecucao, TipoJob,
+    BibliotecaInfo, EstadoExecucao, EstadoJob, FalanteSugeridoPendente, FilaGuardados,
+    GuardadoResumo, JobInfo, PedidoInfo, ResumoBiblioteca, ResumoCatalogo, StatusExecucao, TipoJob,
 };
 
 /// Situação de uma Chave (ADR 0009).
@@ -69,6 +69,8 @@ pub struct GuardadosVistos {
     pub fila: FilaGuardados,
     /// Do mais recente ao mais antigo (a Tela mostra os primeiros).
     pub recentes: Vec<GuardadoResumo>,
+    /// Falantes Sugeridos (por semelhança de voz) esperando o usuário aceitar ou recusar.
+    pub falantes_sugeridos: Vec<FalanteSugeridoPendente>,
 }
 
 impl Instantaneo {

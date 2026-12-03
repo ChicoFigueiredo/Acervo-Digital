@@ -11,6 +11,7 @@ dag-agent.workspace = true
 dag-biblio = { path = "../dag-biblio" }
 dag-biblio-ia = { path = "../dag-biblio-ia" }
 dag-core.workspace = true
+dag-guardados.workspace = true
 dag-hub.workspace = true
 dag-mcp.workspace = true
 dag-platform-linux.workspace = true

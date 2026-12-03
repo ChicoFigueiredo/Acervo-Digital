@@ -3,7 +3,7 @@
 //! aponta uma linha do Catálogo e é dela que sai o caminho. Raiz Privada responde como se o item
 //! não existisse.
 //!
-//! Ids: `a` Arquivo, `l` livro, `g` Guardado, `f` formato de livro, `m` Membro de Contêiner.
+//! Ids: `a` Arquivo, `l` livro, `g` Guardado, `f` formato de livro, `m` Membro de Contêiner, `c` arquivo da Captura da Página de um Guardado.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -219,6 +219,10 @@ pub fn resolver(conn: &Connection, id: &str) -> Rota<(Fonte, Option<u64>)> {
                 None,
             ))
         }
+        'c' => {
+            let (caminho, mime) = arquivo_da_captura(conn, n)?;
+            Ok((Fonte::Arquivo { caminho, mime }, None))
+        }
         'g' => {
             let g = dag_store::guardados::obter(conn, n)?.ok_or_else(ErroRota::nao_encontrado)?;
             if g.estado != dag_core::EstadoGuardado::ComMidia {
@@ -350,6 +354,20 @@ pub fn detalhes(conn: &Connection, id: &str) -> Rota<Value> {
             }))
         }
         'g' => detalhes_guardado(conn, id, n),
+        'c' => {
+            let (caminho, mime) = arquivo_da_captura(conn, n)?;
+            let nome = caminho
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let tamanho = std::fs::metadata(&caminho).map(|m| m.len()).ok();
+            Ok(json!({
+                "tipo": "arquivo", "id": id, "titulo": nome, "mime": mime,
+                "tamanho": tamanho, "linkOriginal": null,
+                "metadados": {"guardado": id_opaco('g', n / 1000), "captura": true},
+                "tags": [], "autor": null, "segmentos": [], "anexos": [],
+            }))
+        }
         _ => Err(ErroRota::nao_encontrado()),
     }
 }
@@ -422,19 +440,117 @@ fn detalhes_livro(conn: &Connection, id: &str, n: i64) -> Rota<Value> {
     }))
 }
 
-/// Rótulo do falante de um segmento. Hoje a Transcrição não identifica falantes: todos os
-/// segmentos saem como "Falante 1". PONTO DE INTEGRAÇÃO (frente dos Falantes, ADR 0015): trocar
-/// por o nome/rótulo gravado por segmento quando a Transcrição passar a guardá-lo.
-fn falante_do_segmento(_guardado: i64, _ordem: usize) -> &'static str {
-    "Falante 1"
+/// Rótulo do falante de um segmento: o nome que o usuário deu, senão "Falante N" da diarização,
+/// senão "Falante 1" (Transcrição ainda sem as vozes separadas).
+fn falante_do_segmento(s: Option<&dag_store::guardados_falantes::SegmentoComFalante>) -> String {
+    s.and_then(|s| {
+        s.nome
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| s.rotulo.clone())
+    })
+    .unwrap_or_else(|| "Falante 1".into())
 }
 
-/// Anexos de um Guardado (ids de item válidos). PONTO DE INTEGRAÇÃO (frente da Captura da
-/// Página, ADR 0015): devolver aqui `{id, rotulo, mime}` da captura (o id precisa abrir em
-/// `/v1/itens/{id}` e `/abrir`; por exemplo um `a<file_id>` da Captura dentro da Pasta dos
-/// Guardados). Hoje não há anexos.
-fn anexos_do_guardado(_conn: &Connection, _guardado: i64) -> Vec<Value> {
-    Vec::new()
+/// Arquivos da Captura da Página que um id `c` nomeia: `(k, nome)`. `k` 1 a 4 são os arquivos
+/// fixos e `100 + NN` é `imagem-NN.<ext>`. O nome nunca vem do cliente: o número aponta esta
+/// tabela, e as fotos são achadas listando a subpasta (só leitura).
+const ARQUIVOS_FIXOS_DA_CAPTURA: [(i64, &str, &str); 4] = [
+    (1, "captura.png", "Captura da página (imagem)"),
+    (2, "captura.html", "Captura da página (HTML)"),
+    (3, "captura.txt", "Texto da página"),
+    (4, "comentarios.txt", "Comentários"),
+];
+
+fn id_de_captura(guardado: i64, k: i64) -> String {
+    id_opaco('c', guardado * 1000 + k)
+}
+
+/// Subpasta do Guardado dentro da Pasta dos Guardados, só se for um nome simples e não privada.
+fn subpasta_do_guardado(conn: &Connection, g: i64) -> Option<PathBuf> {
+    let info = dag_store::guardados::obter(conn, g).ok()??;
+    if info.estado == dag_core::EstadoGuardado::Removido {
+        return None;
+    }
+    let sub = info.pasta?;
+    if sub.is_empty() || sub == "." || sub == ".." || sub.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    let raiz = pasta_dos_guardados(conn).ok()??;
+    let dir = PathBuf::from(raiz).join(sub);
+    (!caminho_privado(conn, dir.as_os_str().as_bytes()).ok()?).then_some(dir)
+}
+
+const EXTENSOES_DE_FOTO: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
+
+/// `imagem-NN.<ext>` (mesma regra da pasta dos Guardados; aqui só para ler).
+fn nome_de_imagem(indice: u32, extensao: &str) -> Option<String> {
+    ((1..=99).contains(&indice) && EXTENSOES_DE_FOTO.contains(&extensao))
+        .then(|| format!("imagem-{indice:02}.{extensao}"))
+}
+
+fn nome_da_foto(nn: i64) -> Option<(String, String)> {
+    let nn = u32::try_from(nn).ok()?;
+    ["jpg", "jpeg", "png", "webp", "gif"]
+        .iter()
+        .find_map(|e| nome_de_imagem(nn, e).map(|n| (n, (*e).to_string())))
+}
+
+/// Anexos de um Guardado: os arquivos da Captura da Página que existem na subpasta (ids `c`,
+/// válidos em `/v1/itens/{id}` e `/abrir`). Só leitura, sempre pela Pasta dos Guardados.
+fn anexos_do_guardado(conn: &Connection, guardado: i64) -> Vec<Value> {
+    let Some(dir) = subpasta_do_guardado(conn, guardado) else {
+        return Vec::new();
+    };
+    let mut v = Vec::new();
+    for (k, nome, rotulo) in ARQUIVOS_FIXOS_DA_CAPTURA {
+        if dir.join(nome).is_file() {
+            v.push(json!({
+                "id": id_de_captura(guardado, k), "rotulo": rotulo,
+                "mime": mime_ou(nome, None),
+            }));
+        }
+    }
+    for nn in 1..=99 {
+        for e in ["jpg", "jpeg", "png", "webp", "gif"] {
+            if let Some(nome) = nome_de_imagem(nn, e)
+                && dir.join(&nome).is_file()
+            {
+                v.push(json!({
+                    "id": id_de_captura(guardado, 100 + i64::from(nn)),
+                    "rotulo": format!("Imagem {nn:02}"),
+                    "mime": mime_ou(&nome, None),
+                }));
+                break;
+            }
+        }
+    }
+    v
+}
+
+/// Nome do arquivo da Captura que o id `c` aponta, se existir.
+fn arquivo_da_captura(conn: &Connection, n: i64) -> Rota<(PathBuf, String)> {
+    let (g, k) = (n / 1000, n % 1000);
+    let dir = subpasta_do_guardado(conn, g).ok_or_else(ErroRota::nao_encontrado)?;
+    let nome = if let Some((_, nome, _)) = ARQUIVOS_FIXOS_DA_CAPTURA.iter().find(|x| x.0 == k) {
+        (*nome).to_string()
+    } else if (101..=199).contains(&k) {
+        let (nome, _) = nome_da_foto(k - 100).ok_or_else(ErroRota::nao_encontrado)?;
+        // A extensão real da foto: procura a que existe.
+        ["jpg", "jpeg", "png", "webp", "gif"]
+            .iter()
+            .filter_map(|e| nome_de_imagem(u32::try_from(k - 100).ok()?, e))
+            .find(|n| dir.join(n).is_file())
+            .unwrap_or(nome)
+    } else {
+        return Err(ErroRota::nao_encontrado());
+    };
+    let caminho = dir.join(&nome);
+    if !caminho.is_file() {
+        return Err(ErroRota::nao_encontrado());
+    }
+    let mime = mime_ou(&nome, None);
+    Ok((caminho, mime))
 }
 
 fn detalhes_guardado(conn: &Connection, id: &str, n: i64) -> Rota<Value> {
@@ -448,13 +564,15 @@ fn detalhes_guardado(conn: &Connection, id: &str, n: i64) -> Rota<Value> {
         return Err(ErroRota::nao_encontrado());
     }
     let segs = dag_store::guardados::segmentos(conn, n)?;
+    let vozes = dag_store::guardados_falantes::segmentos_com_falantes(conn, n)
+        .map_err(|e| ErroRota::novo(500, "INTERNAL", format!("Catálogo: {e}")))?;
     let segmentos: Vec<Value> = segs
         .iter()
         .enumerate()
         .map(|(i, s)| {
             json!({
                 "inicioS": s.inicio_s, "fimS": s.fim_s, "texto": s.texto,
-                "falante": falante_do_segmento(n, i),
+                "falante": falante_do_segmento(vozes.get(i)),
             })
         })
         .collect();

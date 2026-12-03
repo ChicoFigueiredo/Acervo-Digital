@@ -411,6 +411,13 @@ fn vistos() -> GuardadosVistos {
                 &[],
             ),
         ],
+        falantes_sugeridos: vec![dag_core::FalanteSugeridoPendente {
+            guardado_id: 2,
+            titulo: Some("Corrida histórica".into()),
+            rotulo: "Falante 2".into(),
+            nome: "Fulano".into(),
+            similaridade: 0.82,
+        }],
     }
 }
 
@@ -433,6 +440,29 @@ fn tela_guardados_obedece_ao_schema_e_mostra_estado_busca_e_sugestoes() {
     ] {
         assert!(texto.contains(esperado), "falta {esperado}");
     }
+    // Falantes Sugeridos com aceitar e recusar, ligados aos Guardados certos.
+    assert!(texto.contains("Falante 2 pode ser Fulano (82%)"));
+    let acoes: Vec<&serde_json::Value> = t["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"] == "falantes-sugeridos")
+        .flat_map(|c| c["children"].as_array().unwrap())
+        .filter(|c| c["type"] == "action")
+        .collect();
+    assert_eq!(acoes.len(), 2);
+    assert!(
+        acoes
+            .iter()
+            .any(|a| a["actionId"] == dag_hub::ACAO_FALANTE_ACEITAR
+                && a["params"]["guardado"] == 2
+                && a["params"]["falante"] == "Falante 2")
+    );
+    assert!(
+        acoes
+            .iter()
+            .any(|a| a["actionId"] == dag_hub::ACAO_FALANTE_RECUSAR)
+    );
     // Campo de busca com ditado e a Ação certa.
     let busca = &t["components"][0];
     assert_eq!(busca["type"], "search");
@@ -486,6 +516,7 @@ fn tela_guardados_vazia_e_pausada_tambem_vale() {
             ..FilaGuardados::default()
         },
         recentes: vec![],
+        ..GuardadosVistos::default()
     };
     let t = dag_hub::tela::finalizar(dag_hub::tela_guardados::montar(&g), 1, 1_796_000_000);
     assert!(erros_do_schema(&validador(SCHEMA_TELA), &t).is_empty());

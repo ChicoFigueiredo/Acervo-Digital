@@ -446,7 +446,7 @@ fn reprocessar_preenche_os_ja_baixados_e_e_idempotente() {
         .execute("DELETE FROM guardado_hashtags", [])
         .unwrap();
     assert!(db::obter(c.conn(), a).unwrap().unwrap().detalhes.is_none());
-    let fila = db::contar_fila(c.conn(), T0, false, false).unwrap();
+    let fila = db::contar_fila(c.conn(), T0, false, false, false, false).unwrap();
     assert_eq!((fila.metadados_pendentes, fila.prontos_agora), (2, 2));
 
     assert_eq!(s.reprocessar_metadados(100, false, T0 + 5).unwrap(), 2);
@@ -479,7 +479,7 @@ fn reprocessar_preenche_os_ja_baixados_e_e_idempotente() {
         (autores, hashtags, legendas, fts)
     );
     assert_eq!(
-        db::contar_fila(c.conn(), T0, false, false)
+        db::contar_fila(c.conn(), T0, false, false, false, false)
             .unwrap()
             .metadados_pendentes,
         0
@@ -499,7 +499,7 @@ fn info_ausente_ou_ilegivel_nao_trava_o_reprocessamento() {
     assert!(g.detalhes.is_none(), "info ilegível: nada inventado");
     assert_eq!(s.reprocessar_metadados(10, false, T0 + 1).unwrap(), 0);
     assert_eq!(
-        db::contar_fila(c.conn(), T0, false, false)
+        db::contar_fila(c.conn(), T0, false, false, false, false)
             .unwrap()
             .metadados_pendentes,
         0

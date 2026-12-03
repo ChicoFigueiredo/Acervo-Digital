@@ -212,7 +212,7 @@ _Avoid_: lixo, temporário (quando se quer dizer a pasta inteira)
 ### Guardados
 
 **Guardado**:
-Um vídeo ou post da internet que o usuário compartilhou para guardar, com o link de origem, o texto dele, as **Tags**, a mídia baixada e a **Transcrição**. Não é **Arquivo** do acervo nem livro da **Biblioteca**.
+Algo que o usuário compartilhou para guardar: um link (vídeo ou post da internet, com a mídia baixada) ou um arquivo enviado do aparelho (foto, PDF ou vídeo), com o texto dele, as **Tags** e, quando há fala, a **Transcrição**. Não é **Arquivo** do acervo nem livro da **Biblioteca**.
 _Avoid_: utilidade, referência, asset, favorito
 
 **Guardados**:
@@ -236,7 +236,7 @@ O texto falado de um **Guardado**, com o instante de cada trecho, para achar o m
 _Avoid_: legenda, resumo
 
 **Envio**:
-O link que o usuário compartilha pelo Chico Hub para virar **Guardado**, com **Tags** e texto. Fica na **Caixa de Entrada** do Hub, sem prazo, até o DAG gravá-lo e confirmar (ou recusá-lo com um motivo).
+O link ou arquivo que o usuário compartilha pelo Chico Hub para virar **Guardado**, com **Tags** e texto. Fica na **Caixa de Entrada** do Hub, sem prazo, até o DAG gravá-lo e confirmar (ou recusá-lo com um motivo).
 _Avoid_: share, post
 
 **Caixa de Entrada**:

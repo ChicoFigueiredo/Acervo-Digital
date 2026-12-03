@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+dag-acesso = { path = "../dag-acesso" }
 dag-biblio = { path = "../dag-biblio" }
 dag-biblio-ebook = { path = "../dag-biblio-ebook" }
 dag-biblio-ia = { path = "../dag-biblio-ia" }

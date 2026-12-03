@@ -26,7 +26,9 @@ fn manifesto_pede_o_destino_de_envio_dos_guardados() {
         m["requestedCapabilities"],
         serde_json::json!(["share.receive"])
     );
-    assert_eq!(m["minHubVersion"], "0.2.0");
+    assert_eq!(m["minHubVersion"], "0.15.0");
+    assert_eq!(m["minSdkVersion"], "0.9.0");
+    assert_eq!(m["direct"], serde_json::json!({"pairing": true}));
     let alvo = &m["shareTargets"][0];
     assert_eq!(alvo["id"], "guardar");
     assert_eq!(alvo["label"], "Guardar no DAG");

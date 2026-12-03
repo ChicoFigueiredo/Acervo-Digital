@@ -292,6 +292,8 @@ pub fn resumir(r: &Resposta) -> String {
         Resposta::Verificacao { .. } => "Verificação de Integridade concluída.".into(),
         Resposta::Biblioteca { dados } => crate::resumo_biblioteca::resumir_biblioteca(dados),
         Resposta::Guardados { dados } => crate::guardados::resumir_guardados(dados),
+        // O Acesso Direto não tem ferramenta MCP (pareamento é ato do usuário na CLI).
+        Resposta::Acesso { .. } => "Acesso Direto: use `dag acesso` no terminal.".into(),
         Resposta::Erro { codigo, .. } if codigo == "aprovacao_humana_exigida" => {
             crate::resumo_biblioteca::APROVACAO_HUMANA.into()
         }

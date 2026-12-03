@@ -1782,6 +1782,7 @@ pub fn imprimir(r: &Resposta, todos: bool) {
         ),
         Resposta::Biblioteca { dados } => print!("{}", crate::saida_biblioteca::texto(dados)),
         Resposta::Guardados { dados } => print!("{}", crate::guardados::texto(dados)),
+        Resposta::Acesso { dados } => print!("{}", crate::acesso::texto(dados)),
         Resposta::Erro { codigo, mensagem } => {
             eprintln!("erro: {mensagem}");
             if let Some(dica) = crate::saida_biblioteca::dica_de_erro(codigo) {

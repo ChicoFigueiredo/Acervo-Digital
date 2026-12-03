@@ -369,6 +369,7 @@ impl RespostaAcao {
 fn atender_acao(f: &dyn FonteHub, hub: &Hub, a: &AcaoHub) -> RespostaAcao {
     match a.acao.as_str() {
         ACAO_BUSCAR => buscar(f, a),
+        dag_hub::ACAO_ACERVO_BUSCAR => buscar_acervo(f, a),
         ACAO_TAG_ACEITAR | ACAO_TAG_RECUSAR => decidir_tag(f, hub, a),
         outra => RespostaAcao::erro(format!("Ação desconhecida: {outra}")),
     }
@@ -398,6 +399,36 @@ fn buscar(f: &dyn FonteHub, a: &AcaoHub) -> RespostaAcao {
             }
         }
         Some(Err(e)) => RespostaAcao::erro(format!("Busca falhou: {e}")),
+        _ => RespostaAcao::erro("Busca indisponível agora."),
+    }
+}
+
+/// `acervo.buscar`: a Busca do Acervo pelo Gateway (reserva de quem está sem Tailscale).
+fn buscar_acervo(f: &dyn FonteHub, a: &AcaoHub) -> RespostaAcao {
+    let Some(termo) = a.texto("query").map(str::trim).filter(|t| !t.is_empty()) else {
+        return RespostaAcao::erro("Digite ou dite o que buscar.");
+    };
+    let r = f.consultar(Comando::Acesso {
+        acao: dag_core::AcaoAcesso::Buscar {
+            termo: termo.to_string(),
+            limite: Some(dag_hub::tela_guardados::MAX_RESULTADOS as u32),
+        },
+    });
+    match r {
+        Some(Resposta::Acesso {
+            dados: dag_core::DadosAcesso::Busca { achados },
+        }) => RespostaAcao {
+            ok: true,
+            mensagem: match achados.len() {
+                0 => "Nada encontrado.".into(),
+                1 => "1 resultado.".into(),
+                n => format!("{n} resultados."),
+            },
+            tela: Some(dag_hub::tela_acervo::tela_busca(termo, &achados)),
+        },
+        Some(Resposta::Erro { mensagem, .. }) => {
+            RespostaAcao::erro(format!("Busca falhou: {mensagem}"))
+        }
         _ => RespostaAcao::erro("Busca indisponível agora."),
     }
 }

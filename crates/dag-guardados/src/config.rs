@@ -40,6 +40,29 @@ pub struct Config {
     pub timeout_transcricao_s: u64,
     /// Tentativas da Transcrição antes de desistir.
     pub max_tentativas_transcricao: u32,
+    /// Binário do `pdftotext` (poppler), que extrai o texto dos PDFs enviados pelo Hub.
+    pub pdftotext: String,
+    /// Base do serviço de diarização (separação de vozes), ver `deploy/diarizacao/`. `None` = o
+    /// estágio dos Falantes fica parado, sem erro.
+    pub diarizacao_url: Option<String>,
+    /// Similaridade mínima (cosseno, 0 a 1) entre a voz de um Falante sem nome e a de um nomeado
+    /// para propor um Falante Sugerido.
+    pub diarizacao_limiar: f64,
+    pub timeout_diarizacao_s: u64,
+    /// Tentativas dos Falantes antes de desistir.
+    pub max_tentativas_falantes: u32,
+    /// Captura da Página ligada (precisa de Chrome; sem ele o estágio fica pendente, sem erro).
+    pub captura: bool,
+    /// Perfil do Chrome do DAG (fora da Pasta dos Guardados: guarda o login). `None` = o padrão
+    /// em `$XDG_DATA_HOME/dag/navegador` (ou `~/.local/share/dag/navegador`).
+    pub navegador_perfil: Option<String>,
+    /// Chrome ou Chromium (nome ou caminho); `None` = procura nos lugares de sempre.
+    pub chrome: Option<String>,
+    /// Abre o Chrome sem o sandbox. Só para máquina sem *user namespaces*.
+    pub chrome_sem_sandbox: bool,
+    pub timeout_captura_s: u64,
+    /// Tentativas da Captura antes de desistir (a lista `backoff_s` dá as esperas).
+    pub max_tentativas_captura: u32,
 }
 
 impl Default for Config {
@@ -58,6 +81,17 @@ impl Default for Config {
             timeout_download_s: 4 * 3600,
             timeout_transcricao_s: 2 * 3600,
             max_tentativas_transcricao: 3,
+            pdftotext: "pdftotext".into(),
+            diarizacao_url: None,
+            diarizacao_limiar: 0.70,
+            timeout_diarizacao_s: 2 * 3600,
+            max_tentativas_falantes: 3,
+            captura: true,
+            navegador_perfil: None,
+            chrome: None,
+            chrome_sem_sandbox: false,
+            timeout_captura_s: 120,
+            max_tentativas_captura: 4,
         }
     }
 }
@@ -129,13 +163,50 @@ impl Config {
         {
             return inv("transcricao_url deve começar com http:// (serviço local, sem TLS)");
         }
+        if let Some(u) = &self.diarizacao_url
+            && !u.starts_with("http://")
+        {
+            return inv("diarizacao_url deve começar com http:// (serviço local, sem TLS)");
+        }
+        if !(self.diarizacao_limiar > 0.0 && self.diarizacao_limiar <= 1.0) {
+            return inv("diarizacao_limiar deve ficar entre 0 (exclusive) e 1");
+        }
+        if let Some(p) = &self.navegador_perfil
+            && !std::path::Path::new(p).is_absolute()
+        {
+            return inv("navegador_perfil deve ser um caminho absoluto");
+        }
+        if matches!(&self.chrome, Some(c) if c.trim().is_empty()) {
+            return inv("chrome não pode ser vazio (use null para procurar sozinho)");
+        }
+        if self.timeout_diarizacao_s == 0 || self.timeout_captura_s == 0 {
+            return inv("os tempos limite devem ser maiores que zero");
+        }
         if !(144..=2160).contains(&self.altura_maxima) {
             return inv("altura_maxima deve ficar entre 144 e 2160");
+        }
+        if self.pdftotext.trim().is_empty() {
+            return inv("o binário do pdftotext não pode ser vazio");
         }
         if self.timeout_download_s == 0 || self.timeout_transcricao_s == 0 {
             return inv("os tempos limite devem ser maiores que zero");
         }
         Ok(())
+    }
+
+    /// O perfil do Chrome do DAG: o configurado ou o padrão. `None` sem `HOME`.
+    #[must_use]
+    pub fn perfil_do_navegador(&self) -> Option<std::path::PathBuf> {
+        if let Some(p) = &self.navegador_perfil {
+            return Some(std::path::PathBuf::from(p));
+        }
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
+            })?;
+        Some(base.join("dag/navegador"))
     }
 
     /// Visão pública (nenhum segredo vive na configuração).
@@ -154,6 +225,14 @@ impl Config {
             altura_maxima: self.altura_maxima,
             backoff_s: self.backoff_s.clone(),
             pausada,
+            diarizacao_url: self.diarizacao_url.clone(),
+            diarizacao_limiar: self.diarizacao_limiar,
+            captura: self.captura,
+            navegador_perfil: self
+                .perfil_do_navegador()
+                .map(|p| p.to_string_lossy().into_owned()),
+            chrome: self.chrome.clone(),
+            chrome_sem_sandbox: self.chrome_sem_sandbox,
         }
     }
 }
@@ -181,6 +260,13 @@ mod testes {
         assert!(c.aplicar(&json!({"inventada": 1})).is_err());
         assert!(c.aplicar(&json!({"transcricao_url": "ftp://x"})).is_err());
         assert!(c.aplicar(&json!({"altura_maxima": 10})).is_err());
+        assert!(c.aplicar(&json!({"diarizacao_url": "https://x"})).is_err());
+        assert!(c.aplicar(&json!({"diarizacao_limiar": 0.0})).is_err());
+        assert!(c.aplicar(&json!({"diarizacao_limiar": 1.5})).is_err());
+        assert!(c.aplicar(&json!({"navegador_perfil": "relativo"})).is_err());
+        c.aplicar(&json!({"diarizacao_url": "http://127.0.0.1:8001", "diarizacao_limiar": 0.8}))
+            .unwrap();
+        assert_eq!(c.diarizacao_limiar, 0.8);
         assert_eq!(
             c.pasta.as_deref(),
             Some("/dados/guardados"),

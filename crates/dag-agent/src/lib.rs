@@ -13,6 +13,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod abertura;
+mod acesso;
 mod agente;
 pub mod autopausa;
 mod biblioteca;

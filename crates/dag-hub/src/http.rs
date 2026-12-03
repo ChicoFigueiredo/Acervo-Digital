@@ -1,6 +1,7 @@
 //! Transporte HTTP de saída (ureq, síncrono). Só `status` e corpo texto saem daqui; cabeçalhos
 //! de autorização nunca são registrados.
 
+use std::io::Read;
 use std::time::Duration;
 
 use crate::erro::{ErroHub, Resultado};
@@ -90,6 +91,73 @@ impl Http {
             status,
             corpo,
             retry_after,
+        })
+    }
+}
+
+/// Resposta cujo corpo vem em fluxo (arquivo grande). Com status de erro, o corpo já foi lido
+/// (curto) para `corpo_erro` e o `leitor` fica vazio.
+pub(crate) struct RespostaFluxo {
+    pub status: u16,
+    /// Cabeçalho `Content-Range`, se o Gateway respondeu parcialmente.
+    pub content_range: Option<String>,
+    pub retry_after: Option<u64>,
+    pub corpo_erro: String,
+    pub leitor: Box<dyn Read + Send>,
+}
+
+impl std::fmt::Debug for RespostaFluxo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RespostaFluxo")
+            .field("status", &self.status)
+            .field("content_range", &self.content_range)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Http {
+    /// `GET` com o corpo em fluxo, sem carregá-lo na memória.
+    pub(crate) fn obter_em_fluxo(
+        &self,
+        url: &str,
+        cabecalhos: &[(&str, &str)],
+    ) -> Resultado<RespostaFluxo> {
+        let mut r = self.agente.get(url);
+        for (k, v) in cabecalhos {
+            r = r.header(*k, *v);
+        }
+        let resp = r.call().map_err(|e| mapear(&e))?;
+        let status = resp.status().as_u16();
+        let cabecalho = |nome: &str| {
+            resp.headers()
+                .get(nome)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let content_range = cabecalho("content-range");
+        let retry_after = cabecalho("retry-after").and_then(|v| v.trim().parse::<u64>().ok());
+        let mut corpo = resp.into_body();
+        if (200..300).contains(&status) {
+            let leitor = corpo.into_with_config().limit(u64::MAX).reader();
+            return Ok(RespostaFluxo {
+                status,
+                content_range,
+                retry_after,
+                corpo_erro: String::new(),
+                leitor: Box::new(leitor),
+            });
+        }
+        let corpo_erro = corpo
+            .with_config()
+            .limit(LIMITE_RESPOSTA)
+            .read_to_string()
+            .unwrap_or_default();
+        Ok(RespostaFluxo {
+            status,
+            content_range,
+            retry_after,
+            corpo_erro,
+            leitor: Box::new(std::io::empty()),
         })
     }
 }

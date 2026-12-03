@@ -18,6 +18,7 @@ mod http;
 pub mod hub;
 pub mod instantaneo;
 pub mod tela;
+pub mod tela_acervo;
 pub mod tela_guardados;
 pub mod token;
 mod util;
@@ -37,5 +38,9 @@ pub use global::{desregistrar, desregistrar_se, publicar_alerta, registrar, reso
 pub use hub::{Cadencia, Efeito, EstadoHub, Hub, ResultadoCiclo, ler_estado};
 pub use instantaneo::{EstadoChave, GuardadosVistos, Instantaneo, SituacaoChave, jobs_trabalhando};
 pub use tela::{TELA_VISAO_GERAL, montar as montar_tela};
-pub use tela_guardados::{ACAO_BUSCAR, ACAO_TAG_ACEITAR, ACAO_TAG_RECUSAR, TELA_GUARDADOS};
+pub use tela_acervo::ACAO_ACERVO_BUSCAR;
+pub use tela_guardados::{
+    ACAO_BUSCAR, ACAO_FALANTE_ACEITAR, ACAO_FALANTE_NOMEAR, ACAO_FALANTE_RECUSAR, ACAO_TAG_ACEITAR,
+    ACAO_TAG_RECUSAR, TELA_GUARDADOS,
+};
 pub use util::{iso_utc, unix_de_iso};

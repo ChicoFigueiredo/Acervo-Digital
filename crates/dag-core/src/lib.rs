@@ -5,6 +5,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+pub mod acesso;
 pub mod biblioteca;
 pub mod chaves;
 pub mod classificacao;
@@ -28,6 +29,10 @@ pub mod reconciliacao;
 pub mod regras;
 pub mod tipos;
 
+pub use acesso::{
+    AcaoAcesso, AchadoAcervo, AparelhoInfo, ConfigAcessoInfo, DadosAcesso, PORTA_PADRAO,
+    ProgressoIndice, RaizPrivadaInfo, TipoAchado,
+};
 pub use biblioteca::{
     AcaoRevisao, AlertaInfo, AlvoRevisao, AprovacaoHumana, BibliotecaInfo, CampoInfo,
     CampoLadoALado, ConfigBiblioteca, ConfigHomologacao, ConfigIaBiblioteca, ConfigOcrBiblioteca,
@@ -72,9 +77,11 @@ pub use duplicados::{
     ResumoDuplicados, ResumoHash, ResumoVerificacao, TipoRelatorio,
 };
 pub use guardados::{
-    AcaoGuardados, AchadoBusca, AlertaGuardados, CausaFalha, ConfigGuardadosInfo, DadosGuardados,
-    EstadoGuardado, EstadoTranscricao, FilaGuardados, GuardadoInfo, GuardadoResumo, OrigemAchado,
-    ResumoProcessamentoGuardados,
+    AcaoGuardados, AchadoBusca, AlertaGuardados, ArquivoGuardado, AutorInfo, CapturaInfo,
+    CausaFalha, ConfigGuardadosInfo, DadosGuardados, DetalhesPlataforma, EnvioDeArquivo,
+    EstadoExtracao, EstadoGuardado, EstadoTranscricao, FalanteInfo, FalanteSugeridoPendente,
+    FilaGuardados, GuardadoInfo, GuardadoResumo, LegendaInfo, OrigemAchado,
+    ResumoProcessamentoGuardados, SugestaoDeFalante,
 };
 pub use hash::{HashCompleto, HashInvalido};
 pub use ids::{ArquivoId, DispositivoId, ExecucaoId, GrupoId, MarcacaoId, PastaId, VolumeId};

@@ -5,16 +5,17 @@
   "version": "0.2.0",
   "type": "declarative",
   "homeScreen": "visao-geral",
-  "minHubVersion": "0.2.0",
-  "minSdkVersion": "0.2.0",
+  "minHubVersion": "0.15.0",
+  "minSdkVersion": "0.9.0",
   "requestedCapabilities": ["share.receive"],
   "shareTargets": [
     {
       "id": "guardar",
       "label": "Guardar no DAG",
-      "accepts": ["url"],
+      "accepts": ["url", "image", "pdf", "video"],
       "tagsSource": true
     }
   ],
+  "direct": { "pairing": true },
   "enabled": true
 }

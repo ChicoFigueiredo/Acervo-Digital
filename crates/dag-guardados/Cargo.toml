@@ -12,9 +12,14 @@ dag-core.workspace = true
 dag-store.workspace = true
 dag-biblio-ia = { path = "../dag-biblio-ia" }
 rusqlite.workspace = true
+# Captura da Página (ADR 0015): Chrome por CDP com perfil próprio; a política é injetada aqui.
+bancada-navegador.workspace = true
+# Decodifica imagens e capturas que o Chrome entrega em base64 (CDP).
+base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+sha2.workspace = true
 # Pasta privada (0700) e arquivo 0600 dos cookies entregues ao yt-dlp; apagados ao soltar.
 tempfile.workspace = true
 # Mesmo cliente HTTP síncrono, sem TLS, do dag-biblio-ia: o serviço de Transcrição é local.
@@ -22,3 +27,7 @@ ureq = { version = "=3.5.2", default-features = false }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# O navegador falso dos testes da Captura da Página.
+bancada-navegador = { workspace = true, features = ["testes"] }

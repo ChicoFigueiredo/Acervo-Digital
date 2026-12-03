@@ -24,6 +24,8 @@ pub fn montar(inst: &Instantaneo) -> Value {
     if let Some(s) = secao_progresso(inst) {
         componentes.push(s);
     }
+    // Busca do Acervo (ADR 0014): logo depois do progresso.
+    componentes.push(crate::tela_acervo::campo_busca());
     componentes.extend([
         secao_biblioteca(inst),
         secao_catalogo(inst),

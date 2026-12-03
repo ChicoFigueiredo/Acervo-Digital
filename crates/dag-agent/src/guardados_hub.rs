@@ -19,8 +19,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dag_core::{AcaoGuardados, Comando, DadosGuardados, FilaGuardados, Resposta};
+use dag_guardados::{ErroGuardados, PastaDosGuardados, gravar_arquivo_do_envio};
 use dag_hub::alertas_guardados::{PREFIXO_COOKIE, alerta_de_cookie, chave_cookie};
-use dag_hub::tela_guardados::{ACAO_BUSCAR, ACAO_TAG_ACEITAR, ACAO_TAG_RECUSAR, tela_busca};
+use dag_hub::tela_guardados::{
+    ACAO_BUSCAR, ACAO_FALANTE_ACEITAR, ACAO_FALANTE_NOMEAR, ACAO_FALANTE_RECUSAR, ACAO_TAG_ACEITAR,
+    ACAO_TAG_RECUSAR, tela_busca,
+};
 use dag_hub::{AcaoHub, Efeito, EnvioHub, ErroHub, Hub};
 
 use crate::hub::FonteHub;
@@ -238,6 +242,13 @@ fn tratar_envio(
             tags: e.tags,
             origem_texto: e.origem_texto,
             compartilhado_em: e.compartilhado_em,
+            arquivo: e.arquivo.map(|arquivo| {
+                Box::new(dag_core::EnvioDeArquivo {
+                    arquivo,
+                    ocr_texto: e.ocr_texto,
+                    capturado_em: e.capturado_em,
+                })
+            }),
         },
     });
     let cliente = hub
@@ -246,8 +257,21 @@ fn tratar_envio(
         .ok_or_else(|| ErroHub::NaoConfigurado.to_string())?;
     match r {
         Resposta::Guardados {
-            dados: DadosGuardados::Recebido { .. },
+            dados:
+                DadosGuardados::Recebido {
+                    id,
+                    arquivo_pendente,
+                    subpasta,
+                    pasta_raiz,
+                    ..
+                },
         } => {
+            // Envio de arquivo: os bytes vêm do Gateway, em fluxo e fora do escritor, direto para
+            // a subpasta do Guardado (pela porta `pasta.rs`), e só depois do SHA-256 conferido o
+            // Catálogo registra o arquivo.
+            if arquivo_pendente {
+                baixar_e_registrar(f, &cliente, envio, id, subpasta, pasta_raiz)?;
+            }
             // Gravado no Catálogo: agora sim.
             cliente
                 .confirmar_envio(&envio.share_id)
@@ -262,6 +286,43 @@ fn tratar_envio(
             .map_err(|e| format!("rejeitar o envio: {e}")),
         outra => Err(format!(
             "envio {} não gravado ({}); fica na Caixa para a próxima entrega",
+            envio.share_id,
+            resposta_de_guardados(outra).err().unwrap_or_default()
+        )),
+    }
+}
+
+/// Baixa o arquivo do Envio para a subpasta do Guardado e o registra no Catálogo. Falha deixa o
+/// Envio sem ack: o que já foi gravado fica em `.arquivo.parcial` e a reentrega (lease de 5 min)
+/// retoma de onde parou.
+fn baixar_e_registrar(
+    f: &dyn FonteHub,
+    cliente: &dag_hub::ClienteHub,
+    envio: &EnvioHub,
+    id: i64,
+    subpasta: Option<String>,
+    pasta_raiz: Option<String>,
+) -> Result<(), String> {
+    let (Some(arq), Some(sub), Some(raiz)) = (&envio.arquivo, subpasta, pasta_raiz) else {
+        return Err("o Guardado de arquivo voltou sem pasta ou sem arquivo".into());
+    };
+    let pasta = PastaDosGuardados::abrir(std::path::Path::new(&raiz))
+        .map_err(|e| format!("abrir a Pasta dos Guardados: {e}"))?;
+    let nome = gravar_arquivo_do_envio(&pasta, &sub, arq, |destino| {
+        cliente
+            .baixar_arquivo(&envio.share_id, destino)
+            .map_err(|e| ErroGuardados::Fonte(e.to_string()))
+    })
+    .map_err(|e| format!("baixar o arquivo do envio {}: {e}", envio.share_id))?;
+    match f.executar(Comando::Guardados {
+        acao: AcaoGuardados::ArquivoRecebido {
+            id,
+            nome_gravado: nome,
+        },
+    }) {
+        Resposta::Guardados { .. } => Ok(()),
+        outra => Err(format!(
+            "registrar o arquivo do envio {}: {}",
             envio.share_id,
             resposta_de_guardados(outra).err().unwrap_or_default()
         )),
@@ -369,7 +430,11 @@ impl RespostaAcao {
 fn atender_acao(f: &dyn FonteHub, hub: &Hub, a: &AcaoHub) -> RespostaAcao {
     match a.acao.as_str() {
         ACAO_BUSCAR => buscar(f, a),
+        dag_hub::ACAO_ACERVO_BUSCAR => buscar_acervo(f, a),
         ACAO_TAG_ACEITAR | ACAO_TAG_RECUSAR => decidir_tag(f, hub, a),
+        ACAO_FALANTE_NOMEAR | ACAO_FALANTE_ACEITAR | ACAO_FALANTE_RECUSAR => {
+            decidir_falante(f, hub, a)
+        }
         outra => RespostaAcao::erro(format!("Ação desconhecida: {outra}")),
     }
 }
@@ -402,6 +467,36 @@ fn buscar(f: &dyn FonteHub, a: &AcaoHub) -> RespostaAcao {
     }
 }
 
+/// `acervo.buscar`: a Busca do Acervo pelo Gateway (reserva de quem está sem Tailscale).
+fn buscar_acervo(f: &dyn FonteHub, a: &AcaoHub) -> RespostaAcao {
+    let Some(termo) = a.texto("query").map(str::trim).filter(|t| !t.is_empty()) else {
+        return RespostaAcao::erro("Digite ou dite o que buscar.");
+    };
+    let r = f.consultar(Comando::Acesso {
+        acao: dag_core::AcaoAcesso::Buscar {
+            termo: termo.to_string(),
+            limite: Some(dag_hub::tela_guardados::MAX_RESULTADOS as u32),
+        },
+    });
+    match r {
+        Some(Resposta::Acesso {
+            dados: dag_core::DadosAcesso::Busca { achados },
+        }) => RespostaAcao {
+            ok: true,
+            mensagem: match achados.len() {
+                0 => "Nada encontrado.".into(),
+                1 => "1 resultado.".into(),
+                n => format!("{n} resultados."),
+            },
+            tela: Some(dag_hub::tela_acervo::tela_busca(termo, &achados)),
+        },
+        Some(Resposta::Erro { mensagem, .. }) => {
+            RespostaAcao::erro(format!("Busca falhou: {mensagem}"))
+        }
+        _ => RespostaAcao::erro("Busca indisponível agora."),
+    }
+}
+
 fn decidir_tag(f: &dyn FonteHub, hub: &Hub, a: &AcaoHub) -> RespostaAcao {
     let Some(id) = a.inteiro("guardado") else {
         return RespostaAcao::erro("Falta o Guardado.");
@@ -422,6 +517,51 @@ fn decidir_tag(f: &dyn FonteHub, hub: &Hub, a: &AcaoHub) -> RespostaAcao {
             RespostaAcao::ok(mensagem)
         }
         Ok(_) => RespostaAcao::ok(if aceitar { "Aceita." } else { "Recusada." }),
+        Err(e) => RespostaAcao::erro(e),
+    }
+}
+
+/// Nomear, aceitar ou recusar um Falante (ADR 0015). O nome de `nomear` vem do campo de texto da
+/// Ação (`nome`, ou `query` quando é o campo de busca/ditado).
+fn decidir_falante(f: &dyn FonteHub, hub: &Hub, a: &AcaoHub) -> RespostaAcao {
+    let Some(id) = a.inteiro("guardado") else {
+        return RespostaAcao::erro("Falta o Guardado.");
+    };
+    let rotulo = a.texto("falante").map(str::trim).filter(|t| !t.is_empty());
+    let nome = a
+        .texto("nome")
+        .or_else(|| a.texto("query"))
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let rotulos: Vec<String> = rotulo.map(|r| vec![r.to_string()]).unwrap_or_default();
+    let acao = match a.acao.as_str() {
+        ACAO_FALANTE_NOMEAR => {
+            let (Some(rotulo), Some(nome)) = (rotulo, nome) else {
+                return RespostaAcao::erro("Diga qual Falante e o nome dele.");
+            };
+            AcaoGuardados::FalantesNomear {
+                id,
+                rotulo: rotulo.to_string(),
+                nome: nome.to_string(),
+            }
+        }
+        ACAO_FALANTE_ACEITAR => AcaoGuardados::FalantesAceitar {
+            id,
+            rotulos,
+            nome: nome.map(str::to_string),
+        },
+        _ => AcaoGuardados::FalantesRecusar {
+            id,
+            rotulos,
+            nome: nome.map(str::to_string),
+        },
+    };
+    match resposta_de_guardados(f.executar(Comando::Guardados { acao })) {
+        Ok(DadosGuardados::Ok { mensagem }) => {
+            hub.forcar_coleta();
+            RespostaAcao::ok(mensagem)
+        }
+        Ok(_) => RespostaAcao::ok("Feito."),
         Err(e) => RespostaAcao::erro(e),
     }
 }
@@ -484,6 +624,11 @@ fn processar(f: &dyn FonteHub) -> Result<bool, String> {
                 + r.falhas_transcricao
                 + r.tags_sugeridas
                 + r.recuperados
+                + r.falantes_separados
+                + r.falhas_falantes
+                + r.falantes_sugeridos
+                + r.capturas
+                + r.falhas_captura
                 > 0),
         _ => Ok(false),
     }

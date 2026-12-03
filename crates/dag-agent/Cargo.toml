@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+dag-acesso = { path = "../dag-acesso" }
 dag-biblio = { path = "../dag-biblio" }
 dag-biblio-ebook = { path = "../dag-biblio-ebook" }
 dag-biblio-ia = { path = "../dag-biblio-ia" }
@@ -32,6 +33,7 @@ blake3.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+sha2.workspace = true
 bancada-segredos = { workspace = true, features = ["testes"] }
 zip.workspace = true
 dag-imagens.workspace = true

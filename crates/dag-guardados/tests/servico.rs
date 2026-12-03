@@ -1003,6 +1003,7 @@ fn ingerir_confirma_o_que_gravou_e_nao_trava_em_link_ruim() {
         tags: vec!["ig".into()],
         origem_texto: Some(if id == "e1" { "voice_device" } else { "typed" }.into()),
         compartilhado_em: Some(1_796_000_000),
+        ..Envio::default()
     };
     let mut fonte = FonteEmMemoria::novo(vec![
         envio("e1", "https://youtu.be/i1"),
@@ -1045,6 +1046,7 @@ fn receber_e_idempotente_por_envio() {
         tags: vec!["F1".into()],
         origem_texto: Some("voice_service".into()),
         compartilhado_em: Some(1_796_000_000),
+        ..Envio::default()
     };
     let a = s.receber(&e, T0).unwrap();
     assert!(a.novo && !a.ja_recebido);

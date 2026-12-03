@@ -15,6 +15,7 @@ pub mod chaves;
 pub mod confirmacao;
 pub mod cores;
 pub mod formato;
+pub mod guardados;
 pub mod icones;
 pub mod janela;
 pub mod leitor;

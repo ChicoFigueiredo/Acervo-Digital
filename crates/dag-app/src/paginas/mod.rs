@@ -9,6 +9,7 @@ pub mod divisor;
 pub mod duplicados;
 pub mod explorador;
 pub mod fila;
+pub mod guardados;
 pub mod inicio;
 pub mod lixeira;
 pub mod monitoramento;
@@ -121,7 +122,7 @@ impl DefPagina {
 }
 
 /// Todas as páginas, na ordem das abas do Ribbon.
-pub fn todas() -> [&'static DefPagina; 10] {
+pub fn todas() -> [&'static DefPagina; 11] {
     [
         &inicio::PAGINA,
         &discos::PAGINA,
@@ -130,6 +131,7 @@ pub fn todas() -> [&'static DefPagina; 10] {
         &analise::PAGINA,
         &duplicados::PAGINA,
         &lixeira::PAGINA,
+        &guardados::PAGINA,
         &fila::PAGINA,
         &monitoramento::PAGINA,
         &configuracoes::PAGINA,

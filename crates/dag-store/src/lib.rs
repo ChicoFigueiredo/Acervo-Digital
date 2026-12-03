@@ -4,6 +4,8 @@
 //!
 //! O worker é o único escritor; a GUI e a CLI leem pela conexão de leitura (WAL).
 
+pub mod acervo;
+pub mod acesso;
 pub mod biblioteca;
 pub mod confianca;
 pub mod configuracao;
@@ -13,6 +15,8 @@ pub mod duplicados;
 pub mod erros;
 pub mod espera;
 pub mod guardados;
+pub mod guardados_arquivo;
+pub mod guardados_falantes;
 pub mod hashes;
 pub mod inventario;
 pub mod lixeira;
@@ -99,8 +103,20 @@ pub const MIGRACOES: &[Migracao] = &[
         include_str!("../migrations/0018_guardados_envios.sql"),
     ),
     Migracao::sql(
-        "Índice em scan_queue(directory_id): renomeação de pasta e cascata da FK não varrem a fila inteira",
-        include_str!("../migrations/0019_indice_fila_diretorio.sql"),
+        "Acesso Direto (ADR 0014): Aparelhos Pareados, Raízes Privadas e índice da Busca do Acervo",
+        include_str!("../migrations/0019_acesso.sql"),
+    ),
+    Migracao::sql(
+        "Guardado de arquivo e metadados completos da plataforma (ADR 0017): Autores, hashtags, legendas, contagens, texto de PDF",
+        include_str!("../migrations/0020_guardados_arquivo_e_metadados.sql"),
+    ),
+    Migracao::sql(
+        "Falantes (diarização, nomes e embeddings) e Captura da Página dos Guardados (ADR 0015)",
+        include_str!("../migrations/0021_falantes_e_captura.sql"),
+    ),
+    Migracao::sql(
+        "Repara a colisão das duas 0019: índice em scan_queue(directory_id) e objetos do Acesso Direto, sem efeito onde já existem",
+        include_str!("../migrations/0022_reparo_colisao_0019.sql"),
     ),
 ];
 

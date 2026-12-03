@@ -4,6 +4,7 @@
 //!
 //! Códigos de saída: 0 ok; 1 erro; 2 ainda não implementado; 130 varredura cancelada (Ctrl-C).
 
+mod acesso;
 mod biblioteca;
 mod escrita;
 mod guardados;
@@ -598,6 +599,9 @@ enum Sub {
     /// Guardados: vídeos e posts da internet com Tags e Transcrição pesquisável
     #[command(subcommand)]
     Guardados(guardados::Guardados),
+    /// Acesso Direto do app do Chico Hub pela Tailscale: parear aparelhos, Raízes Privadas, busca
+    #[command(subcommand)]
+    Acesso(acesso::Acesso),
     /// Modelos de IA local: perfis e benchmark (não usa o agente)
     #[command(subcommand)]
     Modelos(modelos::Modelos),
@@ -1131,6 +1135,7 @@ fn montar(sub: Sub) -> Option<Comando> {
         | Sub::Desktop(_)
         | Sub::Biblioteca(_)
         | Sub::Guardados(_)
+        | Sub::Acesso(_)
         | Sub::Modelos(_)
         | Sub::Hub(_) => return None,
     })
@@ -1208,6 +1213,8 @@ fn executar(cli: Cli) -> Execucao {
         _ => None,
     };
     let mut fluxo = biblioteca::Fluxo::Simples;
+    // `dag guardados navegador login`: o Chrome abre aqui, na sessão de quem digitou.
+    let mut login_no_navegador: Option<String> = None;
     let comando = match cli.comando {
         Sub::Biblioteca(b) => match biblioteca::preparar(b, saida::agora_s()) {
             Ok((c, f)) => {
@@ -1216,10 +1223,14 @@ fn executar(cli: Cli) -> Execucao {
             }
             Err(e) => return sem(*e),
         },
-        Sub::Guardados(g) => match guardados::preparar(g) {
-            Ok(c) => c,
-            Err(e) => return sem(*e),
-        },
+        Sub::Acesso(a) => acesso::preparar(a),
+        Sub::Guardados(g) => {
+            login_no_navegador = guardados::pedido_de_login(&g);
+            match guardados::preparar(g) {
+                Ok(c) => c,
+                Err(e) => return sem(*e),
+            }
+        }
         outro => match montar(outro) {
             Some(c) => c,
             None => {
@@ -1262,6 +1273,21 @@ fn executar(cli: Cli) -> Execucao {
         Err(e) => return sem(e.para_resposta()),
     };
     instalar_ctrl_c(conexao.cancelador());
+    if let Some(plataforma) = login_no_navegador {
+        let mut enviar = |c: Comando| match conexao.enviar(
+            Pedido {
+                autor: Autor::Cli,
+                comando: c,
+            },
+            &mut |_| {},
+        ) {
+            Ok(r) => r,
+            Err(e) => e.para_resposta(),
+        };
+        return sem(guardados::fluxo_login(&plataforma, &mut enviar, &mut |m| {
+            eprintln!("{m}")
+        }));
+    }
     // Fluxos de vários passos da curadoria (homologação com confirmação dupla, conjunto ouro).
     match fluxo {
         biblioteca::Fluxo::Simples => {}
@@ -1433,6 +1459,8 @@ fn rodar_agente(
     let socket = socket.unwrap_or_else(caminho_socket_padrao);
     let mut cfg = ConfigServidor::novo(caminho, socket);
     cfg.politica_atualizacao = ao_atualizar;
+    // Acesso Direto (ADR 0014): ligado, a menos que DAG_SEM_ACESSO=1 (testes) ou a configuração o desligue.
+    cfg.acesso = std::env::var_os("DAG_SEM_ACESSO").is_none_or(|v| v != "1");
     // Ajuste fino da vigia do executável (testes): DAG_VIGIA_EXE_MS e DAG_ESTABILIDADE_EXE_MS.
     let ms = |var: &str| {
         std::env::var(var)

@@ -23,6 +23,7 @@ dag-scanner = { path = "crates/dag-scanner" }
 dag-store = { path = "crates/dag-store" }
 # Bancada fixada em commit (decisão do grilling de 23/11/2026). Atualizar = trocar o rev.
 bancada-armazem = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "ae735f9" }
+bancada-navegador = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "ae735f9" }
 bancada-casca = { git = "https://github.com/ChicoFigueiredo/bancada", rev = "ae735f9" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -33,6 +34,8 @@ tempfile = "3"
 rustix = { version = "1", features = ["fs", "event", "net", "process"] }
 ctrlc = { version = "3", features = ["termination"] }
 blake3 = "1"
+# SHA-256 dos arquivos enviados pelo Hub (o Gateway confere por SHA-256; o DAG também).
+sha2 = "0.11"
 # Leitura de Contêineres (ADR 0006): tudo Rust puro, só leitura em fluxo. Versões fixadas.
 zip = { version = "9.8.2", default-features = false, features = ["aes-crypto", "bzip2", "deflate", "deflate64", "lzma"] }
 sevenz-rust2 = { version = "0.25.0", default-features = false, features = ["aes256", "bzip2", "compress"] }

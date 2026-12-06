@@ -118,6 +118,10 @@ pub const MIGRACOES: &[Migracao] = &[
         "Repara a colisão das duas 0019: índice em scan_queue(directory_id) e objetos do Acesso Direto, sem efeito onde já existem",
         include_str!("../migrations/0022_reparo_colisao_0019.sql"),
     ),
+    Migracao::sql(
+        "Índices nas colunas filhas das FKs para files(id) sem índice: DELETE em files deixa de varrer milhões de linhas",
+        include_str!("../migrations/0023_indices_fk_files.sql"),
+    ),
 ];
 
 /// Migração 0014: amplia o `CHECK` de `jobs_bibliograficos.estado` com `aguardando_ia` (mesmo

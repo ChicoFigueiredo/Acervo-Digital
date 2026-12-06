@@ -366,7 +366,8 @@ pub fn sincronizar_volumes(
 /// O que a gravação de uma entrada do Fast Scan fez.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Efeito {
-    /// Identidade, tipo, tamanho, mtime e ctime iguais: só `seen_run_id` foi atualizado.
+    /// Identidade (dev + inode), tipo, tamanho e mtime iguais: só `seen_run_id` foi atualizado
+    /// (e `ctime_ns`/`nlink`, que são informativos: hardlinks novos os mudam sem mudar conteúdo).
     Inalterado,
     /// A linha existia e mudou (ou voltou de `ausente`).
     Alterado,
@@ -400,6 +401,49 @@ pub fn gravar_arquivo(conn: &Connection, a: &NovoArquivo<'_>) -> Resultado<Efeit
             a.ctime_ns
         ])?;
     if tocadas > 0 {
+        return Ok(Efeito::Inalterado);
+    }
+    // Só ctime (e nlink) mudou: hardlink novo, `chmod`, `touch -c`... sem mexer no conteúdo.
+    // Continua Inalterado; ctime/nlink são atualizados na linha e na evidência do hash, que
+    // segue valendo (proposta de 06/12/2026, ADR 0003).
+    let id_ctime: Option<i64> = conn
+        .prepare_cached(
+            "UPDATE files SET seen_run_id = ?1, state = 'ativo', ctime_ns = ?8, nlink = ?9
+             WHERE volume_id = ?2 AND path_raw = ?3 AND folder_id = ?4 AND kind = ?5
+               AND native_dev IS ?6 AND native_file_id IS ?7 AND logical_bytes = ?10
+               AND mtime_ns IS ?11
+             RETURNING id",
+        )?
+        .query_row(
+            params![
+                a.run_id,
+                a.volume_id,
+                a.path_raw,
+                a.pasta_id,
+                a.tipo.como_str(),
+                a.dev as i64,
+                a.inode as i64,
+                a.ctime_ns,
+                a.nlink.max(1) as i64,
+                a.bytes_logicos as i64,
+                a.mtime_ns
+            ],
+            |l| l.get(0),
+        )
+        .optional()?;
+    if let Some(id) = id_ctime {
+        conn.prepare_cached(
+            "UPDATE hashes SET ctime_ns = ?2
+             WHERE file_id = ?1 AND ctime_ns IS NOT ?2 AND size_bytes = ?3 AND mtime_ns IS ?4
+               AND native_file_id IS ?5",
+        )?
+        .execute(params![
+            id,
+            a.ctime_ns,
+            a.bytes_logicos as i64,
+            a.mtime_ns,
+            a.inode as i64
+        ])?;
         return Ok(Efeito::Inalterado);
     }
     let existia = conn

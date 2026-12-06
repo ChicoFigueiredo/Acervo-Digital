@@ -19,7 +19,7 @@ A Fase A passa a entregar a especificação v1.0 inteira **mais** o escopo da an
 
 A-01 a A-22 continuam obrigatórios como escritos na v1.0, com dois ajustes:
 - **A-03** ganha a etapa "Hash" entre classificação e agregação, executada após o inventário, com fila persistente própria. O hash roda **um grupo de leitores por Dispositivo Físico** (padrão 1 thread por disco, até 16 discos ao mesmo tempo; volumes do mesmo disco ficam em sequência, volumes sem dispositivo conhecido contam como um disco cada), com um único escritor do Catálogo. `dag status` mostra a etapa de hash (arquivos e bytes feitos/pendentes, por disco, vazão recente) lida da fila persistente; sem mudança de esquema, uma execução parada no hash retoma com `dag scan --retomar <id>` e a fila é refeita a partir dos hashes já gravados.
-- **A-12** passa a reaproveitar também o Hash Completo de arquivos inalterados (mesmo inode, tamanho, mtime e ctime).
+- **A-12** passa a reaproveitar também o Hash Completo de arquivos inalterados (mesmo dev + inode, tamanho e mtime; o ctime é só informativo e não invalida o hash: decisão de 06/12/2026 do Chico, proposta PENDENTE de confirmação, ADR 0003).
 
 ## 3. Requisitos novos
 
@@ -59,7 +59,7 @@ CA-A01 a CA-A17 da v1.0 continuam valendo. CA-A15 passa a incluir: "marcações 
 
 **CA-A24 — Marcação Pendente:** alterar o conteúdo de um arquivo marcado e rodar Fast Scan torna a marcação pendente, retira-a das contas de espaço e Cobertura e registra no histórico.
 
-**CA-A25 — Fast Scan com hash:** arquivos inalterados não são relidos (verificado por contador de bytes lidos); arquivos novos ou alterados são rehasheados.
+**CA-A25 — Fast Scan com hash:** arquivos inalterados (dev + inode, tamanho e mtime iguais; ctime ou nlink diferentes não contam como alteração, proposta de 06/12/2026 pendente de confirmação) não são relidos (verificado por contador de bytes lidos); arquivos novos ou alterados são rehasheados.
 
 **CA-A26 — Verificação de Integridade:** corromper um byte de um arquivo sem mudar mtime (via teste controlado) e rodar a verificação aponta divergência; o arquivo não é alterado.
 

@@ -645,3 +645,87 @@ fn hardlink_group_e_idempotente_entre_passadas() {
     assert_eq!(&fim[3..], &depois[3..]);
     assert_eq!(n(&c, "SELECT COUNT(*) FROM espia_hl"), 1);
 }
+
+// ---- Fast Scan: mudança só de ctime/nlink não invalida (decisão proposta de 06/12/2026)
+
+#[allow(clippy::too_many_arguments)]
+fn grava(
+    c: &Catalogo,
+    vol: i64,
+    pasta: i64,
+    run: i64,
+    ino: u64,
+    bytes: u64,
+    mtime: i64,
+    ctime: i64,
+    nlink: u64,
+) -> dag_store::reconciliacao::Efeito {
+    dag_store::reconciliacao::gravar_arquivo(
+        c.armazem().conexao(),
+        &NovoArquivo {
+            volume_id: vol,
+            pasta_id: pasta,
+            path_raw: b"/mnt/dados/a",
+            name_raw: b"a",
+            tipo: TipoEntrada::Arquivo,
+            dev: 7,
+            inode: ino,
+            nlink,
+            bytes_logicos: bytes,
+            bytes_alocados: None,
+            mtime_ns: Some(mtime),
+            ctime_ns: Some(ctime),
+            birthtime_ns: None,
+            attrs: "{}",
+            alvo_symlink: None,
+            mime_id: None,
+            run_id: run,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn so_ctime_diferente_e_inalterado_e_o_hash_continua_valendo() {
+    use dag_store::reconciliacao::Efeito;
+    let c = Catalogo::em_memoria().unwrap();
+    let con = c.armazem().conexao();
+    let vol = registrar_volume(con, &volume_desc(), 1).unwrap();
+    let r1 = inventario::criar_execucao(con, "fast", "[]", None, 1).unwrap();
+    let p = pasta(&c, vol, None, b"/mnt/dados", r1);
+    assert_eq!(grava(&c, vol, p, r1, 9, 100, 5, 6, 1), Efeito::Novo);
+    con.execute(
+        "INSERT INTO hashes (file_id, algoritmo, hash, hashed_at, size_bytes, mtime_ns, ctime_ns, native_file_id)
+         SELECT id, 'blake3', zeroblob(32), 1, logical_bytes, mtime_ns, ctime_ns, native_file_id FROM files",
+        [],
+    )
+    .unwrap();
+
+    // Só ctime e nlink mudam (hardlink novo).
+    let r2 = inventario::criar_execucao(con, "fast", "[]", None, 2).unwrap();
+    assert_eq!(grava(&c, vol, p, r2, 9, 100, 5, 60, 2), Efeito::Inalterado);
+    assert_eq!(n(&c, "SELECT ctime_ns FROM files"), 60);
+    assert_eq!(n(&c, "SELECT nlink FROM files"), 2);
+    assert_eq!(n(&c, "SELECT ctime_ns FROM hashes"), 60);
+    assert_eq!(
+        n(
+            &c,
+            &format!("SELECT seen_run_id FROM files WHERE seen_run_id = {r2}")
+        ),
+        r2
+    );
+    assert_eq!(
+        dag_store::hashes::contar_sem_hash_valido(con, r2).unwrap(),
+        0
+    );
+
+    // mtime, tamanho ou inode diferentes: Alterado.
+    let r3 = inventario::criar_execucao(con, "fast", "[]", None, 3).unwrap();
+    assert_eq!(grava(&c, vol, p, r3, 9, 100, 7, 61, 2), Efeito::Alterado);
+    assert_eq!(grava(&c, vol, p, r3, 9, 101, 7, 61, 2), Efeito::Alterado);
+    assert_eq!(grava(&c, vol, p, r3, 10, 101, 7, 61, 2), Efeito::Alterado);
+    assert_eq!(
+        dag_store::hashes::contar_sem_hash_valido(con, r3).unwrap(),
+        1
+    );
+}

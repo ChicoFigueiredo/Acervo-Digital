@@ -611,12 +611,18 @@ impl Servidor {
         // na próxima abertura; o encerramento deixa de ser "limpo" e nada o registra como planejado.
         let fim_trabalho = Instant::now() + PRAZO_TRABALHO;
         let mut limpo = true;
+        // Fio de trabalho que só estourou o prazo (sem pânico): ver o registro do reinício abaixo.
+        let mut trabalho_atrasou = false;
         // Thread que terminou em pânico ou ficou para trás: o encerramento não é mais limpo.
         if let Some(t) = self.aceitador.take() {
             limpo &= juntar_ate(t, fim_trabalho, "socket");
         }
         for t in self.trabalhadores.drain(..) {
-            limpo &= juntar_ate(t, fim_trabalho, "trabalho");
+            match juntar_detalhe(t, fim_trabalho, "trabalho") {
+                Juncao::Terminou => {}
+                Juncao::Prazo => trabalho_atrasou = true,
+                Juncao::Panico => limpo = false,
+            }
         }
         if let Some(t) = self.vigia.take() {
             limpo &= juntar_ate(t, fim_trabalho, "vigia");
@@ -627,6 +633,19 @@ impl Servidor {
         // Todo o trabalho parou (fila de retomada e escritas gravadas): se é um reinício no lugar,
         // o agente novo precisa saber que foi de propósito. Quem morre antes daqui (SIGKILL,
         // queda de energia, pânico) não deixa o registro e a abertura o trata como queda.
+        //
+        // Um fio de trabalho que só passou do prazo (E/S longa, sem pânico) também permite o
+        // registro: o `exec` mata o fio, e uma transação SQLite aberta nele nunca é confirmada
+        // (o SQLite a desfaz ao recuperar o WAL), então o Catálogo fica consistente. A execução
+        // que ele tocava continua `em_andamento` no Catálogo; a abertura nova a marca
+        // `interrompida`, retoma e tira do Ponto de Confiança só as Raízes dela. Se o fio segurar
+        // o bloqueio de escrita, a gravação da chave falha por ocupado e vale a inferência de
+        // queda, como antes.
+        if limpo && trabalho_atrasou {
+            eprintln!(
+                "agente: reinício com o fio de trabalho atrasado; a abertura nova retoma o que ele deixou"
+            );
+        }
         if limpo && self.comp.reexecutando.load(Ordering::SeqCst) {
             match registrar_reinicio_planejado(&self.comp.catalogo) {
                 Ok(()) => {}
@@ -658,17 +677,35 @@ impl Drop for Servidor {
     }
 }
 
+/// Como terminou a espera por um fio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Juncao {
+    Terminou,
+    /// Passou do prazo; o fio foi largado.
+    Prazo,
+    /// O fio terminou em pânico.
+    Panico,
+}
+
 /// Espera o fio terminar até `fim`; passado o prazo, larga o fio (não o junta mais) e avisa.
-/// `true` se o fio terminou sem pânico.
-pub(crate) fn juntar_ate<T>(t: std::thread::JoinHandle<T>, fim: Instant, nome: &str) -> bool {
+pub(crate) fn juntar_detalhe<T>(t: std::thread::JoinHandle<T>, fim: Instant, nome: &str) -> Juncao {
     while !t.is_finished() {
         if Instant::now() >= fim {
             eprintln!("agente: o fio «{nome}» não terminou no prazo; o encerramento segue sem ele");
-            return false;
+            return Juncao::Prazo;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    t.join().is_ok()
+    if t.join().is_ok() {
+        Juncao::Terminou
+    } else {
+        Juncao::Panico
+    }
+}
+
+/// Como [`juntar_detalhe`]: `true` se o fio terminou sem pânico e dentro do prazo.
+pub(crate) fn juntar_ate<T>(t: std::thread::JoinHandle<T>, fim: Instant, nome: &str) -> bool {
+    juntar_detalhe(t, fim, nome) == Juncao::Terminou
 }
 
 // ---------------------------------------------------------------------- socket
@@ -1865,6 +1902,27 @@ impl Limitador {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn juncao_distingue_prazo_e_panico() {
+        let fim = Instant::now() + Duration::from_millis(300);
+        assert_eq!(
+            juntar_detalhe(std::thread::spawn(|| ()), fim, "ok"),
+            Juncao::Terminou
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let preso = std::thread::spawn(move || {
+            let _ = rx.recv();
+        });
+        let curto = Instant::now() + Duration::from_millis(50);
+        assert_eq!(juntar_detalhe(preso, curto, "preso"), Juncao::Prazo);
+        drop(tx);
+        let p = std::thread::spawn(|| std::panic::panic_any("falha de teste"));
+        assert_eq!(
+            juntar_detalhe(p, Instant::now() + Duration::from_secs(10), "pânico"),
+            Juncao::Panico
+        );
+    }
 
     #[test]
     fn cadastrar_e_homologar_vao_para_a_faixa_calibre() {

@@ -202,6 +202,7 @@ impl Monitor {
             run_id,
             gaps: Vec::new(),
             pendente_fast: BTreeSet::new(),
+            ultima_fast: Vec::new(),
             adiadas: Vec::new(),
             desmontadas: HashSet::new(),
             execucoes_pos: BTreeSet::new(),
@@ -329,6 +330,17 @@ impl Monitor {
     }
 }
 
+/// Próxima Raiz para Fast Scan: a pendente que não é varrida há mais tempo nesta execução
+/// (nunca varrida vem primeiro; empate pelo índice). Escolher sempre o menor índice deixava
+/// as últimas Raízes (ex.: /mnt/bak) sem vez quando o rodízio das primeiras passava do
+/// período de reconciliação.
+fn proxima_fast(pendentes: &BTreeSet<usize>, ultima: &[Option<Instant>]) -> Option<usize> {
+    pendentes
+        .iter()
+        .copied()
+        .min_by_key(|&r| (ultima.get(r).copied().flatten(), r))
+}
+
 struct Laco<'a> {
     cfg: &'a ConfigMonitor,
     pos: Option<&'a mut PosReconciliacao>,
@@ -339,6 +351,9 @@ struct Laco<'a> {
     run_id: i64,
     gaps: Vec<GapAberta>,
     pendente_fast: BTreeSet<usize>,
+    /// Quando cada Raiz começou o último Fast Scan nesta execução do monitor (None: nunca).
+    /// A fila escolhe a Raiz pendente varrida há mais tempo, para nenhuma ficar esquecida.
+    ultima_fast: Vec<Option<Instant>>,
     adiadas: Vec<(Instant, usize)>,
     desmontadas: HashSet<usize>,
     execucoes_pos: BTreeSet<i64>,
@@ -436,7 +451,8 @@ impl Laco<'_> {
                 continue;
             }
             // 3. Fast Scans pendentes.
-            if let Some(raiz) = self.pendente_fast.pop_first() {
+            if let Some(raiz) = proxima_fast(&self.pendente_fast, &self.ultima_fast) {
+                self.pendente_fast.remove(&raiz);
                 self.fast_scan(cat, parar, raiz)?;
                 self.publicar_saude(cat, true)?;
                 continue;
@@ -566,6 +582,10 @@ impl Laco<'_> {
         self.estado = "reconciliando";
         self.publicar_saude(cat, true)?;
         let inicio = Instant::now();
+        if self.ultima_fast.len() < self.raizes.len() {
+            self.ultima_fast.resize(self.raizes.len(), None);
+        }
+        self.ultima_fast[raiz] = Some(inicio);
         let volumes = (self.fonte_volumes)();
         let caminho = PathBuf::from(OsStr::from_bytes(&self.raizes[raiz].caminho));
         let scan = FastScan::novo(vec![caminho], volumes)
@@ -740,5 +760,55 @@ impl Laco<'_> {
         {
             self.erro = Some(format!("etapa pós-reconciliação: {e}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod testes_fila_fast {
+    use super::*;
+
+    #[test]
+    fn nunca_varrida_vem_antes_das_ja_varridas() {
+        let t = Instant::now();
+        let ultima = vec![Some(t), Some(t), None];
+        let pend: BTreeSet<usize> = [0, 1, 2].into_iter().collect();
+        assert_eq!(proxima_fast(&pend, &ultima), Some(2));
+    }
+
+    #[test]
+    fn a_varrida_ha_mais_tempo_vem_primeiro() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(10);
+        let t2 = t0 + Duration::from_secs(20);
+        let ultima = vec![Some(t2), Some(t1), Some(t0)];
+        let pend: BTreeSet<usize> = [0, 1, 2].into_iter().collect();
+        assert_eq!(proxima_fast(&pend, &ultima), Some(2));
+    }
+
+    #[test]
+    fn empate_e_vetor_curto_usam_o_indice() {
+        let pend: BTreeSet<usize> = [3, 1].into_iter().collect();
+        assert_eq!(proxima_fast(&pend, &[]), Some(1));
+        assert_eq!(proxima_fast(&BTreeSet::new(), &[]), None);
+    }
+
+    #[test]
+    fn rodizio_nao_deixa_a_ultima_raiz_de_fora() {
+        // Simula: a cada "período" todas voltam à fila, mas só dá tempo de varrer 4 de 7.
+        let base = Instant::now();
+        let mut ultima: Vec<Option<Instant>> = vec![None; 7];
+        let mut varridas = BTreeSet::new();
+        let mut relogio = 0u64;
+        for _periodo in 0..3 {
+            let mut pend: BTreeSet<usize> = (0..7).collect();
+            for _ in 0..4 {
+                let r = proxima_fast(&pend, &ultima).unwrap();
+                pend.remove(&r);
+                relogio += 1;
+                ultima[r] = Some(base + Duration::from_secs(relogio));
+                varridas.insert(r);
+            }
+        }
+        assert_eq!(varridas.len(), 7, "todas as Raízes devem ter vez");
     }
 }

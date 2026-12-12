@@ -103,3 +103,9 @@ API em `src/biblioteca/` (funções recebem `&Connection`; instantes `agora` vê
 | `backups_biblioteca` | Manifesto, verificação, restauração amostral e cobertura (JSON). | Mínimo: a Cobertura real é a da Fase A. |
 
 Escala (Catálogo de ~20 milhões de arquivos): nada aqui varre `files` ou `hashes`. A ligação usa o índice único `(volume, path_raw)`, o reaproveitamento de hash usa a PK de `hashes`, e a busca de arquivos iguais aos homologados parte dos poucos milhares de formatos e usa `hashes(size_bytes, hash)`.
+
+## IA pelo Hub (migração 0014, ADR 0010)
+
+| Tabela | Propósito e chaves | Regras |
+| --- | --- | --- |
+| `ia_hub_jobs` | Registro dos jobs enviados ao miolo do IA Hub: `chave` (a `Idempotency-Key` determinística `dag-<blake3>-t<n>`, PK), `job_id`, `modelo` (Capacidade), `estado` pendente/concluido/falhou, `criado_em`, `atualizado_em` (segundos Unix). | Gravada **antes** de esperar o job, para um reinício retomá-lo em vez de reenviar. `falhou` = a chave não é reaproveitada (o envio seguinte usa `-t<n+1>`). Só o agente grava (ADR 0004). Sem segredos nem texto de livro. API em `src/jobs_hub.rs`; `podar` apaga só terminados antigos. |

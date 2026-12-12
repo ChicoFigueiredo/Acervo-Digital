@@ -13,6 +13,7 @@ pub mod duplicados;
 pub mod erros;
 pub mod hashes;
 pub mod inventario;
+pub mod jobs_hub;
 pub mod lixeira;
 pub mod reconciliacao;
 
@@ -75,6 +76,10 @@ pub const MIGRACOES: &[Migracao] = &[
     Migracao::sql(
         "Curadoria Bibliográfica: impressão digital textual (MinHash/LSH) por item, evidência de mesma Edição",
         include_str!("../migrations/0013_impressao_textual.sql"),
+    ),
+    Migracao::sql(
+        "IA pelo Hub: registro dos jobs enviados ao miolo do IA Hub, retomáveis após reinício (ADR 0010)",
+        include_str!("../migrations/0014_jobs_hub.sql"),
     ),
 ];
 

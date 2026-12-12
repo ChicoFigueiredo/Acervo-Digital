@@ -1,6 +1,6 @@
 //! Resumo humano (pt-BR) das respostas da Curadoria Bibliográfica.
 
-use dag_core::{DadosBiblioteca, ModoHomologacao, PapelRegistro};
+use dag_core::{DadosBiblioteca, ModoHomologacao, ModoHub, PapelRegistro, ProvedorIa};
 
 /// Bytes em unidades decimais, com vírgula: `28,0 GB`.
 fn bytes_dec(n: u64) -> String {
@@ -303,7 +303,17 @@ pub fn resumir_biblioteca(d: &DadosBiblioteca) -> String {
         DadosBiblioteca::Config { config: c } => format!(
             "Configuração da curadoria: IA {} ({}), OCR {}, homologação em modo {}, prefixo unshare {}.",
             if c.ia.ativa { "ligada" } else { "desligada" },
-            c.ia.modelo_primario,
+            match c.ia.provedor {
+                ProvedorIa::Direto => c.ia.modelo_primario.clone(),
+                ProvedorIa::Hub => format!(
+                    "IA Hub, {}, Capacidade {}",
+                    match c.ia.hub.modo {
+                        ModoHub::Sincrono => "síncrono",
+                        ModoHub::Jobs => "jobs",
+                    },
+                    c.ia.hub.modelo_primario
+                ),
+            },
             if c.ocr.ativo { "ligado" } else { "desligado" },
             match c.homologacao.modo {
                 ModoHomologacao::Local => "local",

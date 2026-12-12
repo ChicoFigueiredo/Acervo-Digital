@@ -44,7 +44,7 @@ fn schema_alteracoes() -> Value {
     json!({
         "type": "object",
         "description": "Merge-patch sobre a configuração atual: só os campos enviados mudam. \
-            Recusados pelo MCP: `usar_unshare`, `homologacao.senha_env` e endpoints fora do loopback",
+            Recusados pelo MCP: `usar_unshare`, `homologacao.senha_env`, endpoints fora do loopback e `ia.provedor`/`ia.hub`",
         "properties": {
             "destino_a_classificar": {"type": "string"},
             "ocr": {"type": "object", "additionalProperties": false, "properties": {
@@ -291,7 +291,7 @@ pub fn ferramentas() -> Vec<Ferramenta> {
         f(
             "biblioteca_config_definir",
             "biblioteca_config_definir",
-            "Altera a configuração da curadoria (merge-patch: só os campos enviados mudam). Só muda o Catálogo. O MCP recusa o que é sensível: `usar_unshare` ligado, `homologacao.senha_env` (a senha do servidor nunca passa pelo MCP) e endpoints (`ia.endpoint`, `homologacao.url`) fora do loopback; isso só se muda pela GUI ou CLI.",
+            "Altera a configuração da curadoria (merge-patch: só os campos enviados mudam). Só muda o Catálogo. O MCP recusa o que é sensível: `usar_unshare` ligado, `homologacao.senha_env` (a senha do servidor nunca passa pelo MCP), endpoints (`ia.endpoint`, `homologacao.url`) fora do loopback e o provedor da IA (`ia.provedor`, `ia.hub`: IA Hub na Tailscale); isso só se muda pela GUI ou CLI.",
             objeto(json!({"alteracoes": schema_alteracoes()}), &["alteracoes"]),
         ),
     ]
@@ -339,6 +339,19 @@ fn validar_config(alt: &Value) -> Result<(), String> {
                 "o MCP não altera `{chave}`: o destino e o modo da homologação e a trava do \
                 calibredb só mudam pela GUI ou pela CLI. Nada foi alterado."
             ));
+        }
+    }
+    // Para onde o texto dos livros vai (provedor e endereços do IA Hub) só muda pela GUI ou pela
+    // CLI, como o endpoint direto (ADR 0010).
+    if let Some(i) = m.get("ia").and_then(Value::as_object) {
+        for chave in ["provedor", "hub"] {
+            if i.get(chave).is_some_and(|v| !v.is_null()) {
+                return Err(format!(
+                    "o MCP não altera `ia.{chave}`: o provedor da IA (direto ou IA Hub) e os \
+                    endereços do Hub definem para onde vai o texto dos livros e só mudam pela GUI \
+                    ou pela CLI. Nada foi alterado."
+                ));
+            }
         }
     }
     if let Some(e) = m

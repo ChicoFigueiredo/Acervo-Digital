@@ -637,6 +637,9 @@ impl ClienteLlm {
     /// # Errors
     /// Falha de transporte ou HTTP.
     pub fn saude(&self) -> Resultado<()> {
+        if self.cfg.hub.is_some() {
+            return self.saude_hub();
+        }
         match self.perfil.backend {
             Backend::Ollama => self.get_json("/api/version").map(|_| ()),
             Backend::OpenAi => {
@@ -662,6 +665,24 @@ impl ClienteLlm {
         match self.perfil.backend {
             Backend::OpenAi => self.info_openai(),
             Backend::Ollama => self.info_ollama(),
+        }
+    }
+
+    /// Modo Hub: `/health` do LiteLLM faz chamadas reais a todos os modelos e exige chave de
+    /// administrador, então a sondagem é `GET /v1/models` (lista o que a chave pode usar). No
+    /// transporte por jobs sonda o miolo: qualquer resposta que não seja 401/403/5xx conta como
+    /// "alcançável e autenticado" (o miolo pode não ter `/v1/models`).
+    fn saude_hub(&self) -> Resultado<()> {
+        let Some(j) = &self.jobs else {
+            return self.get_json("/v1/models").map(|_| ());
+        };
+        let r = self.requisitar(&j.alvo(), "/v1/models", None, &[])?;
+        match r.status {
+            200..=299 | 404 => Ok(()),
+            status => Err(ErroIa::Http {
+                status,
+                corpo: recortar(&r.corpo, 300),
+            }),
         }
     }
 

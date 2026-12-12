@@ -272,7 +272,7 @@ impl AlvoJobs {
         }
     }
 
-    fn alvo(&self) -> Alvo<'_> {
+    pub(crate) fn alvo(&self) -> Alvo<'_> {
         Alvo {
             agente: &self.agente,
             base: &self.base,

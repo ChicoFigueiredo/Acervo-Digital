@@ -669,6 +669,11 @@ fn config_definir_recusa_chaves_sensiveis() {
             json!({"homologacao": {"url": "http://exemplo.com:17790"}}),
             "homologacao",
         ),
+        (json!({"ia": {"provedor": "hub"}}), "ia.provedor"),
+        (
+            json!({"ia": {"hub": {"url_sincrono": "http://100.82.105.82:4000/v1"}}}),
+            "ia.hub",
+        ),
     ] {
         let t = recusa_de("biblioteca_config_definir", json!({"alteracoes": alt}));
         assert!(t.contains(trecho) && t.contains("Nada foi alterado"), "{t}");

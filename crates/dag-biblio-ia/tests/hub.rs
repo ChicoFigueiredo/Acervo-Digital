@@ -857,3 +857,20 @@ fn perfis_em_json_aceitam_o_bloco_hub_e_perfis_antigos_seguem_diretos() {
     let txt = serde_json::to_string(&c).unwrap();
     assert!(!txt.contains("sk-") && !txt.contains("ihk_"));
 }
+
+#[test]
+fn saude_do_hub_sonda_v1_models_e_nunca_o_health_do_litellm() {
+    let f = Falso::novo(|c, _| {
+        (c == "/v1/models").then(|| Resp::Json(200, json!({"data": [{"id": MODELO}]}).to_string()))
+    });
+    cliente_sincrono(&f).saude().unwrap();
+    assert_eq!(f.contagem("/health"), 0);
+    assert_eq!(f.contagem("/v1/models"), 1);
+    // Jobs: o miolo responde 404 em /v1/models mas está de pé; 401 é chave errada.
+    let reg = Arc::new(RegistroEmMemoria::novo());
+    let miolo = Falso::novo(|_, _| Some(Resp::Json(404, "{}".into())));
+    cliente_jobs(&miolo, &reg, |_| {}).saude().unwrap();
+    let negado = Falso::novo(|_, _| Some(Resp::Json(401, "{}".into())));
+    let e = cliente_jobs(&negado, &reg, |_| {}).saude().unwrap_err();
+    assert!(matches!(e, ErroIa::Http { status: 401, .. }), "{e:?}");
+}

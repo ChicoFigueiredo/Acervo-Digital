@@ -4,7 +4,7 @@
 //! servidor do Calibre só é lembrado pelo NOME da variável de ambiente que guarda a senha.
 
 use bancada_casca::egui;
-use dag_core::{ConfigBiblioteca, ModoHomologacao, PoliticaTravaCalibre};
+use dag_core::{ConfigBiblioteca, ModoHomologacao, PoliticaTravaCalibre, ProvedorIa};
 use serde_json::Value;
 
 use super::comandos::{config_definir, patch_de_config, patch_vazio};
@@ -114,6 +114,29 @@ pub fn validar(c: &ConfigBiblioteca) -> Vec<String> {
         }
         if c.ia.modelo_primario.trim().is_empty() {
             e.push("Informe o modelo primário da IA.".into());
+        }
+    }
+    if c.ia.ativa && c.ia.provedor == ProvedorIa::Hub {
+        let h = &c.ia.hub;
+        for (nome, url) in [("sincrono", &h.url_sincrono), ("de jobs", &h.url_jobs)] {
+            if !dag_agent::endpoint_e_loopback(url) && !dag_agent::endpoint_e_tailnet(url) {
+                e.push(format!(
+                    "O endereço {nome} do IA Hub precisa ser http:// no loopback ou na Tailscale (100.64.0.0/10 ou *.ts.net)."
+                ));
+            }
+        }
+        if h.modelo_primario.trim().is_empty() {
+            e.push("Informe a Capacidade primária do IA Hub (por exemplo llm-rapido).".into());
+        }
+        for (nome, env) in [("sincrona", &h.chave_env), ("de jobs", &h.chave_jobs_env)] {
+            let ok = !env.is_empty()
+                && env.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !env.starts_with("ihk_");
+            if !ok {
+                e.push(format!(
+                    "A chave {nome} do IA Hub é o NOME de uma variável de ambiente (nunca a chave em si)."
+                ));
+            }
         }
     }
     if c.ia.timeout_s == 0 {
@@ -460,6 +483,17 @@ mod testes {
         c.ia.modelo_primario = " ".into();
         assert!(!validar(&c).is_empty());
         c.ia.modelo_primario = "gemma3:12b".into();
+        // IA Hub: Tailscale vale, internet não, e a chave nunca no lugar do nome da variável.
+        c.ia.provedor = ProvedorIa::Hub;
+        assert!(validar(&c).is_empty(), "{:?}", validar(&c));
+        c.ia.hub.url_jobs = "http://8.8.8.8:8010".into();
+        assert!(validar(&c).iter().any(|m| m.contains("Tailscale")));
+        c.ia.hub.url_jobs = "http://100.82.105.82:8010".into();
+        c.ia.hub.chave_env = "sk-abc123".into();
+        assert!(validar(&c).iter().any(|m| m.contains("NOME")));
+        c.ia.hub.chave_env = "IA_HUB_CHAVE".into();
+        assert!(validar(&c).is_empty());
+        c.ia.provedor = ProvedorIa::Direto;
         c.tentativas_max = 0;
         c.destino_a_classificar = "relativo".into();
         c.homologacao.modo = ModoHomologacao::Servidor;

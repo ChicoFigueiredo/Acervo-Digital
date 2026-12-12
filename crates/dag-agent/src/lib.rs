@@ -48,6 +48,7 @@ pub use cliente::{
     Assinatura, Cancelador, Cliente, Conexao, OpcoesConexao, VAR_SOCKET, caminho_socket_padrao,
     resolver_caminho_socket,
 };
+pub use dag_biblio_ia::cliente::{endpoint_e_loopback, endpoint_e_tailnet};
 pub use erro::ErroAgente;
 pub use exibir::ExibidorStderr;
 pub use lancar::{OpcoesLancamento, garantir_agente, localizar_dag, sem_agente_do_ambiente};

@@ -1,9 +1,10 @@
-//! Biblioteca > Modelos IA: a IA local (Ollama ou llama-server em loopback) e o OCR. Lê e define
-//! a parte `ia` e `ocr` da configuração da Curadoria. A IA começa desligada; um endpoint fora do
-//! loopback é recusado (aqui e pelo agente).
+//! Biblioteca > Modelos IA: a IA (local em loopback, ou o IA Hub na rede privada da Tailscale) e o
+//! OCR. Lê e define a parte `ia` e `ocr` da configuração da Curadoria. A IA começa desligada e
+//! no modo direto; um endpoint fora do loopback (ou, no Hub, fora da Tailscale) é recusado (aqui e
+//! pelo agente). As chaves do Hub nunca passam por aqui: só o NOME da variável de ambiente.
 
 use bancada_casca::egui;
-use dag_core::ConfigBiblioteca;
+use dag_core::{ConfigBiblioteca, ModoHub, ProvedorIa};
 
 use super::configuracoes::{Edicao, rodape, salvar, texto_opcional, validar};
 use super::{Consulta, acao, estado_da_consulta, quadro};
@@ -24,7 +25,7 @@ pub static PAGINA: DefPagina = DefPagina {
             "Descarta o que você digitou e relê a configuração da IA e do OCR",
         )],
     }],
-    resumo: "IA local (desligada por padrão, só em loopback), modelos primário e secundário e OCR.",
+    resumo: "IA local em loopback ou IA Hub na Tailscale (desligada por padrão), modelos primário e secundário e OCR.",
     desenhar,
 };
 
@@ -50,18 +51,40 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
         return;
     }
     let mut ed = std::mem::take(&mut app.biblioteca.ia.ed);
-    quadro(ui, "IA local", |ui| {
-        ui.checkbox(&mut ed.cfg.ia.ativa, "Usar a IA local no processamento");
+    quadro(ui, "IA", |ui| {
+        ui.checkbox(&mut ed.cfg.ia.ativa, "Usar a IA no processamento");
         ui.weak(if ed.cfg.ia.ativa {
             "Ligada: o processamento pode consultar os modelos abaixo (Visão Geral > Processar)."
         } else {
             "Desligada: o DAG usa só extração e regras determinísticas."
         });
+        ui.horizontal(|ui| {
+            ui.label("Provedor");
+            ui.selectable_value(
+                &mut ed.cfg.ia.provedor,
+                ProvedorIa::Direto,
+                "Direto (Ollama local)",
+            );
+            ui.selectable_value(
+                &mut ed.cfg.ia.provedor,
+                ProvedorIa::Hub,
+                "IA Hub (Tailscale)",
+            );
+        });
+        ui.weak(match ed.cfg.ia.provedor {
+            ProvedorIa::Direto => {
+                "Direto: o texto dos livros só vai para o Ollama/llama-server desta máquina."
+            }
+            ProvedorIa::Hub => {
+                "IA Hub: o texto dos livros vai ao Hub na rede privada da Tailscale, nunca à \
+                 nuvem (Transbordo proibido). Rollback: volte para Direto e salve."
+            }
+        });
         egui::Grid::new("bib-ia-campos")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                ui.label("Endpoint (somente loopback)");
+                ui.label("Endpoint direto (somente loopback)");
                 ui.add(
                     egui::TextEdit::singleline(&mut ed.cfg.ia.endpoint)
                         .hint_text("http://127.0.0.1:11434")
@@ -91,6 +114,76 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
         );
     });
     ui.add_space(6.0);
+    if ed.cfg.ia.provedor == ProvedorIa::Hub {
+        quadro(ui, "IA Hub", |ui| {
+            egui::Grid::new("bib-hub-campos")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Endereço síncrono (LiteLLM)");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ed.cfg.ia.hub.url_sincrono)
+                            .hint_text("http://cerebro.tailaf0880.ts.net:4000/v1")
+                            .desired_width(340.0),
+                    );
+                    ui.end_row();
+                    ui.label("Endereço dos jobs (miolo)");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ed.cfg.ia.hub.url_jobs)
+                            .hint_text("http://cerebro.tailaf0880.ts.net:8010")
+                            .desired_width(340.0),
+                    );
+                    ui.end_row();
+                    ui.label("Modo");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut ed.cfg.ia.hub.modo, ModoHub::Sincrono, "Síncrono");
+                        ui.selectable_value(&mut ed.cfg.ia.hub.modo, ModoHub::Jobs, "Jobs (lotes)");
+                    });
+                    ui.end_row();
+                    ui.label("Capacidade primária");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ed.cfg.ia.hub.modelo_primario)
+                            .hint_text("llm-rapido")
+                            .desired_width(340.0),
+                    );
+                    ui.end_row();
+                    ui.label("Capacidade secundária");
+                    texto_opcional(
+                        ui,
+                        &mut ed.cfg.ia.hub.modelo_secundario,
+                        "opcional (llm-forte)",
+                        340.0,
+                    );
+                    ui.end_row();
+                    ui.label("Variável da chave síncrona");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ed.cfg.ia.hub.chave_env)
+                            .hint_text("IA_HUB_CHAVE")
+                            .desired_width(340.0),
+                    );
+                    ui.end_row();
+                    ui.label("Variável da chave dos jobs");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ed.cfg.ia.hub.chave_jobs_env)
+                            .hint_text("IA_HUB_CHAVE_JOBS")
+                            .desired_width(340.0),
+                    );
+                    ui.end_row();
+                    ui.label("Espera máxima por job (s)");
+                    ui.add(
+                        egui::DragValue::new(&mut ed.cfg.ia.hub.espera_jobs_s).range(30..=86_400),
+                    );
+                    ui.end_row();
+                });
+            ui.weak(
+                "As chaves ficam em variáveis de ambiente do agente (veja docs/IA-HUB.md): aqui \
+                 vai só o nome da variável. Sem a chave, a IA fica indisponível e o \
+                 processamento segue só com a extração. O Hub não tem Capacidade de visão: a \
+                 passada de visão fica desligada nesse modo.",
+            );
+        });
+        ui.add_space(6.0);
+    }
     quadro(ui, "OCR dos PDFs digitalizados", |ui| {
         ui.checkbox(
             &mut ed.cfg.ocr.ativo,
@@ -129,10 +222,17 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
 #[must_use]
 pub fn resumo_da_ia(c: &ConfigBiblioteca) -> String {
     if c.ia.ativa {
+        let (primario, secundario, hub) = match c.ia.provedor {
+            ProvedorIa::Direto => (&c.ia.modelo_primario, &c.ia.modelo_secundario, ""),
+            ProvedorIa::Hub => (
+                &c.ia.hub.modelo_primario,
+                &c.ia.hub.modelo_secundario,
+                " via IA Hub",
+            ),
+        };
         format!(
-            "IA ligada: {}{}{}",
-            c.ia.modelo_primario,
-            c.ia.modelo_secundario
+            "IA ligada: {primario}{}{hub}{}",
+            secundario
                 .as_deref()
                 .map(|m| format!(" + {m}"))
                 .unwrap_or_default(),
@@ -177,5 +277,20 @@ mod testes {
         assert_eq!(resumo_da_ia(&c), "IA ligada: gemma3:12b + b");
         c.ia.endpoint = "http://exemplo.com".into();
         assert!(resumo_da_ia(&c).contains("problemas"));
+        c.ia.endpoint = "http://127.0.0.1:11434".into();
+        c.ia.provedor = ProvedorIa::Hub;
+        assert_eq!(resumo_da_ia(&c), "IA ligada: llm-rapido via IA Hub");
+    }
+
+    #[test]
+    fn o_patch_leva_o_provedor_e_o_bloco_hub_sem_segredos() {
+        let mut ui = Ui::default();
+        ui.carregar(&ConfigBiblioteca::default());
+        ui.ed.cfg.ia.provedor = ProvedorIa::Hub;
+        ui.ed.cfg.ia.hub.modo = ModoHub::Jobs;
+        let p = ui.ed.patch(&CHAVES);
+        assert_eq!(p["ia"]["provedor"], "hub");
+        assert_eq!(p["ia"]["hub"]["modo"], "jobs");
+        assert!(!p.to_string().contains("sk-") && !p.to_string().contains("ihk_"));
     }
 }

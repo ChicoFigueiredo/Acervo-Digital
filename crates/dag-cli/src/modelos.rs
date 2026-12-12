@@ -1,6 +1,8 @@
-//! `dag modelos listar|benchmark`: perfis de IA local e benchmark contra casos com gabarito.
+//! `dag modelos listar|benchmark`: perfis de IA e benchmark contra casos com gabarito.
 //! Não usa o agente: lê livros (casos já extraídos) e fala só com o Ollama/llama-server em
-//! loopback, via `dag_biblio_ia`. O texto dos livros nunca sai da máquina.
+//! loopback ou, nos perfis com bloco `hub`, com o IA Hub na rede privada da Tailscale, via
+//! `dag_biblio_ia`. O texto dos livros nunca sai da máquina nem da tailnet. As chaves do Hub vêm
+//! de variáveis de ambiente (`IA_HUB_CHAVE`, `IA_HUB_CHAVE_JOBS`), nunca do JSON de perfis.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -11,7 +13,7 @@ use dag_biblio_ia::benchmark::{
     OpcoesBenchmark, RelatorioBenchmark, StatusModelo, carregar_casos, executar_benchmark,
 };
 use dag_biblio_ia::modelo::{ConfigIa, PapelModelo, PerfilModelo};
-use dag_biblio_ia::{Classificador, ClienteLlm, ConfigCliente};
+use dag_biblio_ia::{Classificador, ClienteLlm, ConfigCliente, config_cliente_do_perfil};
 use serde::Serialize;
 
 /// `dag modelos ...`
@@ -19,8 +21,9 @@ use serde::Serialize;
 pub enum Modelos {
     /// Perfis de modelo configurados e o que o servidor local responde
     Listar {
-        /// JSON de perfis (formato de `dag-biblio-ia/exemplos/modelos.json`); padrão: os
-        /// perfis embutidos (gemma3:12b e o segundo parecer)
+        /// JSON de perfis (formato de `dag-biblio-ia/exemplos/modelos.json`; perfis com bloco
+        /// `hub`, como em `modelos-hub.json`, falam com o IA Hub); padrão: os perfis embutidos
+        /// (gemma3:12b e o segundo parecer)
         #[arg(long, value_name = "ARQUIVO.json")]
         perfis: Option<PathBuf>,
     },
@@ -77,16 +80,46 @@ fn config_sonda() -> ConfigCliente {
     }
 }
 
+/// Variáveis de ambiente do processo (chaves do modo Hub).
+fn do_ambiente(nome: &str) -> Option<String> {
+    std::env::var(nome).ok()
+}
+
+/// Cliente de um perfil: perfis com bloco `hub` ganham a política da Tailscale, o cabeçalho de
+/// Transbordo e as chaves do ambiente; os demais seguem só em loopback.
+fn cliente_do_perfil(
+    perfil: &PerfilModelo,
+    base: &ConfigCliente,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<ClienteLlm, String> {
+    let cfg = config_cliente_do_perfil(perfil, base, env, None).map_err(|e| e.to_string())?;
+    ClienteLlm::novo(perfil.clone(), cfg).map_err(|e| e.to_string())
+}
+
+fn descricao_backend(p: &PerfilModelo) -> String {
+    let b = format!("{:?}", p.backend).to_lowercase();
+    match &p.hub {
+        None => b,
+        Some(h) => format!("{b} (hub {})", format!("{:?}", h.modo).to_lowercase()),
+    }
+}
+
 /// Pergunta ao servidor de cada perfil se responde.
 #[must_use]
 pub fn sondar(cfg: &ConfigIa) -> Vec<LinhaModelo> {
+    sondar_com(cfg, &do_ambiente)
+}
+
+/// Como [`sondar`], com a leitura das variáveis de ambiente injetável (testes).
+#[must_use]
+pub fn sondar_com(cfg: &ConfigIa, env: &dyn Fn(&str) -> Option<String>) -> Vec<LinhaModelo> {
     cfg.modelos
         .iter()
         .map(|p| {
             let mut l = LinhaModelo {
                 nome: p.nome.clone(),
                 papel: format!("{:?}", p.papel).to_lowercase(),
-                backend: format!("{:?}", p.backend).to_lowercase(),
+                backend: descricao_backend(p),
                 endpoint: p.endpoint.clone(),
                 multimodal: p.multimodal,
                 quantizacao: p.quantizacao.clone(),
@@ -96,7 +129,7 @@ pub fn sondar(cfg: &ConfigIa) -> Vec<LinhaModelo> {
                 contexto: None,
                 avisos: Vec::new(),
             };
-            match ClienteLlm::novo(p.clone(), config_sonda()) {
+            match cliente_do_perfil(p, &config_sonda(), env) {
                 Err(e) => l.servidor = format!("recusado: {e}"),
                 Ok(c) => match c.saude() {
                     Err(e) => l.servidor = format!("inalcançável: {e}"),
@@ -159,8 +192,17 @@ pub fn texto_modelos(linhas: &[LinhaModelo]) -> String {
             s.push_str(&format!("  {}: {n}\n", l.nome));
         }
     }
-    if linhas.iter().any(|l| l.servidor != "responde") {
+    if linhas
+        .iter()
+        .any(|l| l.servidor != "responde" && !l.backend.contains("hub"))
+    {
         s.push_str("Servidor que não responde: inicie o Ollama (`ollama serve`) e baixe o modelo (`ollama pull NOME`).\n");
+    }
+    if linhas
+        .iter()
+        .any(|l| l.servidor != "responde" && l.backend.contains("hub"))
+    {
+        s.push_str("IA Hub que não responde: confira a Tailscale, o endereço e as variáveis IA_HUB_CHAVE / IA_HUB_CHAVE_JOBS (docs/IA-HUB.md).\n");
     }
     s
 }
@@ -170,6 +212,7 @@ fn classificadores(
     nomes: &[String],
     cfg: &ConfigIa,
     endpoint: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Vec<Classificador>, String> {
     let mut v = Vec::new();
     for nome in nomes {
@@ -183,7 +226,7 @@ fn classificadores(
                 p
             }
         };
-        let cliente = ClienteLlm::novo(perfil, ConfigCliente::default())
+        let cliente = cliente_do_perfil(&perfil, &ConfigCliente::default(), env)
             .map_err(|e| format!("modelo {nome}: {e}"))?;
         v.push(Classificador::novo(cliente, None));
     }
@@ -247,7 +290,7 @@ pub fn benchmark(
         ));
     }
     let cfg = carregar_perfis(perfis)?;
-    let cls = classificadores(modelos, &cfg, endpoint)?;
+    let cls = classificadores(modelos, &cfg, endpoint, &do_ambiente)?;
     eprintln!(
         "benchmark: {} caso(s) com gabarito ({} sem, ignorados) x {} modelo(s); cada chamada ao modelo local pode levar segundos...",
         validos.len(),
@@ -404,6 +447,52 @@ mod testes {
             "{txt}"
         );
         assert!(carregar_perfis(Some(&t.path().join("nao.json"))).is_err());
+    }
+
+    #[test]
+    fn perfis_hub_sem_chave_sao_recusados_com_o_nome_da_variavel_e_com_chave_seguem_a_tailnet() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("hub.json");
+        std::fs::write(
+            &p,
+            r#"{"modelos":[
+                {"nome":"llm-rapido","endpoint":"http://127.0.0.1:1/v1","backend":"open_ai","papel":"primario","hub":{}},
+                {"nome":"llm-forte","endpoint":"http://8.8.8.8:4000/v1","backend":"open_ai","papel":"secundario","hub":{}}
+            ]}"#,
+        )
+        .unwrap();
+        let cfg = carregar_perfis(Some(&p)).unwrap();
+        let sem = sondar_com(&cfg, &|_| None);
+        assert!(
+            sem[0].servidor.starts_with("recusado") && sem[0].servidor.contains("IA_HUB_CHAVE"),
+            "{:?}",
+            sem[0]
+        );
+        let com = sondar_com(&cfg, &|n| (n == "IA_HUB_CHAVE").then(|| "sk-x".to_owned()));
+        // Loopback e chave: tenta (porta fechada). Endereço público: recusado mesmo com chave.
+        assert!(com[0].servidor.starts_with("inalcançável"), "{:?}", com[0]);
+        assert!(
+            com[1].servidor.starts_with("recusado") && com[1].servidor.contains("não é local"),
+            "{:?}",
+            com[1]
+        );
+        assert!(com[0].backend.contains("hub sincrono"), "{:?}", com[0]);
+        let txt = texto_modelos(&com);
+        assert!(txt.contains("IA Hub que não responde"), "{txt}");
+        assert!(!txt.contains("sk-x"));
+    }
+
+    #[test]
+    fn exemplo_de_perfis_do_hub_carrega_e_mostra_direto_e_hub_lado_a_lado() {
+        let cfg = ConfigIa::de_json(include_str!(
+            "../../dag-biblio-ia/exemplos/modelos-hub.json"
+        ))
+        .unwrap();
+        let l = sondar_com(&cfg, &|_| None);
+        assert_eq!(l.len(), 3);
+        assert!(!l[0].backend.contains("hub"));
+        assert!(l[1].backend.contains("hub sincrono"));
+        assert!(l[2].backend.contains("hub jobs"));
     }
 
     #[test]

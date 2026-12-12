@@ -3,18 +3,19 @@
 //! A combinação nunca escolhe às cegas: concordância sobe a confiança; divergência deixa o campo
 //! desconhecido e manda para revisão humana, com os dois candidatos à vista.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dag_biblio::{Campo, Evidencia, ValorSugerido};
 use serde::{Deserialize, Serialize};
 
 use crate::cliente::ConfigCliente;
-use crate::cliente::{ClienteLlm, InfoServidor, Metricas};
+use crate::cliente::{ClienteLlm, InfoServidor, Metricas, RespostaChat};
 use crate::entrada::EntradaClassificacao;
 use crate::erro::{ErroIa, Resultado};
 use crate::esquema::{CAMPOS_CRITICOS, CAMPOS_IA, CAMPOS_VISAO, interpretar_saida};
-use crate::modelo::{ConfigIa, PapelModelo};
+use crate::hub::{RegistroJobsHub, config_cliente_do_perfil};
+use crate::modelo::{ConfigIa, PapelModelo, PerfilModelo};
 use crate::prompt::{
     ConfigPrompt, VERSAO_PROMPT, VERSAO_PROMPT_VISAO, construir_prompt, construir_prompt_visao,
 };
@@ -91,6 +92,18 @@ fn agora_ms() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
+/// Modo Hub: leva para a proveniência o que só a resposta sabe (onde rodou, `model`, id do job).
+/// Sem efeito no modo direto (os campos vêm vazios).
+fn anotar_hub(reg: &mut RegistroInferencia, r: &RespostaChat) {
+    if let Some(i) = reg.info_servidor.as_mut() {
+        i.executado_em.clone_from(&r.executado_em);
+        i.job_id.clone_from(&r.job_id);
+        if i.modelo_id.as_deref() != r.modelo_reportado.as_deref() {
+            i.modelo_reportado.clone_from(&r.modelo_reportado);
+        }
+    }
+}
+
 fn recortar_bruto(s: &str) -> String {
     s.chars().take(LIMITE_BRUTO).collect()
 }
@@ -115,15 +128,31 @@ impl Classificador {
     /// # Errors
     /// `Configuracao` sem modelo primário; `Endpoint` para endpoint inválido.
     pub fn da_config(cfg: &ConfigIa, cc: &ConfigCliente) -> Resultado<Self> {
+        Self::da_config_com(cfg, cc, &|n| std::env::var(n).ok(), None)
+    }
+
+    /// Como [`Self::da_config`], com as chaves do modo Hub lidas por `env` (nome da variável →
+    /// valor) e o registro de jobs a usar (padrão: memória). Perfis sem `hub` usam `cc` como está.
+    ///
+    /// # Errors
+    /// Como `da_config`; mais `Configuracao` se faltar a chave de um perfil em modo Hub.
+    pub fn da_config_com(
+        cfg: &ConfigIa,
+        cc: &ConfigCliente,
+        env: &dyn Fn(&str) -> Option<String>,
+        registro: Option<Arc<dyn RegistroJobsHub>>,
+    ) -> Resultado<Self> {
+        let cliente = |p: &PerfilModelo| {
+            ClienteLlm::novo(
+                p.clone(),
+                config_cliente_do_perfil(p, cc, env, registro.clone())?,
+            )
+        };
         let p = cfg
             .com_papel(PapelModelo::Primario)
             .ok_or_else(|| ErroIa::Configuracao("nenhum modelo primário configurado".into()))?;
         let s = cfg.com_papel(PapelModelo::Secundario);
-        let mut c = Self::novo(
-            ClienteLlm::novo(p.clone(), cc.clone())?,
-            s.map(|s| ClienteLlm::novo(s.clone(), cc.clone()))
-                .transpose()?,
-        );
+        let mut c = Self::novo(cliente(p)?, s.map(cliente).transpose()?);
         c.limiar_confianca = cfg.limiar_confianca;
         c.cfg_prompt.caracteres_por_token = cfg.caracteres_por_token;
         Ok(c)
@@ -191,6 +220,7 @@ impl Classificador {
         reg.metricas = resposta.metricas.clone();
         reg.tempo_ms = u64::try_from(resposta.tempo.as_millis()).unwrap_or(u64::MAX);
         reg.resposta_bruta = Some(recortar_bruto(&resposta.conteudo));
+        anotar_hub(&mut reg, &resposta);
         let saida = match interpretar_saida(&resposta.conteudo) {
             Ok(s) => s,
             Err(e) => {
@@ -274,6 +304,7 @@ impl Classificador {
         reg.metricas = resposta.metricas.clone();
         reg.tempo_ms = u64::try_from(resposta.tempo.as_millis()).unwrap_or(u64::MAX);
         reg.resposta_bruta = Some(recortar_bruto(&resposta.conteudo));
+        anotar_hub(&mut reg, &resposta);
         let saida = match interpretar_saida(&resposta.conteudo) {
             Ok(s) => s,
             Err(e) => {
@@ -320,15 +351,35 @@ impl Classificador {
         &self,
         entradas: &[EntradaClassificacao],
     ) -> Vec<ResultadoClassificacao> {
-        let fases: Vec<Fase> = entradas.iter().map(|e| self.fase_primaria(e)).collect();
-        fases
-            .into_iter()
-            .zip(entradas)
-            .map(|(f, e)| match f {
-                Fase::Pronto(out) => out,
-                Fase::AguardaSecundario(p) => self.fase_secundaria(e, p),
-            })
-            .collect()
+        // Transporte por jobs (Hub): uma thread por item do lote, cada uma bloqueada no seu job,
+        // para o Hub enfileirar o lote inteiro de uma vez (o tamanho do lote limita as threads;
+        // o agente já parte em blocos de `ia.lote`). Nos demais, um item por vez, como sempre.
+        let em_paralelo = self.primario.usa_jobs() && entradas.len() > 1;
+        let inesperada = || {
+            falha_total(
+                ResultadoClassificacao::default(),
+                "falha inesperada na thread da IA".into(),
+            )
+        };
+        let fases: Vec<Fase> = if em_paralelo {
+            em_threads(
+                entradas.iter().collect(),
+                |e| self.fase_primaria(e),
+                || Fase::Pronto(inesperada()),
+            )
+        } else {
+            entradas.iter().map(|e| self.fase_primaria(e)).collect()
+        };
+        let pares: Vec<(Fase, &EntradaClassificacao)> = fases.into_iter().zip(entradas).collect();
+        let fechar = |(f, e): (Fase, &EntradaClassificacao)| match f {
+            Fase::Pronto(out) => out,
+            Fase::AguardaSecundario(p) => self.fase_secundaria(e, p),
+        };
+        if em_paralelo {
+            em_threads(pares, fechar, inesperada)
+        } else {
+            pares.into_iter().map(fechar).collect()
+        }
     }
 
     /// Primário + visão. Resolve tudo que não depende do segundo parecer.
@@ -447,6 +498,22 @@ struct Pendente {
 enum Fase {
     Pronto(ResultadoClassificacao),
     AguardaSecundario(Pendente),
+}
+
+/// Roda `f` em uma thread por item (todas de uma vez) e junta na ordem dos itens. Thread que
+/// entra em pânico vira `se_panico()` (a IA nunca derruba o agente).
+fn em_threads<T: Send, R: Send>(
+    itens: Vec<T>,
+    f: impl Fn(T) -> R + Sync,
+    se_panico: impl Fn() -> R,
+) -> Vec<R> {
+    std::thread::scope(|s| {
+        let f = &f;
+        let hs: Vec<_> = itens.into_iter().map(|i| s.spawn(move || f(i))).collect();
+        hs.into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| se_panico()))
+            .collect()
+    })
 }
 
 fn falha_total(mut out: ResultadoClassificacao, detalhe: String) -> ResultadoClassificacao {

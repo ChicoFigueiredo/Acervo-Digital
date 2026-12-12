@@ -1,6 +1,7 @@
 //! Servidor HTTP falso (127.0.0.1:0) com respostas roteirizadas e fixtures de entrada.
 #![allow(dead_code, clippy::unwrap_used)]
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,45 +12,65 @@ use dag_biblio::{EstadoLeitura, FormatoLivro, PaginaTexto, ResultadoExtracao};
 use dag_biblio_ia::{EntradaClassificacao, PerfilModelo, VocabularioHomologado};
 use serde_json::{Value, json};
 
+/// Requisição recebida, com método e cabeçalhos (nomes em minúsculas).
+#[derive(Debug, Clone)]
+pub struct Req {
+    pub metodo: String,
+    pub caminho: String,
+    pub corpo: Value,
+    pub cabecalhos: BTreeMap<String, String>,
+}
+
 pub enum Resp {
     Json(u16, String),
+    /// Como `Json`, com cabeçalhos de resposta extras.
+    JsonCab(u16, String, Vec<(String, String)>),
     /// Espera antes de responder (para testar timeout).
     Atraso(Duration, Box<Resp>),
     /// Fecha a conexão sem responder.
     Fechar,
 }
 
-pub type Handler = dyn Fn(&str, &Value) -> Option<Resp> + Send + Sync;
+pub type Handler = dyn Fn(&Req) -> Option<Resp> + Send + Sync;
 
 pub struct Falso {
     pub endpoint: String,
     /// (caminho, corpo JSON) de cada requisição recebida.
     pub requisicoes: Arc<Mutex<Vec<(String, Value)>>>,
+    /// As mesmas requisições, com método e cabeçalhos.
+    pub detalhes: Arc<Mutex<Vec<Req>>>,
     parar: Arc<AtomicBool>,
     addr: std::net::SocketAddr,
 }
 
 impl Falso {
     pub fn novo(handler: impl Fn(&str, &Value) -> Option<Resp> + Send + Sync + 'static) -> Self {
+        Self::novo_req(move |r| handler(&r.caminho, &r.corpo))
+    }
+
+    /// Handler que enxerga método e cabeçalhos.
+    pub fn novo_req(handler: impl Fn(&Req) -> Option<Resp> + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let parar = Arc::new(AtomicBool::new(false));
         let requisicoes = Arc::new(Mutex::new(Vec::new()));
+        let detalhes = Arc::new(Mutex::new(Vec::new()));
         let handler: Arc<Handler> = Arc::new(handler);
-        let (p, r) = (parar.clone(), requisicoes.clone());
+        let (p, r, d) = (parar.clone(), requisicoes.clone(), detalhes.clone());
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 if p.load(Ordering::Relaxed) {
                     break;
                 }
                 let Ok(conn) = conn else { continue };
-                let (h, r) = (handler.clone(), r.clone());
-                std::thread::spawn(move || atender(conn, &*h, &r));
+                let (h, r, d) = (handler.clone(), r.clone(), d.clone());
+                std::thread::spawn(move || atender(conn, &*h, &r, &d));
             }
         });
         Self {
             endpoint: format!("http://{addr}"),
             requisicoes,
+            detalhes,
             parar,
             addr,
         }
@@ -62,6 +83,17 @@ impl Falso {
             .iter()
             .filter(|(c, _)| c == caminho)
             .count()
+    }
+
+    /// Requisições com método e caminho dados (`"POST"`, `"/v1/jobs"`).
+    pub fn reqs(&self, metodo: &str, caminho: &str) -> Vec<Req> {
+        self.detalhes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.metodo == metodo && r.caminho == caminho)
+            .cloned()
+            .collect()
     }
 
     pub fn ultimo_corpo(&self, caminho: &str) -> Value {
@@ -83,7 +115,12 @@ impl Drop for Falso {
     }
 }
 
-fn atender(mut s: TcpStream, h: &Handler, reg: &Mutex<Vec<(String, Value)>>) {
+fn atender(
+    mut s: TcpStream,
+    h: &Handler,
+    reg: &Mutex<Vec<(String, Value)>>,
+    det: &Mutex<Vec<Req>>,
+) {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let (cabecalho_fim, tamanho) = loop {
@@ -112,10 +149,24 @@ fn atender(mut s: TcpStream, h: &Handler, reg: &Mutex<Vec<(String, Value)>>) {
         buf.extend_from_slice(&tmp[..n]);
     }
     let cab = String::from_utf8_lossy(&buf[..cabecalho_fim]).into_owned();
-    let caminho = cab.split_whitespace().nth(1).unwrap_or("/").to_owned();
+    let mut linhas = cab.lines();
+    let mut primeira = linhas.next().unwrap_or("").split_whitespace();
+    let metodo = primeira.next().unwrap_or("GET").to_owned();
+    let caminho = primeira.next().unwrap_or("/").to_owned();
+    let cabecalhos: BTreeMap<String, String> = linhas
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_owned()))
+        .collect();
     let corpo: Value = serde_json::from_slice(&buf[cabecalho_fim..]).unwrap_or(Value::Null);
     reg.lock().unwrap().push((caminho.clone(), corpo.clone()));
-    let resp = h(&caminho, &corpo).unwrap_or_else(|| padrao(&caminho));
+    let req = Req {
+        metodo,
+        caminho: caminho.clone(),
+        corpo,
+        cabecalhos,
+    };
+    det.lock().unwrap().push(req.clone());
+    let resp = h(&req).unwrap_or_else(|| padrao(&caminho));
     enviar(&mut s, resp);
 }
 
@@ -126,9 +177,14 @@ fn enviar(s: &mut TcpStream, r: Resp) {
             std::thread::sleep(d);
             enviar(s, *r);
         }
-        Resp::Json(status, corpo) => {
+        Resp::Json(status, corpo) => enviar(s, Resp::JsonCab(status, corpo, vec![])),
+        Resp::JsonCab(status, corpo, extras) => {
+            let extras: String = extras
+                .iter()
+                .map(|(k, v)| format!("{k}: {v}\r\n"))
+                .collect();
             let msg = format!(
-                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corpo}",
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{extras}Content-Length: {}\r\nConnection: close\r\n\r\n{corpo}",
                 corpo.len()
             );
             let _ = s.write_all(msg.as_bytes());

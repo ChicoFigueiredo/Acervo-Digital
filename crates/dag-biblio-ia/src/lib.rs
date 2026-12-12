@@ -16,6 +16,7 @@ pub mod cliente;
 pub mod entrada;
 pub mod erro;
 pub mod esquema;
+pub mod hub;
 pub mod modelo;
 pub mod normaliza;
 pub mod prompt;
@@ -31,7 +32,13 @@ pub use cliente::{ClienteLlm, ConfigCliente, InfoServidor, Mensagem, Metricas, R
 pub use entrada::{DecisaoExemplo, EntradaClassificacao, ExemploAprovado, VocabularioHomologado};
 pub use erro::{ErroIa, Resultado};
 pub use esquema::PapelPessoa;
-pub use modelo::{Backend, ConfigIa, ModoSaida, PapelModelo, PerfilModelo};
+pub use hub::{
+    ConfigHubCliente, ConfigJobs, EstadoJobHub, JobHub, RegistroEmMemoria, RegistroJobsHub,
+    RelatorioReconciliacao, config_cliente_do_perfil,
+};
+pub use modelo::{
+    Backend, ConfigIa, ModoSaida, ModoTransporteHub, PapelModelo, PerfilHub, PerfilModelo,
+};
 pub use registro::{DecisaoValidador, RegistroInferencia};
 pub use validador::{
     Colaborador, ConfigValidador, FatosConfianca, MotivoRejeicao, Rejeicao, ResultadoValidacao,

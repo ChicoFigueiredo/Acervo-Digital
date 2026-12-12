@@ -29,6 +29,8 @@ pub enum ErroIa {
     ModeloAusente(String),
     #[error("processo do servidor de IA: {0}")]
     Servidor(String),
+    #[error("IA Hub: {0}")]
+    Hub(String),
     #[error("E/S: {0}")]
     Io(#[from] std::io::Error),
 }

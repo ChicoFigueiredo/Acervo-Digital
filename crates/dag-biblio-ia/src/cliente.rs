@@ -2,20 +2,24 @@
 //!
 //! Dois protocolos: OpenAI-compatível (`llama-server`, Ollama `/v1`) e API nativa do Ollama
 //! (`/api/chat`). Temperatura 0, seed fixa, timeout, retries limitados e limite de tamanho da
-//! resposta. Só HTTP puro em loopback: o texto dos livros nunca sai da máquina por acidente.
+//! resposta. Só HTTP puro em loopback: o texto dos livros nunca sai da máquina por acidente. A
+//! única exceção é o modo Hub (ADR 0010): com `permitir_tailnet`, aceita também o IP da Tailscale
+//! (100.64.0.0/10) e nomes `*.ts.net`, nunca outro endereço.
 //!
 //! Por que `ureq` (sem TLS)? É Rust puro, pequeno, síncrono (o agente já usa threads) e maduro;
 //! com `default-features = false` não puxa rustls/ring/gzip. Não há TLS porque o servidor é local.
 
+use std::fmt;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::erro::{ErroIa, Resultado, indica_falta_de_memoria};
+use crate::hub::ConfigHubCliente;
 use crate::modelo::{Backend, ModoSaida, PerfilModelo, quantizacao_do_nome};
 
 /// Parâmetros de transporte.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConfigCliente {
     /// Tempo total por tentativa.
     pub timeout: Duration,
@@ -28,7 +32,30 @@ pub struct ConfigCliente {
     pub limite_resposta: usize,
     /// Permite endpoint fora do loopback (o conteúdo dos livros sairia da máquina).
     pub permitir_nao_local: bool,
+    /// Permite endpoint na rede privada da Tailscale (IP 100.64.0.0/10 ou nome `*.ts.net`), e
+    /// só ela. Não afrouxa o resto: qualquer outro endereço fora do loopback continua recusado.
+    /// Só o modo Hub liga isto (ver [`crate::hub::config_cliente_do_perfil`]).
+    pub permitir_tailnet: bool,
     pub chave_api: Option<String>,
+    /// Modo Hub: cabeçalho de Transbordo em toda chamada e, opcionalmente, transporte por jobs.
+    pub hub: Option<Box<ConfigHubCliente>>,
+}
+
+// `Debug` à mão: a chave nunca aparece em `{:?}`, em log nem em erro.
+impl fmt::Debug for ConfigCliente {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfigCliente")
+            .field("timeout", &self.timeout)
+            .field("timeout_conexao", &self.timeout_conexao)
+            .field("tentativas", &self.tentativas)
+            .field("espera_inicial", &self.espera_inicial)
+            .field("limite_resposta", &self.limite_resposta)
+            .field("permitir_nao_local", &self.permitir_nao_local)
+            .field("permitir_tailnet", &self.permitir_tailnet)
+            .field("chave_api", &self.chave_api.as_ref().map(|_| "***"))
+            .field("hub", &self.hub)
+            .finish()
+    }
 }
 
 impl Default for ConfigCliente {
@@ -40,7 +67,9 @@ impl Default for ConfigCliente {
             espera_inicial: Duration::from_millis(500),
             limite_resposta: 4 * 1024 * 1024,
             permitir_nao_local: false,
+            permitir_tailnet: false,
             chave_api: None,
+            hub: None,
         }
     }
 }
@@ -89,6 +118,10 @@ pub struct RespostaChat {
     /// Tempo de parede da chamada bem-sucedida.
     pub tempo: Duration,
     pub modelo_reportado: Option<String>,
+    /// Modo Hub: onde rodou (`X-IA-Hub-Executado-Em` ou `executed_on` do job: `local`, `nuvem:...`).
+    pub executado_em: Option<String>,
+    /// Modo Hub/jobs: id do job no Hub.
+    pub job_id: Option<String>,
 }
 
 /// O que o servidor diz sobre si e o modelo (B-23).
@@ -105,15 +138,53 @@ pub struct InfoServidor {
     /// Ollama `/api/ps`: bytes do modelo na VRAM.
     pub vram_modelo_bytes: Option<u64>,
     pub avisos: Vec<String>,
+    /// Modo Hub: onde a chamada rodou (`local`, `nuvem:...`); preenchido pelo classificador.
+    #[serde(default)]
+    pub executado_em: Option<String>,
+    /// Modo Hub: `model` devolvido na resposta (pode diferir do id da Capacidade).
+    #[serde(default)]
+    pub modelo_reportado: Option<String>,
+    /// Modo Hub/jobs: id do job (rastreio no Hub).
+    #[serde(default)]
+    pub job_id: Option<String>,
+}
+
+/// Resposta HTTP crua de uma tentativa.
+#[derive(Debug, Clone)]
+pub(crate) struct RespostaHttp {
+    pub status: u16,
+    pub corpo: String,
+    /// `X-IA-Hub-Executado-Em`, se vier.
+    pub executado_em: Option<String>,
+}
+
+/// Para onde e com qual chave uma requisição vai (o chat síncrono e o miolo têm chaves e portas
+/// diferentes).
+pub(crate) struct Alvo<'a> {
+    pub agente: &'a ureq::Agent,
+    pub base: &'a str,
+    pub chave: Option<&'a str>,
+}
+
+impl<'a> Alvo<'a> {
+    fn sincrono(c: &'a ClienteLlm) -> Self {
+        Self {
+            agente: &c.agente,
+            base: &c.base,
+            chave: c.cfg.chave_api.as_deref(),
+        }
+    }
 }
 
 /// Cliente de um modelo (um endpoint + um perfil).
 #[derive(Debug)]
 pub struct ClienteLlm {
     perfil: PerfilModelo,
-    cfg: ConfigCliente,
+    pub(crate) cfg: ConfigCliente,
     base: String,
     agente: ureq::Agent,
+    /// Miolo do Hub (porta 8010), só no transporte por jobs.
+    pub(crate) jobs: Option<Box<crate::hub::AlvoJobs>>,
 }
 
 fn base_do_endpoint(endpoint: &str) -> Resultado<String> {
@@ -137,31 +208,24 @@ fn base_do_endpoint(endpoint: &str) -> Resultado<String> {
     Ok(e)
 }
 
-/// O endpoint (`http://host[:porta][/caminho]`) é, de fato, a própria máquina? Analisa a
-/// autoridade de forma estrita: recusa `usuario@host` (o host real seria o que vem depois do
-/// `@`), nomes que só começam com `127.` ou `localhost` (`127.evil.com`, `localhost.evil`),
-/// barra invertida e portas inválidas. Só `localhost` e IPs de loopback (v4 e v6) passam.
-#[must_use]
-pub fn endpoint_e_loopback(url: &str) -> bool {
+/// Extrai o host de `http://host[:porta][/caminho]` com análise estrita da autoridade: recusa
+/// `usuario@host` (o host real seria o que vem depois do `@`), barra invertida, espaços e
+/// controles, e portas inválidas. Devolve o host sem colchetes (IPv6) e sem porta.
+fn host_do_endpoint(url: &str) -> Option<&str> {
     let url = url.trim();
     let resto = url
         .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"));
-    let Some(resto) = resto else {
-        return false;
-    };
+        .or_else(|| url.strip_prefix("https://"))?;
     let autoridade = resto.split(['/', '?', '#']).next().unwrap_or("");
     if autoridade.is_empty()
         || autoridade
             .chars()
             .any(|c| c == '@' || c == '\\' || c.is_whitespace() || c.is_control())
     {
-        return false;
+        return None;
     }
     let (host, porta) = if let Some(v6) = autoridade.strip_prefix('[') {
-        let Some((h, r)) = v6.split_once(']') else {
-            return false;
-        };
+        let (h, r) = v6.split_once(']')?;
         (
             h,
             r.strip_prefix(':')
@@ -175,8 +239,19 @@ pub fn endpoint_e_loopback(url: &str) -> bool {
     };
     match porta {
         Some(p) if p.is_empty() || (p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit())) => {}
-        _ => return false,
+        _ => return None,
     }
+    Some(host)
+}
+
+/// O endpoint (`http://host[:porta][/caminho]`) é, de fato, a própria máquina? Só `localhost` e
+/// IPs de loopback (v4 e v6) passam; nomes que só começam com `127.` ou `localhost`
+/// (`127.evil.com`, `localhost.evil`) e `usuario@host` não.
+#[must_use]
+pub fn endpoint_e_loopback(url: &str) -> bool {
+    let Some(host) = host_do_endpoint(url) else {
+        return false;
+    };
     if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
@@ -184,35 +259,103 @@ pub fn endpoint_e_loopback(url: &str) -> bool {
         .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
+/// O endpoint está na rede privada da Tailscale? Aceita IPv4 em 100.64.0.0/10 (CGNAT, onde a
+/// Tailscale numera os aparelhos) e nome DNS terminado em `.ts.net` (MagicDNS), com ao menos um
+/// rótulo antes. Mesma análise estrita da autoridade que [`endpoint_e_loopback`]: `usuario@host`,
+/// `cerebro.ts.net.evil.com`, `100.63.x.x`, `100.128.x.x` e IPv6 não passam. Observação: `.ts.net`
+/// é o domínio de todas as tailnets; quem decide qual é a sua é a configuração (só GUI/CLI).
+#[must_use]
+pub fn endpoint_e_tailnet(url: &str) -> bool {
+    let Some(host) = host_do_endpoint(url) else {
+        return false;
+    };
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        let o = ip.octets();
+        return o[0] == 100 && (64..=127).contains(&o[1]);
+    }
+    let h = host.to_ascii_lowercase();
+    let Some(prefixo) = h.strip_suffix(".ts.net") else {
+        return false;
+    };
+    !prefixo.is_empty()
+        && prefixo.split('.').all(|rotulo| {
+            !rotulo.is_empty()
+                && rotulo.len() <= 63
+                && !rotulo.starts_with('-')
+                && !rotulo.ends_with('-')
+                && rotulo
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
 fn e_loopback(base: &str) -> bool {
     endpoint_e_loopback(base)
+}
+
+/// Política de destino: loopback; ou Tailscale com `permitir_tailnet`; ou qualquer um com
+/// `permitir_nao_local` (o texto dos livros sairia da máquina: só por decisão explícita).
+fn validar_destino(base: &str, cfg: &ConfigCliente) -> Resultado<()> {
+    if cfg.permitir_nao_local
+        || e_loopback(base)
+        || (cfg.permitir_tailnet && endpoint_e_tailnet(base))
+    {
+        return Ok(());
+    }
+    let onde = if cfg.permitir_tailnet {
+        "nem da rede privada da Tailscale (100.64.0.0/10 ou *.ts.net)"
+    } else {
+        "e a rede da Tailscale não foi liberada"
+    };
+    Err(ErroIa::Endpoint(format!(
+        "`{base}` não é local ({onde}); o conteúdo dos livros não pode sair da máquina sem permissão explícita"
+    )))
+}
+
+/// Agente HTTP: sem redirecionamento (um 30x não pode levar o texto dos livros para outro host).
+pub(crate) fn agente_http(timeout_conexao: Duration, timeout: Duration) -> ureq::Agent {
+    let config = ureq::config::Config::builder()
+        .timeout_global(Some(timeout))
+        .timeout_connect(Some(timeout_conexao))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build();
+    ureq::Agent::new_with_config(config)
 }
 
 impl ClienteLlm {
     /// Cria o cliente a partir de um perfil.
     ///
     /// # Errors
-    /// `Endpoint` se o endpoint não for `http://` ou não for loopback (sem `permitir_nao_local`).
+    /// `Endpoint` se o endpoint não for `http://` ou não for loopback (sem `permitir_nao_local`;
+    /// com `permitir_tailnet`, o IP/nome da Tailscale também passa). O mesmo vale para a URL do
+    /// miolo no transporte por jobs.
     pub fn novo(perfil: PerfilModelo, cfg: ConfigCliente) -> Resultado<Self> {
         let base = base_do_endpoint(&perfil.endpoint)?;
-        if !cfg.permitir_nao_local && !e_loopback(&base) {
-            return Err(ErroIa::Endpoint(format!(
-                "`{base}` não é local; o conteúdo dos livros não pode sair da máquina sem permissão explícita"
-            )));
+        validar_destino(&base, &cfg)?;
+        if cfg.hub.is_some() && perfil.backend != Backend::OpenAi {
+            return Err(ErroIa::Configuracao(
+                "o IA Hub fala o protocolo OpenAI: use backend `open_ai` no perfil".into(),
+            ));
         }
-        let config = ureq::config::Config::builder()
-            .timeout_global(Some(cfg.timeout))
-            .timeout_connect(Some(cfg.timeout_conexao))
-            // Sem redirecionamento: um 30x do servidor local não pode levar o texto dos livros
-            // para fora do loopback.
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build();
+        let jobs = match cfg.hub.as_ref().and_then(|h| h.jobs.as_ref()) {
+            Some(j) => {
+                let base_jobs = base_do_endpoint(&j.url)?;
+                validar_destino(&base_jobs, &cfg)?;
+                Some(Box::new(crate::hub::AlvoJobs::novo(
+                    base_jobs,
+                    j,
+                    cfg.timeout_conexao,
+                )))
+            }
+            None => None,
+        };
         Ok(Self {
             perfil,
-            cfg,
             base,
-            agente: ureq::Agent::new_with_config(config),
+            agente: agente_http(cfg.timeout_conexao, cfg.timeout),
+            jobs,
+            cfg,
         })
     }
 
@@ -226,35 +369,66 @@ impl ClienteLlm {
         &self.cfg
     }
 
-    /// Uma tentativa HTTP. Devolve (status, corpo).
-    fn http(&self, caminho: &str, corpo: Option<&str>) -> Resultado<(u16, String)> {
-        let url = format!("{}{caminho}", self.base);
+    /// Uma tentativa HTTP em `alvo`. `corpo = None` faz GET; `Some("")`, POST sem corpo.
+    pub(crate) fn requisitar(
+        &self,
+        alvo: &Alvo<'_>,
+        caminho: &str,
+        corpo: Option<&str>,
+        extras: &[(&str, &str)],
+    ) -> Resultado<RespostaHttp> {
+        let url = format!("{}{caminho}", alvo.base);
         let limite = self.cfg.limite_resposta;
+        let transbordo = self.cfg.hub.as_ref().map(|h| h.transbordo.as_str());
         let resultado = if let Some(c) = corpo {
-            let mut req = self
+            let mut req = alvo
                 .agente
                 .post(&url)
                 .header("Content-Type", "application/json");
-            if let Some(k) = &self.cfg.chave_api {
+            if let Some(k) = alvo.chave {
                 req = req.header("Authorization", &format!("Bearer {k}"));
             }
-            req.send(c)
+            if let Some(t) = transbordo {
+                req = req.header(crate::hub::CABECALHO_TRANSBORDO, t);
+            }
+            for (k, v) in extras {
+                req = req.header(*k, *v);
+            }
+            if c.is_empty() {
+                req.send_empty()
+            } else {
+                req.send(c)
+            }
         } else {
-            let mut req = self.agente.get(&url);
-            if let Some(k) = &self.cfg.chave_api {
+            let mut req = alvo.agente.get(&url);
+            if let Some(k) = alvo.chave {
                 req = req.header("Authorization", &format!("Bearer {k}"));
+            }
+            if let Some(t) = transbordo {
+                req = req.header(crate::hub::CABECALHO_TRANSBORDO, t);
             }
             req.call()
         };
         let mut resp = resultado.map_err(|e| self.mapear(&e))?;
         let status = resp.status().as_u16();
-        let texto = resp
+        let cab = |nome: &str| {
+            resp.headers()
+                .get(nome)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let executado_em = cab(crate::hub::CABECALHO_EXECUTADO_EM);
+        let corpo = resp
             .body_mut()
             .with_config()
             .limit(limite as u64)
             .read_to_string()
             .map_err(|e| self.mapear(&e))?;
-        Ok((status, texto))
+        Ok(RespostaHttp {
+            status,
+            corpo,
+            executado_em,
+        })
     }
 
     fn mapear(&self, e: &ureq::Error) -> ErroIa {
@@ -267,19 +441,32 @@ impl ClienteLlm {
 
     /// HTTP com retries limitados e tratamento de status.
     fn http_com_retries(&self, caminho: &str, corpo: Option<&str>) -> Resultado<String> {
+        self.http_com_retries_em(&Alvo::sincrono(self), caminho, corpo, &[])
+            .map(|r| r.corpo)
+    }
+
+    /// Como `http_com_retries`, em qualquer alvo. Só 2xx volta como `Ok`; 4xx/5xx viram erro
+    /// (`MemoriaInsuficiente` se o texto indicar falta de memória).
+    pub(crate) fn http_com_retries_em(
+        &self,
+        alvo: &Alvo<'_>,
+        caminho: &str,
+        corpo: Option<&str>,
+        extras: &[(&str, &str)],
+    ) -> Resultado<RespostaHttp> {
         let total = self.cfg.tentativas.max(1);
         let mut espera = self.cfg.espera_inicial;
         let mut ultimo: Option<ErroIa> = None;
         for tentativa in 1..=total {
-            let r = self.http(caminho, corpo).and_then(|(status, texto)| {
-                if (200..300).contains(&status) {
-                    Ok(texto)
-                } else if indica_falta_de_memoria(&texto) {
-                    Err(ErroIa::MemoriaInsuficiente(recortar(&texto, 300)))
+            let r = self.requisitar(alvo, caminho, corpo, extras).and_then(|r| {
+                if (200..300).contains(&r.status) {
+                    Ok(r)
+                } else if indica_falta_de_memoria(&r.corpo) {
+                    Err(ErroIa::MemoriaInsuficiente(recortar(&r.corpo, 300)))
                 } else {
                     Err(ErroIa::Http {
-                        status,
-                        corpo: recortar(&texto, 300),
+                        status: r.status,
+                        corpo: recortar(&r.corpo, 300),
                     })
                 }
             });
@@ -387,7 +574,8 @@ impl ClienteLlm {
         corpo
     }
 
-    /// Envia o chat e normaliza a resposta dos dois protocolos.
+    /// Envia o chat e normaliza a resposta dos dois protocolos. No modo Hub com jobs, o pedido
+    /// vira um job do miolo (fila durável, retomável); caso contrário é uma chamada síncrona.
     ///
     /// # Errors
     /// Qualquer `ErroIa` de transporte/HTTP/resposta; `SaidaTruncada` se o modelo foi cortado.
@@ -397,26 +585,45 @@ impl ClienteLlm {
         esquema: Option<&Value>,
         imagens_base64: &[String],
     ) -> Resultado<RespostaChat> {
-        let corpo = self
-            .montar_corpo(mensagens, esquema, imagens_base64)
-            .to_string();
+        let corpo = self.montar_corpo(mensagens, esquema, imagens_base64);
+        let r = if self.jobs.is_some() {
+            self.chat_por_job(&corpo)?
+        } else {
+            self.chat_sincrono(&corpo)?
+        };
+        if r.truncada {
+            return Err(ErroIa::SaidaTruncada);
+        }
+        Ok(r)
+    }
+
+    /// Há transporte por jobs (as chamadas de um lote podem ser enfileiradas em paralelo)?
+    #[must_use]
+    pub fn usa_jobs(&self) -> bool {
+        self.jobs.is_some()
+    }
+
+    fn chat_sincrono(&self, corpo: &Value) -> Resultado<RespostaChat> {
         let caminho = match self.perfil.backend {
             Backend::Ollama => "/api/chat",
             Backend::OpenAi => "/v1/chat/completions",
         };
         let inicio = Instant::now();
-        let texto = self.http_com_retries(caminho, Some(&corpo))?;
+        let resp = self.http_com_retries_em(
+            &Alvo::sincrono(self),
+            caminho,
+            Some(&corpo.to_string()),
+            &[],
+        )?;
         let tempo = inicio.elapsed();
-        let v: Value = serde_json::from_str(&texto)
+        let v: Value = serde_json::from_str(&resp.corpo)
             .map_err(|e| ErroIa::RespostaInvalida(format!("JSON: {e}")))?;
         let mut r = match self.perfil.backend {
             Backend::Ollama => interpretar_ollama(&v)?,
             Backend::OpenAi => interpretar_openai(&v)?,
         };
         r.tempo = tempo;
-        if r.truncada {
-            return Err(ErroIa::SaidaTruncada);
-        }
+        r.executado_em = resp.executado_em;
         Ok(r)
     }
 
@@ -449,9 +656,35 @@ impl ClienteLlm {
     /// # Errors
     /// Só falha se o servidor estiver inalcançável; detalhes ausentes viram `avisos`.
     pub fn info_servidor(&self) -> Resultado<InfoServidor> {
+        if self.cfg.hub.is_some() {
+            return Ok(self.info_hub());
+        }
         match self.perfil.backend {
             Backend::OpenAi => self.info_openai(),
             Backend::Ollama => self.info_ollama(),
+        }
+    }
+
+    /// Modo Hub: o LiteLLM e o miolo não têm `/props` nem `/api/show`, então nada é perguntado
+    /// ao servidor (e nada falha com o Hub fora do ar). A proveniência (B-23) leva o id da
+    /// Capacidade como modelo e, a cada resposta, `model`, onde rodou e o id do job.
+    fn info_hub(&self) -> InfoServidor {
+        let modo = if self.jobs.is_some() {
+            "jobs (miolo)"
+        } else {
+            "síncrono (LiteLLM)"
+        };
+        InfoServidor {
+            modelo_id: Some(self.perfil.nome.clone()),
+            n_ctx: Some(u64::from(self.perfil.contexto)),
+            multimodal: Some(self.perfil.multimodal),
+            versao_servidor: Some(format!("ia-hub, {modo}")),
+            avisos: vec![
+                "modo Hub: sem /props nem /api/show; quantização e contexto reais do motor não \
+                 são informados (o contexto acima é o pedido no perfil)"
+                    .into(),
+            ],
+            ..InfoServidor::default()
         }
     }
 
@@ -578,20 +811,23 @@ fn nome_ollama_igual(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
-fn recortar(s: &str, max: usize) -> String {
+pub(crate) fn recortar(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-fn interpretar_openai(v: &Value) -> Resultado<RespostaChat> {
+pub(crate) fn interpretar_openai(v: &Value) -> Resultado<RespostaChat> {
     let escolha = v
         .pointer("/choices/0")
         .ok_or_else(|| ErroIa::RespostaInvalida("sem choices[0]".into()))?;
-    let conteudo = escolha
-        .pointer("/message/content")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ErroIa::RespostaInvalida("sem message.content".into()))?
-        .to_owned();
     let truncada = escolha["finish_reason"].as_str() == Some("length");
+    // Só `content` vale. Modelos com raciocínio (gpt-oss) trazem o pensamento em
+    // `reasoning_content`/`reasoning`, que nunca vai ao validador. Se o raciocínio consumiu o
+    // limite de tokens, `content` vem nulo com `finish_reason: length`: é saída truncada.
+    let conteudo = match escolha.pointer("/message/content") {
+        Some(Value::String(c)) => c.clone(),
+        Some(Value::Null) | None if truncada => String::new(),
+        _ => return Err(ErroIa::RespostaInvalida("sem message.content".into())),
+    };
     let mut m = Metricas {
         tokens_entrada: v.pointer("/usage/prompt_tokens").and_then(Value::as_u64),
         tokens_saida: v
@@ -612,6 +848,8 @@ fn interpretar_openai(v: &Value) -> Resultado<RespostaChat> {
         metricas: m,
         tempo: Duration::ZERO,
         modelo_reportado: v["model"].as_str().map(str::to_owned),
+        executado_em: None,
+        job_id: None,
     })
 }
 
@@ -649,6 +887,8 @@ fn interpretar_ollama(v: &Value) -> Resultado<RespostaChat> {
         },
         tempo: Duration::ZERO,
         modelo_reportado: v["model"].as_str().map(str::to_owned),
+        executado_em: None,
+        job_id: None,
     })
 }
 
@@ -685,6 +925,35 @@ mod testes {
             "http://",
         ] {
             assert!(!l(ruim), "{ruim}");
+        }
+    }
+
+    #[test]
+    fn endpoint_tailnet_estrito() {
+        use super::endpoint_e_tailnet as t;
+        for ok in [
+            "http://100.82.105.82:4000/v1",
+            "http://100.64.0.0",
+            "http://100.127.255.255:8010",
+            "http://cerebro.tailaf0880.ts.net:4000",
+            "http://Cerebro.TailAF0880.TS.NET/v1",
+        ] {
+            assert!(t(ok), "{ok}");
+        }
+        for ruim in [
+            "http://8.8.8.8",
+            "http://exemplo.com",
+            "http://100.63.0.1",
+            "http://100.128.0.1",
+            "http://cerebro.ts.net.evil.com",
+            "http://a@cerebro.ts.net",
+            "http://cerebro.ts.net@evil.com",
+            "http://ts.net",
+            "http://.ts.net",
+            "http://x..ts.net",
+            "http://127.0.0.1", // loopback é outra regra
+        ] {
+            assert!(!t(ruim), "{ruim}");
         }
     }
 

@@ -44,6 +44,38 @@ pub enum PapelModelo {
     Secundario,
 }
 
+/// Como um perfil fala com o IA Hub (gateway local de IA na tailnet). Presente = perfil em modo
+/// Hub: o endpoint do perfil é o LiteLLM (`http://cerebro.../v1`), o `nome` é o id da Capacidade
+/// (`llm-rapido`), a chave vem de variável de ambiente (nunca do JSON) e o cabeçalho
+/// `X-IA-Hub-Transbordo: proibir` vai em toda chamada. Veja `docs/adr/0010-ia-pelo-hub.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PerfilHub {
+    /// `sincrono` (chat direto no LiteLLM) ou `jobs` (fila durável do miolo).
+    #[serde(default)]
+    pub modo: ModoTransporteHub,
+    /// Miolo (`http://cerebro...:8010`); só no modo `jobs`.
+    #[serde(default)]
+    pub url_jobs: Option<String>,
+    /// Nome da variável de ambiente com a chave virtual `sk-...` (padrão `IA_HUB_CHAVE`).
+    #[serde(default)]
+    pub chave_env: Option<String>,
+    /// Nome da variável de ambiente com a chave do miolo `ihk_...` (padrão `IA_HUB_CHAVE_JOBS`).
+    #[serde(default)]
+    pub chave_jobs_env: Option<String>,
+    /// Tempo máximo (s) esperando um job terminar, somando fila e execução (padrão 1800).
+    #[serde(default)]
+    pub espera_jobs_s: Option<u64>,
+}
+
+/// Transporte do modo Hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModoTransporteHub {
+    #[default]
+    Sincrono,
+    Jobs,
+}
+
 fn contexto_padrao() -> u32 {
     8192
 }
@@ -93,6 +125,9 @@ pub struct PerfilModelo {
     /// Anotação livre (ex.: "a instalar pelo usuário").
     #[serde(default)]
     pub nota: Option<String>,
+    /// Presente = o perfil fala com o IA Hub (ver [`PerfilHub`]); ausente = modo direto.
+    #[serde(default)]
+    pub hub: Option<Box<PerfilHub>>,
 }
 
 impl PerfilModelo {
@@ -114,6 +149,7 @@ impl PerfilModelo {
             ngl: None,
             extras: serde_json::Map::new(),
             nota: None,
+            hub: None,
         }
     }
 

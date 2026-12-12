@@ -1,0 +1,44 @@
+{
+  "limiar_confianca": 0.75,
+  "caracteres_por_token": 3.5,
+  "modelos": [
+    {
+      "nome": "gemma3:12b",
+      "quantizacao": "Q4_K_M",
+      "contexto": 8192,
+      "multimodal": true,
+      "endpoint": "http://127.0.0.1:11434",
+      "backend": "ollama",
+      "papel": "primario",
+      "nota": "modo direto (referência): Ollama local, como o DAG usa hoje"
+    },
+    {
+      "nome": "llm-rapido",
+      "contexto": 8192,
+      "multimodal": false,
+      "endpoint": "http://cerebro.tailaf0880.ts.net:4000/v1",
+      "backend": "open_ai",
+      "modo_saida": "json_schema",
+      "papel": "primario",
+      "max_tokens_saida": 4096,
+      "hub": { "modo": "sincrono" },
+      "nota": "modo Hub síncrono: LiteLLM, Capacidade llm-rapido (gpt-oss-20b). Chave: variável IA_HUB_CHAVE"
+    },
+    {
+      "nome": "llm-forte",
+      "contexto": 8192,
+      "multimodal": false,
+      "endpoint": "http://cerebro.tailaf0880.ts.net:4000/v1",
+      "backend": "open_ai",
+      "modo_saida": "json_schema",
+      "papel": "secundario",
+      "max_tokens_saida": 4096,
+      "hub": {
+        "modo": "jobs",
+        "url_jobs": "http://cerebro.tailaf0880.ts.net:8010",
+        "espera_jobs_s": 1800
+      },
+      "nota": "modo Hub por jobs: miolo, Capacidade llm-forte (gpt-oss-120b). Chave: variável IA_HUB_CHAVE_JOBS"
+    }
+  ]
+}

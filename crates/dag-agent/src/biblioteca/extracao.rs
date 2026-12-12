@@ -12,11 +12,12 @@ use std::time::Duration;
 use dag_biblio::{EstadoLeitura, FormatoLivro, ResultadoExtracao};
 use dag_biblio_ebook::{Extraido, OpcoesExtracao};
 use dag_biblio_ia::{
-    Backend, Classificador, ConfigCliente, ConfigIa, EntradaClassificacao, PapelModelo,
-    PerfilModelo, ResultadoClassificacao,
+    Backend, Classificador, ConfigCliente, ConfigIa, EntradaClassificacao, ModoSaida,
+    ModoTransporteHub, PapelModelo, PerfilHub, PerfilModelo, RegistroJobsHub,
+    ResultadoClassificacao,
 };
 use dag_biblio_pdf::{ConfigExtracaoPdf, Extrator, Fonte};
-use dag_core::ConfigBiblioteca;
+use dag_core::{ConfigBiblioteca, ModoHub, ProvedorIa};
 
 /// Resultado de extrair um arquivo.
 #[derive(Debug, Clone)]
@@ -358,6 +359,18 @@ pub trait ClassificadorIa: Send + Sync {
     ) -> Vec<Result<ResultadoClassificacao, String>> {
         entradas.iter().map(|e| self.classificar(e)).collect()
     }
+
+    /// Depois de montar a IA (início do processamento, p. ex. após um reinício): reconcilia o que
+    /// ficou em voo no Hub. Devolve uma linha de resumo para o log, ou `None` se não se aplica.
+    fn reconciliar(&self) -> Option<String> {
+        None
+    }
+
+    /// A fila do DAG foi cancelada: pede ao Hub o cancelamento dos jobs que ficaram pendentes.
+    /// Devolve quantos pedidos foram aceitos.
+    fn cancelar_pendentes(&self) -> usize {
+        0
+    }
 }
 
 /// IA indisponível.
@@ -376,52 +389,78 @@ impl ClassificadorIa for IaIndisponivel {
     }
 }
 
-/// IA real: `dag_biblio_ia::Classificador` (Ollama ou llama-server em loopback).
+/// IA real: `dag_biblio_ia::Classificador` (Ollama ou llama-server em loopback; ou o IA Hub).
 pub struct IaLocal {
     inner: Classificador,
     nome: String,
+    /// Provedor Hub (a reconciliação e o cancelamento de jobs só fazem sentido nele).
+    hub: bool,
 }
 
 impl std::fmt::Debug for IaLocal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("IaLocal").field("nome", &self.nome).finish()
+        f.debug_struct("IaLocal")
+            .field("nome", &self.nome)
+            .field("hub", &self.hub)
+            .finish()
     }
 }
 
+/// Perfil de modelo de um papel no modo Hub: protocolo OpenAI no LiteLLM; o nome é o id da
+/// Capacidade; as chaves vêm das variáveis de ambiente nomeadas na configuração.
+fn perfil_hub(cfg: &ConfigBiblioteca, capacidade: &str, papel: PapelModelo) -> PerfilModelo {
+    let h = &cfg.ia.hub;
+    let multimodal = h.multimodal && cfg.ia.usar_visao && papel == PapelModelo::Primario;
+    let mut p = PerfilModelo::ollama(capacidade, multimodal, papel);
+    p.endpoint.clone_from(&h.url_sincrono);
+    p.backend = Backend::OpenAi;
+    p.modo_saida = ModoSaida::JsonSchema;
+    p.contexto = h.contexto;
+    p.max_tokens_saida = h.max_tokens_saida;
+    p.hub = Some(Box::new(PerfilHub {
+        modo: match h.modo {
+            ModoHub::Sincrono => ModoTransporteHub::Sincrono,
+            ModoHub::Jobs => ModoTransporteHub::Jobs,
+        },
+        url_jobs: Some(h.url_jobs.clone()),
+        chave_env: Some(h.chave_env.clone()),
+        chave_jobs_env: Some(h.chave_jobs_env.clone()),
+        espera_jobs_s: Some(h.espera_jobs_s),
+    }));
+    p
+}
+
 impl IaLocal {
-    /// Monta a partir da configuração (primário e, se houver, segundo parecer).
+    /// Monta a partir da configuração (primário e, se houver, segundo parecer), lendo as chaves do
+    /// modo Hub do ambiente do processo e sem registro persistente de jobs.
     ///
     /// # Errors
-    /// Configuração inválida (endpoint fora do loopback, por exemplo).
+    /// Configuração inválida (endpoint fora do loopback e da Tailscale, chave do Hub ausente).
     pub fn da_config(cfg: &ConfigBiblioteca) -> Result<Self, String> {
-        let mut primario = PerfilModelo::ollama(
-            &cfg.ia.modelo_primario,
-            cfg.ia.usar_visao,
-            PapelModelo::Primario,
-        );
-        primario.endpoint.clone_from(&cfg.ia.endpoint);
-        primario.backend = Backend::Ollama;
-        let mut modelos = vec![primario];
-        if let Some(s) = &cfg.ia.modelo_secundario {
-            let mut p = PerfilModelo::ollama(s, false, PapelModelo::Secundario);
-            p.endpoint.clone_from(&cfg.ia.endpoint);
-            // Segundo parecer com contexto menor: cabe na VRAM junto dos outros programas. Se for
-            // o mesmo modelo do primário, usa o mesmo contexto: o Ollama recarrega o modelo a cada
-            // troca de `num_ctx` (medido no cerebro em 25/11: duas recargas por livro).
-            p.contexto = if s == &cfg.ia.modelo_primario {
-                modelos[0].contexto
-            } else {
-                4096
-            };
-            modelos.push(p);
-        }
-        // Qwen3 (e outros com "thinking") respondem direto no JSON Schema só com `think: false`.
-        for m in &mut modelos {
-            if m.nome.to_lowercase().starts_with("qwen3") {
-                m.extras
-                    .insert("think".into(), serde_json::Value::Bool(false));
+        Self::da_config_com(cfg, &|n| std::env::var(n).ok(), None)
+    }
+
+    /// Como [`Self::da_config`], com a leitura das variáveis de ambiente e o registro de jobs
+    /// injetáveis (o agente passa o registro do Catálogo; os testes, um falso).
+    ///
+    /// # Errors
+    /// Configuração inválida (endpoint fora do loopback e da Tailscale, chave do Hub ausente). A
+    /// mensagem cita o **nome** da variável, nunca o valor da chave.
+    pub fn da_config_com(
+        cfg: &ConfigBiblioteca,
+        env: &dyn Fn(&str) -> Option<String>,
+        registro: Option<Arc<dyn RegistroJobsHub>>,
+    ) -> Result<Self, String> {
+        let (modelos, nome) = if cfg.ia.provedor == ProvedorIa::Hub {
+            let h = &cfg.ia.hub;
+            let mut v = vec![perfil_hub(cfg, &h.modelo_primario, PapelModelo::Primario)];
+            if let Some(s) = &h.modelo_secundario {
+                v.push(perfil_hub(cfg, s, PapelModelo::Secundario));
             }
-        }
+            (v, h.modelo_primario.clone())
+        } else {
+            (perfis_diretos(cfg), cfg.ia.modelo_primario.clone())
+        };
         let ia_cfg = ConfigIa {
             modelos,
             ..ConfigIa::default()
@@ -430,12 +469,50 @@ impl IaLocal {
             timeout: Duration::from_secs(cfg.ia.timeout_s.max(5)),
             ..ConfigCliente::default()
         };
-        let inner = Classificador::da_config(&ia_cfg, &cliente).map_err(|e| e.to_string())?;
+        let mut inner = Classificador::da_config_com(&ia_cfg, &cliente, env, registro)
+            .map_err(|e| e.to_string())?;
+        if cfg.ia.provedor == ProvedorIa::Hub {
+            inner.usar_visao = cfg.ia.usar_visao;
+        }
         Ok(Self {
             inner,
-            nome: cfg.ia.modelo_primario.clone(),
+            nome,
+            hub: cfg.ia.provedor == ProvedorIa::Hub,
         })
     }
+}
+
+/// Perfis do modo direto (Ollama no loopback), como sempre foi.
+fn perfis_diretos(cfg: &ConfigBiblioteca) -> Vec<PerfilModelo> {
+    let mut primario = PerfilModelo::ollama(
+        &cfg.ia.modelo_primario,
+        cfg.ia.usar_visao,
+        PapelModelo::Primario,
+    );
+    primario.endpoint.clone_from(&cfg.ia.endpoint);
+    primario.backend = Backend::Ollama;
+    let mut modelos = vec![primario];
+    if let Some(s) = &cfg.ia.modelo_secundario {
+        let mut p = PerfilModelo::ollama(s, false, PapelModelo::Secundario);
+        p.endpoint.clone_from(&cfg.ia.endpoint);
+        // Segundo parecer com contexto menor: cabe na VRAM junto dos outros programas. Se for
+        // o mesmo modelo do primário, usa o mesmo contexto: o Ollama recarrega o modelo a cada
+        // troca de `num_ctx` (medido no cerebro em 25/11: duas recargas por livro).
+        p.contexto = if s == &cfg.ia.modelo_primario {
+            modelos[0].contexto
+        } else {
+            4096
+        };
+        modelos.push(p);
+    }
+    // Qwen3 (e outros com "thinking") respondem direto no JSON Schema só com `think: false`.
+    for m in &mut modelos {
+        if m.nome.to_lowercase().starts_with("qwen3") {
+            m.extras
+                .insert("think".into(), serde_json::Value::Bool(false));
+        }
+    }
+    modelos
 }
 
 impl ClassificadorIa for IaLocal {
@@ -460,5 +537,111 @@ impl ClassificadorIa for IaLocal {
             .into_iter()
             .map(Ok)
             .collect()
+    }
+
+    fn reconciliar(&self) -> Option<String> {
+        self.hub
+            .then(|| self.inner.primario.reconciliar_hub())
+            .flatten()
+            .map(|r| r.resumo())
+    }
+
+    fn cancelar_pendentes(&self) -> usize {
+        if self.hub {
+            self.inner.primario.cancelar_pendentes_hub()
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn cfg_hub(modo: ModoHub) -> ConfigBiblioteca {
+        let mut c = ConfigBiblioteca::default();
+        c.ia.ativa = true;
+        c.ia.provedor = ProvedorIa::Hub;
+        c.ia.hub.modo = modo;
+        c.ia.hub.modelo_secundario = Some("llm-forte".into());
+        c
+    }
+
+    fn com_chaves(n: &str) -> Option<String> {
+        match n {
+            "IA_HUB_CHAVE" => Some("sk-so-no-ambiente".into()),
+            "IA_HUB_CHAVE_JOBS" => Some("ihk_so-no-ambiente".into()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn hub_sem_chave_e_indisponivel_e_a_mensagem_so_cita_o_nome_da_variavel() {
+        for modo in [ModoHub::Sincrono, ModoHub::Jobs] {
+            let e = IaLocal::da_config_com(&cfg_hub(modo), &|_| None, None).unwrap_err();
+            let var = if modo == ModoHub::Sincrono {
+                "IA_HUB_CHAVE"
+            } else {
+                "IA_HUB_CHAVE_JOBS"
+            };
+            assert!(e.contains(var), "{e}");
+        }
+        let e = IaLocal::da_config_com(&cfg_hub(ModoHub::Sincrono), &|_| Some("  ".into()), None)
+            .unwrap_err();
+        assert!(
+            e.contains("IA_HUB_CHAVE"),
+            "chave só com espaços vale como ausente: {e}"
+        );
+    }
+
+    #[test]
+    fn hub_com_chave_monta_os_dois_papeis_sem_visao() {
+        for modo in [ModoHub::Sincrono, ModoHub::Jobs] {
+            let ia = IaLocal::da_config_com(&cfg_hub(modo), &com_chaves, None).unwrap();
+            assert_eq!(ia.nome(), "llm-rapido");
+            assert!(ia.inner.primario.perfil().hub.is_some());
+            assert!(
+                !ia.inner.primario.perfil().multimodal,
+                "sem Capacidade de visão"
+            );
+            assert_eq!(
+                ia.inner.secundario.as_ref().unwrap().perfil().nome,
+                "llm-forte"
+            );
+            assert_eq!(ia.inner.primario.usa_jobs(), modo == ModoHub::Jobs);
+            assert!(!format!("{ia:?}{:?}", ia.inner.primario.config()).contains("so-no-ambiente"));
+        }
+    }
+
+    #[test]
+    fn hub_com_endereco_publico_e_recusado() {
+        let mut c = cfg_hub(ModoHub::Sincrono);
+        c.ia.hub.url_sincrono = "http://8.8.8.8:4000/v1".into();
+        assert!(IaLocal::da_config_com(&c, &com_chaves, None).is_err());
+        let mut c = cfg_hub(ModoHub::Jobs);
+        c.ia.hub.url_jobs = "http://exemplo.com:8010".into();
+        assert!(IaLocal::da_config_com(&c, &com_chaves, None).is_err());
+    }
+
+    #[test]
+    fn modo_direto_continua_igual_e_ignora_o_bloco_hub() {
+        let mut c = ConfigBiblioteca::default();
+        c.ia.modelo_secundario = Some("qwen3:14b".into());
+        // Sem chave alguma no ambiente: o direto nem olha para o Hub.
+        let ia = IaLocal::da_config_com(&c, &|_| None, None).unwrap();
+        assert_eq!(ia.nome(), "gemma3:12b");
+        assert!(ia.inner.primario.perfil().hub.is_none());
+        assert_eq!(ia.inner.primario.perfil().backend, Backend::Ollama);
+        assert_eq!(
+            ia.inner.primario.perfil().endpoint,
+            "http://127.0.0.1:11434"
+        );
+        assert_eq!(
+            ia.inner.secundario.as_ref().unwrap().perfil().contexto,
+            4096
+        );
+        assert!(ia.reconciliar().is_none());
+        assert_eq!(ia.cancelar_pendentes(), 0);
     }
 }

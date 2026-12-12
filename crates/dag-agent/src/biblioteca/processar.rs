@@ -27,10 +27,13 @@ use rusqlite::Connection;
 use super::extracao::{ClassificadorIa, IaIndisponivel, IaLocal, SaidaMembro};
 use super::fila::formato_para_fila;
 use super::item::{EntradaItem, ItemPreparado};
+use super::registro_hub::RegistroJobsCatalogo;
 use super::vocab::CacheVocab;
 use super::{ConfigBiblioteca, blake3_arquivo, dados, hex};
 use crate::agente::Agente;
 use crate::erro::ErroAgente;
+use dag_biblio_ia::RegistroJobsHub;
+use dag_core::{ModoHub, ProvedorIa};
 
 /// Como um job terminou.
 enum Desfecho {
@@ -166,14 +169,40 @@ impl Agente {
         if !(pedida || cfg.ia.ativa) {
             return None;
         }
-        if let Some(i) = &self.biblio.ia {
+        if let Some(i) = &self.biblio.ia
+            && self.biblio.ia_cfg.as_ref().is_none_or(|c| c == &cfg.ia)
+        {
             return Some(Arc::clone(i));
         }
-        let nova: Arc<dyn ClassificadorIa> = match IaLocal::da_config(cfg) {
-            Ok(i) => Arc::new(i),
-            Err(e) => Arc::new(IaIndisponivel { motivo: e }),
-        };
+        // Registro de jobs do Hub: só no provedor Hub com jobs; no Catálogo (retomável após
+        // reinício). Sem ele (falha ao abrir), os jobs seguem funcionando, só sem retomada.
+        let registro: Option<Arc<dyn RegistroJobsHub>> = (cfg.ia.provedor == ProvedorIa::Hub
+            && cfg.ia.hub.modo == ModoHub::Jobs)
+            .then(|| RegistroJobsCatalogo::abrir(self.caminho_catalogo()))
+            .and_then(|r| match r {
+                Ok(r) => Some(Arc::new(r) as Arc<dyn RegistroJobsHub>),
+                Err(e) => {
+                    eprintln!("agente: registro de jobs do IA Hub indisponível: {e}");
+                    None
+                }
+            });
+        let nova: Arc<dyn ClassificadorIa> =
+            match IaLocal::da_config_com(cfg, &|n| std::env::var(n).ok(), registro) {
+                Ok(i) => Arc::new(i),
+                Err(e) => Arc::new(IaIndisponivel {
+                    motivo: if cfg.ia.provedor == ProvedorIa::Hub {
+                        format!("IA Hub indisponível: {e}")
+                    } else {
+                        e
+                    },
+                }),
+            };
+        // Reinício: o que ficou em voo no Hub é reconciliado antes do primeiro lote.
+        if let Some(resumo) = nova.reconciliar() {
+            eprintln!("agente: {resumo}");
+        }
         self.biblio.ia = Some(Arc::clone(&nova));
+        self.biblio.ia_cfg = Some(cfg.ia.clone());
         Some(nova)
     }
 
@@ -816,6 +845,13 @@ impl Agente {
             }
         }
         let cobertos = resultados.len();
+        if cancelado && let Some(c) = ia {
+            // Fila cancelada: o que ficou pendente no Hub não deve gastar GPU à toa.
+            let n = c.cancelar_pendentes();
+            if n > 0 {
+                eprintln!("agente: IA Hub: {n} job(s) pendente(s) cancelado(s) no Hub");
+            }
+        }
         if !cancelado {
             resultados.resize_with(entradas.len(), falha);
         }

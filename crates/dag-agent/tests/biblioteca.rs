@@ -2680,3 +2680,277 @@ fn copia_de_original_em_excecao_nao_e_lida_de_novo() {
         .count();
     assert_eq!(copias, 2);
 }
+
+// ---------------------------------------------------------------------------------------------
+// IA pelo Hub (ADR 0010): modo jobs com registro no Catálogo, contra um Hub falso
+// ---------------------------------------------------------------------------------------------
+
+/// Hub falso mínimo (miolo): aceita jobs e os dá por concluídos; `job_*` que começa com
+/// `sumido` responde 404. Guarda as requisições `METODO caminho`.
+struct HubFalso {
+    base: String,
+    vistas: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl HubFalso {
+    fn novo() -> Self {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let vistas = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let v2 = Arc::clone(&vistas);
+        std::thread::spawn(move || {
+            let contador = AtomicUsize::new(0);
+            for conn in l.incoming() {
+                let Ok(mut s) = conn else { continue };
+                let mut buf = vec![0u8; 1 << 16];
+                let mut n = 0;
+                // Lê cabeçalho + corpo (Content-Length).
+                loop {
+                    let Ok(k) = s.read(&mut buf[n..]) else { break };
+                    if k == 0 {
+                        break;
+                    }
+                    n += k;
+                    let t = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                    if let Some(i) = t.find("\r\n\r\n") {
+                        let tam = t
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if n >= i + 4 + tam {
+                            break;
+                        }
+                    }
+                }
+                let texto = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let mut p = texto.split_whitespace();
+                let (metodo, caminho) = (p.next().unwrap_or(""), p.next().unwrap_or("/"));
+                v2.lock().unwrap().push(format!("{metodo} {caminho}"));
+                let (status, corpo) = match (metodo, caminho) {
+                    ("POST", "/v1/jobs") => {
+                        let i = contador.fetch_add(1, Ordering::SeqCst) + 1;
+                        (202, format!("{{\"id\":\"job_{i}\",\"status\":\"queued\"}}"))
+                    }
+                    ("GET", c) if c.contains("sumido") => (404, "{}".to_owned()),
+                    ("GET", c) if c.ends_with("/result") => (
+                        200,
+                        serde_json::json!({
+                            "model": "gpt-oss-20b",
+                            "choices": [{"message": {"role": "assistant",
+                                "content": "{\"campos\":{},\"tags_novas_propostas\":[]}"},
+                                "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                        })
+                        .to_string(),
+                    ),
+                    ("GET", _) => (
+                        200,
+                        "{\"status\":\"succeeded\",\"executed_on\":\"local\"}".into(),
+                    ),
+                    _ => (200, "{}".to_owned()),
+                };
+                let msg = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corpo}",
+                    corpo.len()
+                );
+                let _ = s.write_all(msg.as_bytes());
+            }
+        });
+        Self { base, vistas }
+    }
+
+    fn contagem(&self, prefixo: &str) -> usize {
+        self.vistas
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|v| v.starts_with(prefixo) || format!("{v} ").starts_with(prefixo))
+            .count()
+    }
+}
+
+/// Liga a IA no Hub (jobs). As "chaves" vêm de `CARGO_PKG_NAME`, que o cargo define ao rodar os
+/// testes (sem `set_var`, que é `unsafe`).
+fn configurar_hub(a: &mut Agente, hub: &HubFalso, chave_env: &str) {
+    let r = a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {
+            "ativa": true, "provedor": "hub", "usar_visao": false,
+            "hub": {"modo": "jobs", "url_sincrono": format!("{}/v1", hub.base),
+                    "url_jobs": hub.base, "chave_env": chave_env,
+                    "chave_jobs_env": chave_env, "espera_jobs_s": 20}}}),
+    });
+    assert!(matches!(r, Resposta::Biblioteca { .. }), "{r:?}");
+}
+
+fn extrator_simples() -> Arc<ExtratorRoteiro> {
+    ExtratorRoteiro::novo(|_| {
+        vec![(
+            String::new(),
+            vec![texto_v(
+                Campo::Titulo,
+                "Quincas Borba",
+                OrigemEvidencia::MetadadoInterno,
+                0.9,
+            )],
+        )]
+    })
+}
+
+#[test]
+fn ia_pelo_hub_em_jobs_grava_o_registro_no_catalogo() {
+    let hub = HubFalso::novo();
+    let e = Ambiente::novo();
+    fs::write(e.m.downloads.join("hub.pdf"), corpo(51, 30_000)).unwrap();
+    let mut a = e.agente_com(Autor::Gui, extrator_simples());
+    configurar_hub(&mut a, &hub, "CARGO_PKG_NAME");
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Novo);
+    let r = match bib(a.executar(Comando::BibliotecaProcessar {
+        limite: None,
+        ia: true,
+    })) {
+        DadosBiblioteca::Processada { resumo } => resumo,
+        d => panic!("{d:?}"),
+    };
+    assert_eq!(r.consultas_ia, 1, "{r:?}");
+    assert_eq!(hub.contagem("POST /v1/jobs "), 1);
+    assert_eq!(hub.contagem("POST /v1/jobs/job_1/ack"), 1);
+    // A chave nunca vai para o Catálogo, nem em texto nem por engano: só o registro do job.
+    let conn = Connection::open(&e.m.catalogo).unwrap();
+    let (chave, job, estado, modelo): (String, String, String, String) = conn
+        .query_row(
+            "SELECT chave, job_id, estado, modelo FROM ia_hub_jobs",
+            [],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
+        )
+        .unwrap();
+    assert!(
+        chave.starts_with("dag-") && chave.ends_with("-t1"),
+        "{chave}"
+    );
+    assert_eq!(
+        (job.as_str(), estado.as_str(), modelo.as_str()),
+        ("job_1", "concluido", "llm-rapido")
+    );
+    let cfg: String = conn
+        .query_row(
+            "SELECT valor FROM configuracoes WHERE chave = 'biblioteca.config'",
+            [],
+            |l| l.get(0),
+        )
+        .unwrap();
+    let chave_real = std::env::var("CARGO_PKG_NAME").unwrap();
+    assert!(!cfg.contains(&format!("\"{chave_real}-")), "{cfg}");
+    assert!(cfg.contains("\"chave_env\":\"CARGO_PKG_NAME\""));
+    // O mesmo agente, rollback em uma linha: provedor volta a direto (nenhuma chamada nova ao Hub).
+    let r = a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {"provedor": "direto", "ativa": false}}),
+    });
+    assert!(matches!(r, Resposta::Biblioteca { .. }));
+}
+
+#[test]
+fn reinicio_reconcilia_jobs_pendentes_do_registro() {
+    let hub = HubFalso::novo();
+    let e = Ambiente::novo();
+    fs::write(e.m.downloads.join("hub2.pdf"), corpo(52, 30_000)).unwrap();
+    let mut a = e.agente_com(Autor::Gui, extrator_simples());
+    configurar_hub(&mut a, &hub, "CARGO_PKG_NAME");
+    // O que a execução anterior deixou: um job que o Hub concluiu e um que ele esqueceu.
+    {
+        let c = Connection::open(&e.m.catalogo).unwrap();
+        for (k, j) in [("dag-x-t1", "job_pronto"), ("dag-y-t1", "job_sumido")] {
+            c.execute(
+                "INSERT INTO ia_hub_jobs (chave, job_id, modelo, estado, criado_em, atualizado_em)
+                 VALUES (?1, ?2, 'llm-rapido', 'pendente', 1, 1)",
+                [k, j],
+            )
+            .unwrap();
+        }
+    }
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Novo);
+    processar_com_ia(&mut a);
+    assert!(hub.contagem("GET /v1/jobs/job_pronto") >= 1);
+    assert!(hub.contagem("GET /v1/jobs/job_sumido") >= 1);
+    let conn = Connection::open(&e.m.catalogo).unwrap();
+    let estado = |k: &str| -> Option<String> {
+        conn.query_row(
+            "SELECT estado FROM ia_hub_jobs WHERE chave = ?1",
+            [k],
+            |l| l.get(0),
+        )
+        .ok()
+    };
+    assert_eq!(
+        estado("dag-x-t1").as_deref(),
+        Some("pendente"),
+        "pronto: fica para ser buscado"
+    );
+    assert_eq!(estado("dag-y-t1"), None, "sumido do Hub: esquecido");
+}
+
+fn processar_com_ia(a: &mut Agente) -> dag_core::ResumoProcessamento {
+    match bib(a.executar(Comando::BibliotecaProcessar {
+        limite: None,
+        ia: true,
+    })) {
+        DadosBiblioteca::Processada { resumo } => resumo,
+        d => panic!("{d:?}"),
+    }
+}
+
+#[test]
+fn ia_pelo_hub_sem_chave_fica_indisponivel_sem_cair_para_o_ollama_local() {
+    let hub = HubFalso::novo();
+    let e = Ambiente::novo();
+    fs::write(e.m.downloads.join("hub3.pdf"), corpo(53, 30_000)).unwrap();
+    let mut a = e.agente_com(Autor::Gui, extrator_simples());
+    configurar_hub(&mut a, &hub, "DAG_TESTE_VARIAVEL_QUE_NAO_EXISTE");
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Novo);
+    let r = processar_com_ia(&mut a);
+    assert_eq!(r.consultas_ia, 0, "{r:?}");
+    assert_eq!(hub.contagem(""), 0, "sem chave nada é enviado ao Hub");
+}
+
+#[test]
+fn config_do_hub_recusa_endereco_publico_e_chave_no_lugar_do_nome() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    for ruim in [
+        serde_json::json!({"ia": {"provedor": "hub", "hub": {"url_sincrono": "http://8.8.8.8:4000/v1"}}}),
+        serde_json::json!({"ia": {"provedor": "hub", "hub": {"url_jobs": "http://cerebro.ts.net.evil.com:8010"}}}),
+        serde_json::json!({"ia": {"provedor": "hub", "hub": {"url_jobs": "http://a@cerebro.tailaf0880.ts.net:8010"}}}),
+        serde_json::json!({"ia": {"provedor": "hub", "hub": {"chave_env": "sk-1234567890"}}}),
+        serde_json::json!({"ia": {"provedor": "hub", "hub": {"chave_jobs_env": "ihk_abcdef"}}}),
+    ] {
+        let r = a.executar(Comando::BibliotecaConfigDefinir {
+            alteracoes: ruim.clone(),
+        });
+        assert!(matches!(r, Resposta::Erro { .. }), "{ruim}: {r:?}");
+    }
+    let r = a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {"provedor": "hub", "ativa": true}}),
+    });
+    let DadosBiblioteca::Config { config } = bib(r) else {
+        panic!()
+    };
+    assert_eq!(config.ia.provedor, dag_core::ProvedorIa::Hub);
+    assert_eq!(
+        config.ia.hub.url_sincrono,
+        "http://cerebro.tailaf0880.ts.net:4000/v1"
+    );
+    assert_eq!(
+        config.ia.endpoint, "http://127.0.0.1:11434",
+        "o modo direto ficou intacto"
+    );
+}

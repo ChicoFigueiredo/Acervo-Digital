@@ -9,7 +9,7 @@ use dag_calibre::instantaneo::{self, Escopo};
 use dag_calibre::leitura::BibliotecaLeitura;
 use dag_calibre::perfil::ler_perfil;
 use dag_core::{
-    BibliotecaInfo, CampoInfo, DadosBiblioteca, PapelRegistro, PerfilResumo, Resposta,
+    BibliotecaInfo, CampoInfo, DadosBiblioteca, PapelRegistro, PerfilResumo, ProvedorIa, Resposta,
     ResumoSincronizacao,
 };
 use dag_store::biblioteca as store;
@@ -439,6 +439,43 @@ impl Agente {
                 "a IA só pode usar um endpoint local (loopback)",
             ));
         }
+        // Modo Hub: só loopback ou a rede privada da Tailscale (100.64.0.0/10, *.ts.net). Os
+        // endereços do Hub são validados mesmo com `provedor = direto`, para o rollback e a volta
+        // ao Hub nunca esbarrarem em um endereço inválido gravado antes.
+        if nova.ia.ativa || nova.ia.provedor == ProvedorIa::Hub {
+            for (nome, url) in [
+                ("ia.hub.url_sincrono", &nova.ia.hub.url_sincrono),
+                ("ia.hub.url_jobs", &nova.ia.hub.url_jobs),
+            ] {
+                if !endereco_local(url) && !dag_biblio_ia::cliente::endpoint_e_tailnet(url) {
+                    return Err(ErroAgente::biblio(
+                        "config_invalida",
+                        format!(
+                            "`{nome}` precisa ser http:// em loopback ou na rede da Tailscale (100.64.0.0/10 ou *.ts.net)"
+                        ),
+                    ));
+                }
+            }
+            for (nome, env) in [
+                ("ia.hub.chave_env", &nova.ia.hub.chave_env),
+                ("ia.hub.chave_jobs_env", &nova.ia.hub.chave_jobs_env),
+            ] {
+                if !nome_de_variavel_valido(env) {
+                    return Err(ErroAgente::biblio(
+                        "config_invalida",
+                        format!(
+                            "`{nome}` é o NOME de uma variável de ambiente (letras, dígitos e `_`); a chave em si nunca vai na configuração"
+                        ),
+                    ));
+                }
+            }
+            if nova.ia.hub.modelo_primario.trim().is_empty() {
+                return Err(ErroAgente::biblio(
+                    "config_invalida",
+                    "ia.hub.modelo_primario: informe a Capacidade do Hub (por exemplo llm-rapido)",
+                ));
+            }
+        }
         if !nova.aging_por_hora.is_finite() || nova.aging_por_hora < 0.0 {
             return Err(ErroAgente::biblio(
                 "config_invalida",
@@ -518,6 +555,15 @@ fn campos_do_perfil(perfil: &dag_calibre::perfil::PerfilBiblioteca) -> Vec<store
         }
     }
     v
+}
+
+/// Nome de variável de ambiente plausível: protege contra colar a chave no lugar do nome.
+fn nome_de_variavel_valido(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 64
+        && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !n.starts_with(|c: char| c.is_ascii_digit())
+        && !n.starts_with("ihk_")
 }
 
 fn endereco_local(e: &str) -> bool {

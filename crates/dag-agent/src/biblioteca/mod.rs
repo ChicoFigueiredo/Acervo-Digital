@@ -19,6 +19,7 @@ mod extracao;
 mod fila;
 mod item;
 mod processar;
+mod registro_hub;
 mod relatorios;
 mod revisao;
 mod segredo;
@@ -50,6 +51,7 @@ pub use extracao::{
     ClassificadorIa, ExtratorIndisponivel, ExtratorLivro, ExtratorPadrao, IaIndisponivel, IaLocal,
     SaidaExtracao, SaidaMembro,
 };
+pub use registro_hub::RegistroJobsCatalogo;
 
 use crate::agente::{Agente, agora};
 use crate::erro::ErroAgente;
@@ -64,6 +66,9 @@ pub(crate) struct ContextoBiblioteca {
     pub extrator: Arc<dyn ExtratorLivro>,
     /// `None` = cria a partir da configuração quando preciso.
     pub ia: Option<Arc<dyn ClassificadorIa>>,
+    /// Configuração de IA de que `ia` foi montada (`None` = injetada por `com_classificador_ia`,
+    /// que nunca é refeita). Mudou a configuração (por exemplo `provedor`), a IA é remontada.
+    pub ia_cfg: Option<dag_core::ConfigIaBiblioteca>,
     /// `None` = `calibredb` do `PATH`.
     pub executor: Option<Arc<dyn ExecutorCalibre>>,
     /// Processos Calibre conhecidos (testes); `None` = inspeciona `/proc`.
@@ -79,6 +84,7 @@ impl Default for ContextoBiblioteca {
         Self {
             extrator: Arc::new(ExtratorPadrao::novo()),
             ia: None,
+            ia_cfg: None,
             executor: None,
             processos: None,
             relogio: None,
@@ -110,6 +116,7 @@ impl Agente {
     #[must_use]
     pub fn com_classificador_ia(mut self, c: Arc<dyn ClassificadorIa>) -> Self {
         self.biblio.ia = Some(c);
+        self.biblio.ia_cfg = None;
         self
     }
 

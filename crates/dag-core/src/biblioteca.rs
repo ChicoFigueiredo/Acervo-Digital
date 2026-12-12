@@ -109,11 +109,83 @@ pub enum PoliticaTravaCalibre {
     ApenasServidor,
 }
 
-/// IA local (Ollama ou llama-server em loopback).
+/// Quem fornece a IA da curadoria. Voltar para `direto` é o rollback do modo Hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvedorIa {
+    /// Ollama/llama-server do próprio computador (loopback), como sempre foi.
+    #[default]
+    Direto,
+    /// IA Hub: gateway local de IA na rede privada da Tailscale (ADR 0010).
+    Hub,
+}
+
+/// Transporte do modo Hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModoHub {
+    /// Chat direto no LiteLLM (`url_sincrono`).
+    #[default]
+    Sincrono,
+    /// Jobs no miolo (`url_jobs`): fila durável, retomável depois de reinício, ideal para lotes.
+    Jobs,
+}
+
+/// Configuração do modo Hub. **Sem segredos**: só os nomes das variáveis de ambiente (do
+/// ambiente do agente) que guardam as chaves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigHub {
+    /// LiteLLM, compatível com OpenAI (chave virtual `sk-...` do projeto).
+    pub url_sincrono: String,
+    /// Miolo do Hub (`/v1/jobs`, chave `ihk_...`).
+    pub url_jobs: String,
+    /// Id da Capacidade do primário (`llm-rapido`, `llm-forte`).
+    pub modelo_primario: String,
+    /// Capacidade do segundo parecer; `None` = sem segundo parecer.
+    pub modelo_secundario: Option<String>,
+    pub modo: ModoHub,
+    /// Nome da variável de ambiente com a chave do LiteLLM.
+    pub chave_env: String,
+    /// Nome da variável de ambiente com a chave do miolo (modo `jobs`).
+    pub chave_jobs_env: String,
+    /// Só vale `true` quando o Hub tiver uma Capacidade de visão homologada (hoje não há).
+    pub multimodal: bool,
+    /// Janela de contexto pedida ao modelo (orçamento do prompt).
+    pub contexto: u32,
+    /// Teto de tokens gerados; modelos com raciocínio (gpt-oss) gastam parte dele pensando.
+    pub max_tokens_saida: u32,
+    /// Modo `jobs`: espera máxima por job, somando fila e execução, em segundos.
+    pub espera_jobs_s: u64,
+}
+
+impl Default for ConfigHub {
+    fn default() -> Self {
+        Self {
+            url_sincrono: "http://cerebro.tailaf0880.ts.net:4000/v1".into(),
+            url_jobs: "http://cerebro.tailaf0880.ts.net:8010".into(),
+            modelo_primario: "llm-rapido".into(),
+            modelo_secundario: None,
+            modo: ModoHub::Sincrono,
+            chave_env: "IA_HUB_CHAVE".into(),
+            chave_jobs_env: "IA_HUB_CHAVE_JOBS".into(),
+            multimodal: false,
+            contexto: 8192,
+            max_tokens_saida: 4096,
+            espera_jobs_s: 1800,
+        }
+    }
+}
+
+/// IA da curadoria: local (Ollama ou llama-server em loopback) ou pelo IA Hub.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ConfigIaBiblioteca {
     pub ativa: bool,
+    /// `direto` (padrão) usa `endpoint`/`modelo_*` abaixo; `hub` usa o bloco `hub`.
+    pub provedor: ProvedorIa,
+    /// Configuração do modo Hub (ignorada com `provedor = direto`, mas sempre persistida).
+    pub hub: ConfigHub,
     pub endpoint: String,
     pub modelo_primario: String,
     pub modelo_secundario: Option<String>,
@@ -131,6 +203,8 @@ impl Default for ConfigIaBiblioteca {
     fn default() -> Self {
         Self {
             ativa: false,
+            provedor: ProvedorIa::Direto,
+            hub: ConfigHub::default(),
             endpoint: "http://127.0.0.1:11434".into(),
             modelo_primario: "gemma3:12b".into(),
             modelo_secundario: None,
@@ -903,6 +977,39 @@ mod tests {
         assert!(parcial.ia.ativa && parcial.usar_unshare);
         assert_eq!(parcial.ia.modelo_primario, "gemma3:12b");
         assert!(!c.usar_unshare && !c.ia.ativa);
+    }
+
+    #[test]
+    fn config_antiga_sem_provedor_continua_no_modo_direto() {
+        // Catálogo gravado antes do modo Hub: nenhum campo novo.
+        let antiga = r#"{"ia":{"ativa":true,"endpoint":"http://127.0.0.1:11434",
+            "modelo_primario":"gemma3:12b","modelo_secundario":null,"usar_visao":true,
+            "timeout_s":300,"lote":8,"max_membros_conteiner":12}}"#;
+        let c: ConfigBiblioteca = serde_json::from_str(antiga).unwrap();
+        assert_eq!(c.ia.provedor, ProvedorIa::Direto);
+        assert_eq!(c.ia.hub, ConfigHub::default());
+        assert_eq!(c.ia.endpoint, "http://127.0.0.1:11434");
+        // Padrões do Hub e rollback em uma linha.
+        let h = ConfigHub::default();
+        assert_eq!(h.url_sincrono, "http://cerebro.tailaf0880.ts.net:4000/v1");
+        assert_eq!(h.url_jobs, "http://cerebro.tailaf0880.ts.net:8010");
+        assert_eq!(
+            (h.modelo_primario.as_str(), h.modo),
+            ("llm-rapido", ModoHub::Sincrono)
+        );
+        assert_eq!(
+            (h.chave_env.as_str(), h.chave_jobs_env.as_str()),
+            ("IA_HUB_CHAVE", "IA_HUB_CHAVE_JOBS")
+        );
+        assert!(!h.multimodal);
+        let hub: ConfigBiblioteca =
+            serde_json::from_str(r#"{"ia":{"provedor":"hub","hub":{"modo":"jobs"}}}"#).unwrap();
+        assert_eq!(hub.ia.provedor, ProvedorIa::Hub);
+        assert_eq!(hub.ia.hub.modo, ModoHub::Jobs);
+        assert_eq!(hub.ia.hub.modelo_primario, "llm-rapido");
+        // Só nomes de variáveis: nenhuma chave no JSON persistido.
+        let j = serde_json::to_string(&hub).unwrap();
+        assert!(!j.contains("sk-") && !j.contains("ihk_"));
     }
 
     #[test]

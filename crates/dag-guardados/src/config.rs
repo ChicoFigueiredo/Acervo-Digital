@@ -28,9 +28,13 @@ pub struct Config {
     pub transcricao_modelo: String,
     /// Idioma da fala (código ISO, ex.: `pt`); `None` = o serviço detecta.
     pub idioma: Option<String>,
-    /// Modelo do Ollama das Tags Sugeridas; `None` = sem sugestões.
+    /// Modelo do Ollama das Tags Sugeridas; `None` = sem sugestões. Com `ia_hub`, é a
+    /// Capacidade do IA Hub (ex.: `llm-qwen3-14b`).
     pub ia_modelo: Option<String>,
     pub ia_endpoint: String,
+    /// `true`: as Tags Sugeridas vão ao IA Hub (ADR 0018), com a URL e a chave da Biblioteca
+    /// (`ia.hub`), em vez do Ollama em `ia_endpoint`. `false` (padrão) volta ao Ollama.
+    pub ia_hub: bool,
     /// Altura máxima do vídeo baixado.
     pub altura_maxima: u32,
     /// Esperas entre tentativas, em segundos; acabando a lista o Guardado fica "sem mídia" até
@@ -76,6 +80,7 @@ impl Default for Config {
             idioma: None,
             ia_modelo: None,
             ia_endpoint: "http://127.0.0.1:11434".into(),
+            ia_hub: false,
             altura_maxima: 1080,
             backoff_s: BACKOFF_PADRAO_S.to_vec(),
             timeout_download_s: 4 * 3600,
@@ -222,6 +227,7 @@ impl Config {
             idioma: self.idioma.clone(),
             ia_modelo: self.ia_modelo.clone(),
             ia_endpoint: self.ia_endpoint.clone(),
+            ia_hub: self.ia_hub,
             altura_maxima: self.altura_maxima,
             backoff_s: self.backoff_s.clone(),
             pausada,

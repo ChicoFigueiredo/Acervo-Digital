@@ -2,7 +2,9 @@
 //! aceita. A IA é opcional (ADR 0009): sem modelo configurado, ou com a Chave **IA** pausada, o
 //! Guardado segue sem sugestão e a etapa fica pendente até a IA voltar.
 
-use dag_biblio_ia::{ClienteLlm, ConfigCliente, Mensagem, PapelModelo, PerfilModelo};
+use dag_biblio_ia::{
+    Backend, ClienteLlm, ConfigCliente, Mensagem, ModoHub, PapelModelo, PerfilModelo, ViaHub,
+};
 
 /// O que a IA vê de um Guardado.
 #[derive(Debug, Clone, Default)]
@@ -51,6 +53,28 @@ impl SugestorIa {
         perfil.max_tokens_saida = 512;
         let cliente = ClienteLlm::novo(perfil, ConfigCliente::default())
             .map_err(|e| ErroSugestao(e.to_string()))?;
+        Ok(Self { cliente })
+    }
+
+    /// Sugestor pelo IA Hub (ADR 0018): `url` do miolo, `capacidade` do catálogo e a chave do
+    /// projeto. Chamada síncrona (a sugestão é curta) e sem Transbordo para a nuvem.
+    ///
+    /// # Errors
+    /// [`ErroSugestao`] se a URL não for privada (rede local ou tailnet).
+    pub fn do_hub(url: &str, capacidade: &str, chave: String) -> Result<Self, ErroSugestao> {
+        let mut perfil = PerfilModelo::ollama(capacidade, false, PapelModelo::Primario);
+        perfil.endpoint = url.to_string();
+        perfil.backend = Backend::OpenAi;
+        perfil.max_tokens_saida = 512;
+        perfil.hub = Some(ViaHub {
+            modo: ModoHub::Sincrono,
+            chave_env: None,
+        });
+        let cfg = ConfigCliente {
+            chave_api: Some(chave),
+            ..ConfigCliente::default()
+        };
+        let cliente = ClienteLlm::novo(perfil, cfg).map_err(|e| ErroSugestao(e.to_string()))?;
         Ok(Self { cliente })
     }
 }

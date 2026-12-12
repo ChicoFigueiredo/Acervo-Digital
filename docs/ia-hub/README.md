@@ -18,7 +18,7 @@ dag biblioteca config definir \
 dag biblioteca config obter    # ia.hub.chave_no_cofre = true
 ```
 
-Use o IP da Tailscale (o agente roda no próprio cerebro e o Hub não escuta em `localhost`). O nome `cerebro.<tailnet>.ts.net` também é aceito. Para chamadas síncronas em vez de jobs: `ia.hub.sincrono=true`.
+Use o IP da Tailscale (o agente roda no próprio cerebro e o Hub não escuta em `localhost`). O nome `cerebro.tailaf0880.ts.net` também é aceito (só nomes da própria tailnet passam: `DOMINIO_TAILNET` em `dag-biblio-ia`). Para chamadas síncronas em vez de jobs: `ia.hub.sincrono=true`.
 
 Vale no próximo lote, sem reiniciar o agente. A Chave IA, a Autopausa e `ia.lote` continuam valendo.
 

@@ -177,8 +177,14 @@ pub fn jobs_abertos(diario: &Path) -> usize {
         .count()
 }
 
+/// Domínio MagicDNS da tailnet do usuário. Só nomes `<máquina>.` deste domínio passam: um `*.ts.net`
+/// de outra tailnet pode ser público (Tailscale Funnel) e levaria o texto dos livros para a máquina
+/// de um terceiro. Se a tailnet mudar, troque aqui ou use o IP `100.x` (que sempre serve).
+pub const DOMINIO_TAILNET: &str = "tailaf0880.ts.net";
+
 /// O endereço do Hub fica na rede do usuário? Aceita loopback, faixas privadas (RFC 1918), a
-/// faixa CGNAT da Tailscale (`100.64.0.0/10`) e nomes MagicDNS (`*.ts.net`). Nada de internet.
+/// faixa CGNAT da Tailscale (`100.64.0.0/10`) e nomes MagicDNS da própria tailnet
+/// (`<máquina>.`[`DOMINIO_TAILNET`]). Nada de internet.
 #[must_use]
 pub fn endpoint_privado(url: &str) -> bool {
     let Some(resto) = url.trim().strip_prefix("http://") else {
@@ -205,10 +211,19 @@ pub fn endpoint_privado(url: &str) -> bool {
         return ip.is_private() || (a == 100 && (64..128).contains(&b));
     }
     let h = host.to_ascii_lowercase();
-    h.ends_with(".ts.net")
-        && h.len() > ".ts.net".len()
-        && h.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'.')
+    let Some(maquina) = h
+        .strip_suffix(DOMINIO_TAILNET)
+        .and_then(|m| m.strip_suffix('.'))
+    else {
+        return false;
+    };
+    !maquina.is_empty()
+        && maquina.len() <= 63
+        && !maquina.starts_with('-')
+        && !maquina.ends_with('-')
+        && maquina
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
 #[cfg(test)]
@@ -235,6 +250,13 @@ mod testes {
             "http://x@100.82.105.82:8010",
             "http://ts.net",
             "http://100.82.105.82:abc",
+            // Outras tailnets (podem ser públicas pelo Funnel) e imitações do domínio.
+            "http://maquina.tail1234.ts.net",
+            "http://cerebro.ts.net",
+            "http://tailaf0880.ts.net",
+            "http://xtailaf0880.ts.net",
+            "http://a.b.tailaf0880.ts.net",
+            "http://cerebro.tailaf0880.ts.net.evil.com",
         ] {
             assert!(!endpoint_privado(nao), "{nao}");
         }

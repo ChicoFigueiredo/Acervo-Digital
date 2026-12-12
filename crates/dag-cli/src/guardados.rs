@@ -112,6 +112,10 @@ pub enum Guardados {
         ia_modelo: Option<String>,
         #[arg(long)]
         ia_endpoint: Option<String>,
+        /// Tags Sugeridas pelo IA Hub (true) ou pelo Ollama (false); com true, --ia-modelo é a
+        /// Capacidade do Hub e a URL e a chave vêm da Biblioteca (ia.hub)
+        #[arg(long)]
+        ia_hub: Option<bool>,
         /// Serviço de diarização (separação de vozes), http://host:porta (ver deploy/diarizacao)
         #[arg(long)]
         diarizacao_url: Option<String>,
@@ -274,6 +278,7 @@ pub fn preparar(g: Guardados) -> Result<Comando, Box<Resposta>> {
             idioma,
             ia_modelo,
             ia_endpoint,
+            ia_hub,
             diarizacao_url,
             diarizacao_limiar,
             captura,
@@ -297,6 +302,7 @@ pub fn preparar(g: Guardados) -> Result<Comando, Box<Resposta>> {
             p("idioma", idioma.map(Into::into));
             p("ia_modelo", ia_modelo.map(Into::into));
             p("ia_endpoint", ia_endpoint.map(Into::into));
+            p("ia_hub", ia_hub.map(Into::into));
             p("diarizacao_url", diarizacao_url.map(Into::into));
             p("diarizacao_limiar", diarizacao_limiar.map(Into::into));
             p("captura", captura.map(Into::into));
@@ -787,7 +793,11 @@ pub fn texto(d: &DadosGuardados) -> String {
                 s,
                 "  IA das Tags:        {} em {}",
                 c.ia_modelo.as_deref().unwrap_or("(sem IA)"),
-                c.ia_endpoint
+                if c.ia_hub {
+                    "IA Hub (o da Biblioteca)"
+                } else {
+                    c.ia_endpoint.as_str()
+                }
             );
             let _ = writeln!(s, "  altura máxima:      {} p", c.altura_maxima);
             let _ = writeln!(
@@ -937,6 +947,7 @@ mod testes {
             idioma: None,
             ia_modelo: None,
             ia_endpoint: None,
+            ia_hub: None,
             diarizacao_url: None,
             diarizacao_limiar: None,
             captura: None,

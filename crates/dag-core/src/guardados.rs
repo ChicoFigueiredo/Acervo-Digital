@@ -442,6 +442,9 @@ pub struct ConfigGuardadosInfo {
     pub idioma: Option<String>,
     pub ia_modelo: Option<String>,
     pub ia_endpoint: String,
+    /// As Tags Sugeridas vão ao IA Hub (`ia_modelo` é a Capacidade) em vez do Ollama.
+    #[serde(default)]
+    pub ia_hub: bool,
     pub altura_maxima: u32,
     pub backoff_s: Vec<u64>,
     pub pausada: bool,

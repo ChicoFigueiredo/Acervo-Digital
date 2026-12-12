@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use dag_core::{AcaoGuardados, Comando, DadosGuardados, Resposta};
 use dag_guardados::servico::{CHAVE_GUARDADOS, CHAVE_IA};
-use dag_guardados::{Cifrador, Config, Dependencias, Estagios, Lixeira, Servico};
+use dag_guardados::{
+    Cifrador, Config, Dependencias, Estagios, Lixeira, Servico, SugestorDeTags, SugestorIa,
+};
 use dag_scanner::Cofre;
 use dag_store::guardados as db;
 use dag_store::guardados_falantes as vozes;
@@ -152,6 +154,18 @@ impl Lixeira for LixeiraDoVolume {
     }
 }
 
+/// Sugestor que não pode rodar: cada pedido devolve o motivo.
+struct SugestorIndisponivel(String);
+
+impl SugestorDeTags for SugestorIndisponivel {
+    fn sugerir(
+        &self,
+        _: &dag_guardados::EntradaSugestao,
+    ) -> Result<Vec<String>, dag_guardados::ErroSugestao> {
+        Err(dag_guardados::ErroSugestao(self.0.clone()))
+    }
+}
+
 fn lista_de_falantes(v: &[(String, String)]) -> String {
     v.iter()
         .map(|(r, n)| format!("{r} = {n}"))
@@ -168,11 +182,34 @@ impl Agente {
             .flat_map(|v| v.pontos_de_montagem)
             .collect();
         let lixeira = LixeiraDoVolume::nova(montagens, Arc::clone(&self.dispositivos));
-        Ok(Dependencias::da_config(
+        let mut deps = Dependencias::da_config(
             cfg,
             Some(Arc::clone(&self.cofre) as Arc<dyn Cifrador>),
             Some(Arc::new(lixeira)),
-        ))
+        );
+        if cfg.ia_hub {
+            deps.sugestor = self.sugestor_pelo_hub(cfg);
+        }
+        Ok(deps)
+    }
+
+    /// Tags Sugeridas pelo IA Hub (`ia_hub`), com a URL e a chave que a Biblioteca já usa
+    /// (`ia.hub` e o Cofre). Sem chave ou com URL inválida, o sugestor devolve o motivo como
+    /// erro: a etapa fica pendente e o motivo aparece, como quando a IA está fora do ar.
+    fn sugestor_pelo_hub(&self, cfg: &Config) -> Option<Arc<dyn SugestorDeTags>> {
+        let capacidade = cfg.ia_modelo.as_deref()?;
+        let conn = self.catalogo.armazem().conexao();
+        let url = crate::biblioteca::ler_config(conn)
+            .ia
+            .hub
+            .map_or_else(|| dag_core::ConfigIaHub::default().url, |h| h.url);
+        let pronto = crate::biblioteca::chave_hub(conn, self.cofre.as_ref())
+            .ok_or_else(|| "sem a chave do IA Hub no Cofre: guarde-a com `ia.hub.chave`".to_owned())
+            .and_then(|chave| SugestorIa::do_hub(&url, capacidade, chave).map_err(|e| e.0));
+        Some(match pronto {
+            Ok(s) => Arc::new(s),
+            Err(motivo) => Arc::new(SugestorIndisponivel(motivo)),
+        })
     }
 
     /// Despacha `Comando::Guardados`.

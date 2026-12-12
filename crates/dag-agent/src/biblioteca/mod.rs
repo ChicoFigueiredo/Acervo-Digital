@@ -30,7 +30,7 @@ pub use watcher::ResumoVigia;
 
 pub(crate) use bibliotecas::{endereco_local, mesclar};
 pub(crate) use segredo::{
-    guardar_chave_hub, guardar_senha_servidor, tem_chave_hub, tem_senha_servidor,
+    chave_hub, guardar_chave_hub, guardar_senha_servidor, tem_chave_hub, tem_senha_servidor,
 };
 
 use std::path::Path;

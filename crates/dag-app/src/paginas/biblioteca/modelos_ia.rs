@@ -120,6 +120,13 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
+                    ui.label("Domínio da tailnet");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ed.cfg.ia.hub.dominio_tailnet)
+                            .hint_text("tailaf0880.ts.net")
+                            .desired_width(340.0),
+                    );
+                    ui.end_row();
                     ui.label("Endereço síncrono (LiteLLM)");
                     ui.add(
                         egui::TextEdit::singleline(&mut ed.cfg.ia.hub.url_sincrono)

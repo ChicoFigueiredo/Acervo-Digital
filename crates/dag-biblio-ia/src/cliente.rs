@@ -3,8 +3,8 @@
 //! Dois protocolos: OpenAI-compatível (`llama-server`, Ollama `/v1`) e API nativa do Ollama
 //! (`/api/chat`). Temperatura 0, seed fixa, timeout, retries limitados e limite de tamanho da
 //! resposta. Só HTTP puro em loopback: o texto dos livros nunca sai da máquina por acidente. A
-//! única exceção é o modo Hub (ADR 0010): com `permitir_tailnet`, aceita também o IP da Tailscale
-//! (100.64.0.0/10) e nomes `*.ts.net`, nunca outro endereço.
+//! única exceção é o modo Hub (ADR 0010): com `tailnet`, aceita também o IP da Tailscale
+//! (100.64.0.0/10) e nomes da tailnet configurada, nunca outro endereço.
 //!
 //! Por que `ureq` (sem TLS)? É Rust puro, pequeno, síncrono (o agente já usa threads) e maduro;
 //! com `default-features = false` não puxa rustls/ring/gzip. Não há TLS porque o servidor é local.
@@ -32,10 +32,12 @@ pub struct ConfigCliente {
     pub limite_resposta: usize,
     /// Permite endpoint fora do loopback (o conteúdo dos livros sairia da máquina).
     pub permitir_nao_local: bool,
-    /// Permite endpoint na rede privada da Tailscale (IP 100.64.0.0/10 ou nome `*.ts.net`), e
-    /// só ela. Não afrouxa o resto: qualquer outro endereço fora do loopback continua recusado.
-    /// Só o modo Hub liga isto (ver [`crate::hub::config_cliente_do_perfil`]).
-    pub permitir_tailnet: bool,
+    /// Permite endpoint na **própria** tailnet, e só nela: `Some(domínio)` (por exemplo
+    /// `tailaf0880.ts.net`) aceita IP em 100.64.0.0/10 e nomes `<máquina>.<domínio>`; `None` não
+    /// libera nada. Nomes `*.ts.net` de outras tailnets podem ser públicos (Funnel) e são
+    /// recusados. Não afrouxa o resto: qualquer outro endereço fora do loopback continua
+    /// recusado. Só o modo Hub liga isto (ver [`crate::hub::config_cliente_do_perfil`]).
+    pub tailnet: Option<String>,
     pub chave_api: Option<String>,
     /// Modo Hub: cabeçalho de Transbordo em toda chamada e, opcionalmente, transporte por jobs.
     pub hub: Option<Box<ConfigHubCliente>>,
@@ -51,7 +53,7 @@ impl fmt::Debug for ConfigCliente {
             .field("espera_inicial", &self.espera_inicial)
             .field("limite_resposta", &self.limite_resposta)
             .field("permitir_nao_local", &self.permitir_nao_local)
-            .field("permitir_tailnet", &self.permitir_tailnet)
+            .field("tailnet", &self.tailnet)
             .field("chave_api", &self.chave_api.as_ref().map(|_| "***"))
             .field("hub", &self.hub)
             .finish()
@@ -67,7 +69,7 @@ impl Default for ConfigCliente {
             espera_inicial: Duration::from_millis(500),
             limite_resposta: 4 * 1024 * 1024,
             permitir_nao_local: false,
-            permitir_tailnet: false,
+            tailnet: None,
             chave_api: None,
             hub: None,
         }
@@ -259,13 +261,15 @@ pub fn endpoint_e_loopback(url: &str) -> bool {
         .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
-/// O endpoint está na rede privada da Tailscale? Aceita IPv4 em 100.64.0.0/10 (CGNAT, onde a
-/// Tailscale numera os aparelhos) e nome DNS terminado em `.ts.net` (MagicDNS), com ao menos um
-/// rótulo antes. Mesma análise estrita da autoridade que [`endpoint_e_loopback`]: `usuario@host`,
-/// `cerebro.ts.net.evil.com`, `100.63.x.x`, `100.128.x.x` e IPv6 não passam. Observação: `.ts.net`
-/// é o domínio de todas as tailnets; quem decide qual é a sua é a configuração (só GUI/CLI).
+/// O endpoint está na **própria** tailnet? Aceita IPv4 em 100.64.0.0/10 (CGNAT, onde a Tailscale
+/// numera os aparelhos; sempre da própria tailnet) e nome `<máquina>.<dominio>` (MagicDNS), com
+/// `dominio` o da tailnet configurada (por exemplo `tailaf0880.ts.net`); `None` recusa nomes.
+/// Outras tailnets (`outro.tail1234.ts.net`) podem ser públicas (Funnel) e não passam. Mesma
+/// análise estrita da autoridade que [`endpoint_e_loopback`]: `usuario@host`,
+/// `<dominio>.evil.com`, `x<dominio>`, o domínio sozinho, `100.63.x.x`, `100.128.x.x` e IPv6 não
+/// passam.
 #[must_use]
-pub fn endpoint_e_tailnet(url: &str) -> bool {
+pub fn endpoint_e_tailnet(url: &str, dominio: Option<&str>) -> bool {
     let Some(host) = host_do_endpoint(url) else {
         return false;
     };
@@ -273,8 +277,17 @@ pub fn endpoint_e_tailnet(url: &str) -> bool {
         let o = ip.octets();
         return o[0] == 100 && (64..=127).contains(&o[1]);
     }
+    let Some(dominio) = dominio
+        .map(|d| d.trim().trim_matches('.').to_ascii_lowercase())
+        .filter(|d| !d.is_empty())
+    else {
+        return false;
+    };
     let h = host.to_ascii_lowercase();
-    let Some(prefixo) = h.strip_suffix(".ts.net") else {
+    let Some(prefixo) = h
+        .strip_suffix(dominio.as_str())
+        .and_then(|p| p.strip_suffix('.'))
+    else {
         return false;
     };
     !prefixo.is_empty()
@@ -293,19 +306,18 @@ fn e_loopback(base: &str) -> bool {
     endpoint_e_loopback(base)
 }
 
-/// Política de destino: loopback; ou Tailscale com `permitir_tailnet`; ou qualquer um com
+/// Política de destino: loopback; ou a própria tailnet com `tailnet`; ou qualquer um com
 /// `permitir_nao_local` (o texto dos livros sairia da máquina: só por decisão explícita).
 fn validar_destino(base: &str, cfg: &ConfigCliente) -> Resultado<()> {
     if cfg.permitir_nao_local
         || e_loopback(base)
-        || (cfg.permitir_tailnet && endpoint_e_tailnet(base))
+        || (cfg.tailnet.is_some() && endpoint_e_tailnet(base, cfg.tailnet.as_deref()))
     {
         return Ok(());
     }
-    let onde = if cfg.permitir_tailnet {
-        "nem da rede privada da Tailscale (100.64.0.0/10 ou *.ts.net)"
-    } else {
-        "e a rede da Tailscale não foi liberada"
+    let onde = match &cfg.tailnet {
+        Some(d) => format!("nem da sua tailnet (100.64.0.0/10 ou *.{d})"),
+        None => "e a rede da Tailscale não foi liberada".to_owned(),
     };
     Err(ErroIa::Endpoint(format!(
         "`{base}` não é local ({onde}); o conteúdo dos livros não pode sair da máquina sem permissão explícita"
@@ -328,7 +340,7 @@ impl ClienteLlm {
     ///
     /// # Errors
     /// `Endpoint` se o endpoint não for `http://` ou não for loopback (sem `permitir_nao_local`;
-    /// com `permitir_tailnet`, o IP/nome da Tailscale também passa). O mesmo vale para a URL do
+    /// com `tailnet`, o IP/nome da própria tailnet também passa). O mesmo vale para a URL do
     /// miolo no transporte por jobs.
     pub fn novo(perfil: PerfilModelo, cfg: ConfigCliente) -> Resultado<Self> {
         let base = base_do_endpoint(&perfil.endpoint)?;
@@ -951,7 +963,9 @@ mod testes {
 
     #[test]
     fn endpoint_tailnet_estrito() {
-        use super::endpoint_e_tailnet as t;
+        use super::endpoint_e_tailnet;
+        const D: Option<&str> = Some("tailaf0880.ts.net");
+        let t = |u: &str| endpoint_e_tailnet(u, D);
         for ok in [
             "http://100.82.105.82:4000/v1",
             "http://100.64.0.0",
@@ -973,9 +987,25 @@ mod testes {
             "http://.ts.net",
             "http://x..ts.net",
             "http://127.0.0.1", // loopback é outra regra
+            "http://outro.tail1234.ts.net",
+            "http://tailaf0880.ts.net.evil.com",
+            "http://xtailaf0880.ts.net",
+            "http://tailaf0880.ts.net",
+            "http://cerebro.ts.net",
+            "http://a@cerebro.tailaf0880.ts.net",
         ] {
             assert!(!t(ruim), "{ruim}");
         }
+        // Sem domínio configurado, nomes nunca passam; o IP da tailnet continua valendo.
+        assert!(!endpoint_e_tailnet(
+            "http://cerebro.tailaf0880.ts.net",
+            None
+        ));
+        assert!(!endpoint_e_tailnet(
+            "http://cerebro.tailaf0880.ts.net",
+            Some("")
+        ));
+        assert!(endpoint_e_tailnet("http://100.82.105.82", None));
     }
 
     use super::*;

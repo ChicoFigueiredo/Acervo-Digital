@@ -439,7 +439,7 @@ impl Agente {
                 "a IA só pode usar um endpoint local (loopback)",
             ));
         }
-        // Modo Hub: só loopback ou a rede privada da Tailscale (100.64.0.0/10, *.ts.net). Os
+        // Modo Hub: só loopback ou a própria tailnet (100.64.0.0/10, nomes do domínio configurado). Os
         // endereços do Hub são validados mesmo com `provedor = direto`, para o rollback e a volta
         // ao Hub nunca esbarrarem em um endereço inválido gravado antes.
         if nova.ia.ativa || nova.ia.provedor == ProvedorIa::Hub {
@@ -447,11 +447,16 @@ impl Agente {
                 ("ia.hub.url_sincrono", &nova.ia.hub.url_sincrono),
                 ("ia.hub.url_jobs", &nova.ia.hub.url_jobs),
             ] {
-                if !endereco_local(url) && !dag_biblio_ia::cliente::endpoint_e_tailnet(url) {
+                if !endereco_local(url)
+                    && !dag_biblio_ia::cliente::endpoint_e_tailnet(
+                        url,
+                        Some(&nova.ia.hub.dominio_tailnet),
+                    )
+                {
                     return Err(ErroAgente::biblio(
                         "config_invalida",
                         format!(
-                            "`{nome}` precisa ser http:// em loopback ou na rede da Tailscale (100.64.0.0/10 ou *.ts.net)"
+                            "`{nome}` precisa ser http:// em loopback ou na sua tailnet (100.64.0.0/10 ou nome do domínio `ia.hub.dominio_tailnet`)"
                         ),
                     ));
                 }

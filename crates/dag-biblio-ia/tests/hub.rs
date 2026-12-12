@@ -766,7 +766,7 @@ fn tentar(endpoint: &str, tailnet: bool) -> Result<ClienteLlm, ErroIa> {
     ClienteLlm::novo(
         p,
         ConfigCliente {
-            permitir_tailnet: tailnet,
+            tailnet: tailnet.then(|| "tailaf0880.ts.net".to_owned()),
             ..ConfigCliente::default()
         },
     )
@@ -791,6 +791,10 @@ fn tailnet_so_vale_com_a_permissao_e_so_para_a_tailscale() {
         "http://100.128.0.1:4000",
         "http://101.82.105.82:4000",
         "http://cerebro.ts.net.evil.com:4000",
+        "http://outro.tail1234.ts.net:4000",
+        "http://tailaf0880.ts.net.evil.com:4000",
+        "http://xtailaf0880.ts.net:4000",
+        "http://tailaf0880.ts.net:4000",
         "http://ts.net:4000",
         "http://.ts.net",
         "http://evilts.net",

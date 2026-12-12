@@ -422,6 +422,7 @@ fn perfil_hub(cfg: &ConfigBiblioteca, capacidade: &str, papel: PapelModelo) -> P
             ModoHub::Sincrono => ModoTransporteHub::Sincrono,
             ModoHub::Jobs => ModoTransporteHub::Jobs,
         },
+        dominio_tailnet: Some(h.dominio_tailnet.clone()),
         url_jobs: Some(h.url_jobs.clone()),
         chave_env: Some(h.chave_env.clone()),
         chave_jobs_env: Some(h.chave_jobs_env.clone()),

@@ -53,6 +53,10 @@ pub struct PerfilHub {
     /// `sincrono` (chat direto no LiteLLM) ou `jobs` (fila durável do miolo).
     #[serde(default)]
     pub modo: ModoTransporteHub,
+    /// Domínio da própria tailnet (padrão `tailaf0880.ts.net`): só nomes `<máquina>.<domínio>` e
+    /// IPs 100.64.0.0/10 são aceitos como endereço do Hub.
+    #[serde(default)]
+    pub dominio_tailnet: Option<String>,
     /// Miolo (`http://cerebro...:8010`); só no modo `jobs`.
     #[serde(default)]
     pub url_jobs: Option<String>,

@@ -34,6 +34,9 @@ pub const CABECALHO_TRANSBORDO: &str = "X-IA-Hub-Transbordo";
 /// Cabeçalho de resposta: onde rodou (`local` ou `nuvem:<provedor>`).
 pub const CABECALHO_EXECUTADO_EM: &str = "x-ia-hub-executado-em";
 /// Variável de ambiente padrão da chave virtual do LiteLLM (`sk-...`).
+/// Domínio da tailnet quando o perfil não traz `dominio_tailnet`.
+pub const DOMINIO_TAILNET_PADRAO: &str = "tailaf0880.ts.net";
+
 pub const ENV_CHAVE_PADRAO: &str = "IA_HUB_CHAVE";
 /// Variável de ambiente padrão da chave do miolo (`ihk_...`).
 pub const ENV_CHAVE_JOBS_PADRAO: &str = "IA_HUB_CHAVE_JOBS";
@@ -284,7 +287,7 @@ impl AlvoJobs {
 /// Monta o [`ConfigCliente`] de um perfil em modo Hub a partir de `base` (timeouts, tentativas) e
 /// das variáveis de ambiente (`env`) com as chaves. Perfil sem `hub` volta como `base`, intacto.
 ///
-/// Libera só a Tailscale (`permitir_tailnet`), liga o cabeçalho de Transbordo e, no modo `jobs`,
+/// Libera só a própria tailnet (`tailnet`, domínio do perfil ou o padrão), liga o cabeçalho de Transbordo e, no modo `jobs`,
 /// exige `url_jobs` e a chave do miolo (a do LiteLLM não é necessária). `registro` é o registro
 /// de jobs (padrão: memória).
 ///
@@ -307,7 +310,11 @@ pub fn config_cliente_do_perfil(
     let nome_chave = h.chave_env.as_deref().unwrap_or(ENV_CHAVE_PADRAO);
     let nome_chave_jobs = h.chave_jobs_env.as_deref().unwrap_or(ENV_CHAVE_JOBS_PADRAO);
     let mut cfg = base.clone();
-    cfg.permitir_tailnet = true;
+    cfg.tailnet = Some(
+        h.dominio_tailnet
+            .clone()
+            .unwrap_or_else(|| DOMINIO_TAILNET_PADRAO.to_owned()),
+    );
     cfg.chave_api = ler(nome_chave);
     let mut hub = ConfigHubCliente::sincrono();
     match h.modo {

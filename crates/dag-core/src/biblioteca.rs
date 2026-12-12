@@ -136,6 +136,10 @@ pub enum ModoHub {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ConfigHub {
+    /// Domínio da própria tailnet. Só endereços `<máquina>.<domínio>` e IPs 100.64.0.0/10 são
+    /// aceitos para o Hub: nomes `*.ts.net` de outras tailnets podem ser públicos (Funnel).
+    #[serde(default = "dominio_tailnet_padrao")]
+    pub dominio_tailnet: String,
     /// LiteLLM, compatível com OpenAI (chave virtual `sk-...` do projeto).
     pub url_sincrono: String,
     /// Miolo do Hub (`/v1/jobs`, chave `ihk_...`).
@@ -159,9 +163,14 @@ pub struct ConfigHub {
     pub espera_jobs_s: u64,
 }
 
+fn dominio_tailnet_padrao() -> String {
+    "tailaf0880.ts.net".into()
+}
+
 impl Default for ConfigHub {
     fn default() -> Self {
         Self {
+            dominio_tailnet: dominio_tailnet_padrao(),
             url_sincrono: "http://cerebro.tailaf0880.ts.net:4000/v1".into(),
             url_jobs: "http://cerebro.tailaf0880.ts.net:8010".into(),
             modelo_primario: "llm-rapido".into(),

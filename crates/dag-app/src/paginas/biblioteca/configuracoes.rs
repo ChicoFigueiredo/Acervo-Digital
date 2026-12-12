@@ -119,9 +119,11 @@ pub fn validar(c: &ConfigBiblioteca) -> Vec<String> {
     if c.ia.ativa && c.ia.provedor == ProvedorIa::Hub {
         let h = &c.ia.hub;
         for (nome, url) in [("sincrono", &h.url_sincrono), ("de jobs", &h.url_jobs)] {
-            if !dag_agent::endpoint_e_loopback(url) && !dag_agent::endpoint_e_tailnet(url) {
+            if !dag_agent::endpoint_e_loopback(url)
+                && !dag_agent::endpoint_e_tailnet(url, Some(&h.dominio_tailnet))
+            {
                 e.push(format!(
-                    "O endereço {nome} do IA Hub precisa ser http:// no loopback ou na Tailscale (100.64.0.0/10 ou *.ts.net)."
+                    "O endereço {nome} do IA Hub precisa ser http:// no loopback ou na sua tailnet da Tailscale (100.64.0.0/10 ou nome do domínio da tailnet)."
                 ));
             }
         }

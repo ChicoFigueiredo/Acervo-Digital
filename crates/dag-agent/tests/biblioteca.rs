@@ -3474,3 +3474,58 @@ fn processar_na_faixa_leitura_atravessa_um_lock_de_escrita_longo_sem_falhar() {
     );
     drop(escritor);
 }
+
+#[test]
+fn chave_do_ia_hub_vai_ao_cofre_e_o_modo_direto_volta_com_null() {
+    use bancada_segredos::testes::ChaveiroEmMemoria;
+    const CHAVE: &str = "ihk_chave-do-projeto-acervo-dag-123";
+    let e = Ambiente::novo();
+    let mut a = e
+        .agente(Autor::Mcp)
+        .com_chaveiro(Arc::new(ChaveiroEmMemoria::novo()));
+    let ser = |r: &Resposta| serde_json::to_string(r).unwrap();
+
+    let r = a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {"hub": {
+            "url": "http://100.82.105.82:8010", "capacidade": "llm-visao", "chave": CHAVE}}}),
+    });
+    assert!(!ser(&r).contains(CHAVE) && !format!("{r:?}").contains(CHAVE));
+    let DadosBiblioteca::Config { config } = bib(r) else {
+        panic!()
+    };
+    let hub = config.ia.hub.expect("modo Hub ligado");
+    assert!(hub.chave_no_cofre, "informa que há chave, sem revelá-la");
+    assert_eq!(hub.capacidade, "llm-visao");
+    assert!(!hub.sincrono, "padrão: jobs");
+    assert_eq!(
+        config.ia.endpoint, "http://127.0.0.1:11434",
+        "o direto fica configurado"
+    );
+
+    let conn = Connection::open(&e.m.catalogo).unwrap();
+    let valores: Vec<String> = conn
+        .prepare("SELECT valor FROM configuracoes")
+        .unwrap()
+        .query_map([], |l| l.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(valores.iter().any(|v| v.contains("llm-visao")));
+    assert!(valores.iter().all(|v| !v.contains(CHAVE)), "{valores:?}");
+    drop(conn);
+
+    // Endereço fora da rede local/tailnet: recusado.
+    let r = a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {"hub": {"url": "http://8.8.8.8:8010"}}}),
+    });
+    assert!(matches!(r, Resposta::Erro { .. }), "{r:?}");
+
+    // Rollback em uma linha: `hub: null` volta ao modo direto.
+    let r = a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {"hub": null}}),
+    });
+    let DadosBiblioteca::Config { config } = bib(r) else {
+        panic!()
+    };
+    assert!(config.ia.hub.is_none());
+}

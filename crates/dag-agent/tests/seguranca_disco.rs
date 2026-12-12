@@ -99,6 +99,12 @@ const PERMITIDOS: &[(&str, &[&str])] = &[
             "rename(",
         ],
     ),
+    // Diário dos jobs do IA Hub (`<catálogo>.ia-hub-jobs.json`, ADR 0018): arquivo do próprio DAG,
+    // gravado num temporário seu (`.ia-hub-jobs.tmp`) e trocado por rename atômico, modo 0600.
+    (
+        "dag-biblio-ia/src/hub.rs",
+        &["fs::write", "fs::rename", "rename("],
+    ),
     // `fs.rs` da Lixeira é a única porta de mover; ver a verificação dedicada abaixo.
     ("dag-agent/src/lixeira/fs.rs", &["renameat", "create_dir"]),
     // Pasta dos Guardados (ADR 0010): a única pasta onde o DAG cria arquivos. `pasta.rs` é a

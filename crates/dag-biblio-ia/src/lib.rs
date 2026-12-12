@@ -1,7 +1,7 @@
 //! Classificação bibliográfica com IA local (Fase B, frente C).
 //!
 //! Fluxo: [`prompt`] monta o pedido (texto do livro como DADO não confiável) → [`cliente`] fala com
-//! `llama-server`/Ollama com saída estruturada → [`validador`] só aceita o que tem evidência
+//! `llama-server`/Ollama (ou o IA Hub, [`hub`]) com saída estruturada → [`validador`] só aceita o que tem evidência
 //! literal no material → [`classificador`] decide sobre segundo parecer e combina por regras →
 //! [`registro`] guarda a proveniência. [`benchmark`] mede modelos; [`servidor`] gerencia o processo.
 //!
@@ -16,6 +16,7 @@ pub mod cliente;
 pub mod entrada;
 pub mod erro;
 pub mod esquema;
+pub mod hub;
 pub mod modelo;
 pub mod normaliza;
 pub mod prompt;
@@ -31,6 +32,7 @@ pub use cliente::{ClienteLlm, ConfigCliente, InfoServidor, Mensagem, Metricas, R
 pub use entrada::{DecisaoExemplo, EntradaClassificacao, ExemploAprovado, VocabularioHomologado};
 pub use erro::{ErroIa, Resultado};
 pub use esquema::PapelPessoa;
+pub use hub::{ModoHub, ViaHub};
 pub use modelo::{Backend, ConfigIa, ModoSaida, PapelModelo, PerfilModelo};
 pub use registro::{DecisaoValidador, RegistroInferencia};
 pub use validador::{

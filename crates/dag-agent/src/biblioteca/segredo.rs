@@ -12,6 +12,8 @@ use crate::erro::ErroAgente;
 
 /// Chave em `configuracoes` do blob cifrado (hexadecimal).
 pub(super) const CHAVE_SENHA: &str = "biblioteca.homologacao.senha";
+/// Chave do projeto `acervo-dag` no IA Hub (ADR 0018), cifrada do mesmo jeito.
+pub(super) const CHAVE_HUB: &str = "biblioteca.ia.hub.chave";
 
 fn de_hex(s: &str) -> Option<Vec<u8>> {
     if s.is_empty() || !s.len().is_multiple_of(2) || !s.is_ascii() {
@@ -24,10 +26,36 @@ fn de_hex(s: &str) -> Option<Vec<u8>> {
 
 /// Há senha do servidor guardada? (só olha o Catálogo; não toca o chaveiro).
 pub(crate) fn tem_senha_servidor(conn: &Connection) -> bool {
-    dag_store::configuracao::ler(conn, CHAVE_SENHA)
+    tem_segredo(conn, CHAVE_SENHA)
+}
+
+/// Há chave do IA Hub guardada?
+pub(crate) fn tem_chave_hub(conn: &Connection) -> bool {
+    tem_segredo(conn, CHAVE_HUB)
+}
+
+fn tem_segredo(conn: &Connection, chave: &str) -> bool {
+    dag_store::configuracao::ler(conn, chave)
         .ok()
         .flatten()
         .is_some_and(|v| de_hex(&v).is_some())
+}
+
+/// Cifra e guarda a chave do IA Hub; vazia apaga. O texto nunca entra em mensagem de erro.
+pub(crate) fn guardar_chave_hub(
+    conn: &Connection,
+    cofre: &dyn Cofre,
+    chave: &str,
+) -> Result<(), ErroAgente> {
+    guardar_segredo(conn, cofre, CHAVE_HUB, chave, "a chave do IA Hub")
+}
+
+/// A chave do IA Hub em claro, só para o cliente HTTP; `None` se não houver ou o Cofre não decifra.
+pub(crate) fn chave_hub(conn: &Connection, cofre: &dyn Cofre) -> Option<String> {
+    let v = dag_store::configuracao::ler(conn, CHAVE_HUB)
+        .ok()
+        .flatten()?;
+    cofre.decifrar(&de_hex(&v)?)
 }
 
 /// Cifra e guarda a senha em `conn`; vazia apaga. O texto da senha nunca entra em mensagem de
@@ -37,18 +65,30 @@ pub(crate) fn guardar_senha_servidor(
     cofre: &dyn Cofre,
     senha: &str,
 ) -> Result<(), ErroAgente> {
-    if senha.is_empty() {
-        dag_store::configuracao::gravar(conn, CHAVE_SENHA, "")?;
+    guardar_segredo(conn, cofre, CHAVE_SENHA, senha, "a senha do servidor")
+}
+
+fn guardar_segredo(
+    conn: &Connection,
+    cofre: &dyn Cofre,
+    chave: &str,
+    segredo: &str,
+    o_que: &str,
+) -> Result<(), ErroAgente> {
+    if segredo.is_empty() {
+        dag_store::configuracao::gravar(conn, chave, "")?;
         return Ok(());
     }
-    let blob = cofre.cifrar(senha).ok_or_else(|| {
+    let blob = cofre.cifrar(segredo).ok_or_else(|| {
         ErroAgente::biblio(
             "cofre_indisponivel",
-            "o Cofre de Senhas está indisponível (chaveiro do sistema trancado ou ausente): \
-             a senha do servidor não foi guardada",
+            format!(
+                "o Cofre de Senhas está indisponível (chaveiro do sistema trancado ou ausente): \
+                 {o_que} não foi guardada"
+            ),
         )
     })?;
-    dag_store::configuracao::gravar(conn, CHAVE_SENHA, &hex(&blob))?;
+    dag_store::configuracao::gravar(conn, chave, &hex(&blob))?;
     Ok(())
 }
 

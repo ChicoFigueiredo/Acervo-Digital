@@ -199,15 +199,32 @@ impl Agente {
         if !(pedida || cfg.ia.ativa) {
             return None;
         }
-        let base = if let Some(i) = &self.biblio.ia {
-            Arc::clone(i)
-        } else {
-            let nova: Arc<dyn ClassificadorIa> = match IaLocal::da_config(cfg) {
-                Ok(i) => Arc::new(i),
-                Err(e) => Arc::new(IaIndisponivel { motivo: e }),
-            };
-            self.biblio.ia = Some(Arc::clone(&nova));
-            nova
+        // Recria quando a configuração de IA muda (direto ↔ Hub, modelo, endpoint): o retorno ao
+        // modo direto vale no próximo lote, sem reiniciar o agente. IA injetada (testes) fica.
+        let assinatura = serde_json::to_string(&cfg.ia).unwrap_or_default();
+        let injetada = self.biblio.ia.is_some() && self.biblio.ia_assinatura.is_none();
+        let base = match &self.biblio.ia {
+            Some(i) if injetada || self.biblio.ia_assinatura.as_deref() == Some(&assinatura) => {
+                Arc::clone(i)
+            }
+            _ => {
+                let chave =
+                    cfg.ia.hub.as_ref().and_then(|_| {
+                        super::segredo::chave_hub(self.conexao(), self.cofre.as_ref())
+                    });
+                let diario = cfg.ia.hub.as_ref().map(|_| {
+                    let mut p = self.caminho_catalogo().as_os_str().to_owned();
+                    p.push(".ia-hub-jobs.json");
+                    std::path::PathBuf::from(p)
+                });
+                let nova: Arc<dyn ClassificadorIa> = match IaLocal::da_config(cfg, chave, diario) {
+                    Ok(i) => Arc::new(i),
+                    Err(e) => Arc::new(IaIndisponivel { motivo: e }),
+                };
+                self.biblio.ia = Some(Arc::clone(&nova));
+                self.biblio.ia_assinatura = Some(assinatura);
+                nova
+            }
         };
         // Cada chamada da IA mede tokens/s para a Regra de Autopausa (ADR 0009).
         Some(Arc::new(IaMedida {

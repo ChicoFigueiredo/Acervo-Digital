@@ -96,7 +96,6 @@ pub(super) fn executar(
     let disco = AtomicU64::new(0);
     let vaga = Vaga::default();
     let leitor = Leitor {
-        verificacao: false,
         abortar: &abortar,
         limitador: None,
         gancho,

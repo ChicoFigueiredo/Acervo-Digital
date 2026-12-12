@@ -575,6 +575,49 @@ fn ca_b11_reprocessar_tres_vezes_reaproveita() {
     assert_eq!(sugestoes(&mut a), pendentes);
 }
 
+/// Troca o estado da extração gravada por `nao_suportado` com o `motivo` dado (como ficou gravada
+/// quando o djvulibre faltava).
+fn simular_extracao_nao_suportada(bd: &Connection, motivo: &str) {
+    let n = bd
+        .execute(
+            "UPDATE extracoes SET estado = 'nao_suportado',
+                    resultado = CAST(json_set(CAST(resultado AS TEXT), '$.estado.estado', 'nao_suportado',
+                                              '$.estado.motivo', ?1) AS BLOB)
+             WHERE compressao = 'nenhuma'",
+            [motivo],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn extracao_de_ferramenta_ausente_nao_e_reaproveitada() {
+    let e = Ambiente::novo();
+    let mut a = e.agente(Autor::Gui);
+    fs::write(e.m.downloads.join("novo.pdf"), corpo(78, 30_000)).unwrap();
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Novo);
+    let r1 = processar(&mut a);
+    assert_eq!((r1.extraidos, r1.reaproveitados), (1, 0));
+    let bd = Connection::open(&e.m.catalogo).unwrap();
+
+    // Outro "não suportado" (formato) continua sendo reaproveitado.
+    simular_extracao_nao_suportada(&bd, "formato sem suporte");
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Reprocessar);
+    let r = processar(&mut a);
+    assert_eq!(r.extraidos, 0);
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 1);
+
+    // Ferramenta ausente na época: o arquivo é relido.
+    simular_extracao_nao_suportada(&bd, "djvulibre ausente (djvused, djvutxt, ddjvu)");
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Reprocessar);
+    let r = processar(&mut a);
+    assert_eq!(r.extraidos, 1);
+    assert_eq!(e.chamadas.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn ca_b13_processo_morto_retoma_do_catalogo() {
     let e = Ambiente::novo();
@@ -2699,6 +2742,92 @@ fn priorizar_por_tamanho_poe_o_maior_na_frente_mesmo_com_espera_menor() {
 }
 
 #[test]
+fn reenfileirar_devolve_so_as_excecoes_filtradas_e_simular_nao_muda_nada() {
+    let e = Ambiente::novo();
+    fs::write(e.m.downloads.join("a.pdf"), corpo(51, 20_000)).unwrap();
+    fs::write(e.m.downloads.join("b.pdf"), corpo(52, 30_000)).unwrap();
+    fs::write(e.m.downloads.join("c.pdf"), corpo(53, 40_000)).unwrap();
+    let mut a = e.agente(Autor::Gui);
+    a.executar(scan(&e.m, ModoVarredura::FullScan));
+    let id = registrar_homologada(&mut a, &e.m);
+    sincronizar(&mut a, id);
+    enfileirar(&mut a, &e.m.downloads, MotivoFila::Novo);
+    processar(&mut a);
+    let bd = Connection::open(&e.m.catalogo).unwrap();
+    for (nome, estado, erro) in [
+        ("a.pdf", "excecao", "djvulibre ausente"),
+        ("b.pdf", "excecao", "DRM"),
+        ("c.pdf", "concluido", ""),
+    ] {
+        bd.execute(
+            "UPDATE jobs_bibliograficos SET estado = ?2, erro = nullif(?3, '')
+             WHERE file_id IN (SELECT id FROM files WHERE name_display = ?1)",
+            rusqlite::params![nome, estado, erro],
+        )
+        .unwrap();
+    }
+    let fila = |a: &mut Agente, estado| match bib(a.executar(Comando::BibliotecaFila {
+        estado: Some(estado),
+        limite: None,
+        cursor: None,
+    })) {
+        DadosBiblioteca::Fila { itens, .. } => itens.len(),
+        d => panic!("{d:?}"),
+    };
+    let reenfileirar = |a: &mut Agente, estado, simular| {
+        a.executar(Comando::BibliotecaReenfileirar {
+            estado,
+            erro_contem: Some("DjVuLibre".into()),
+            simular,
+        })
+    };
+    let r = reenfileirar(&mut a, EstadoFilaInfo::Excecao, true);
+    assert!(
+        matches!(&r, Resposta::Ok { mensagem: Some(m) } if m.starts_with("1 ")),
+        "{r:?}"
+    );
+    assert_eq!(fila(&mut a, EstadoFilaInfo::Pendente), 0);
+    assert_eq!(fila(&mut a, EstadoFilaInfo::Excecao), 2);
+    let vigentes = |nome: &str| -> i64 {
+        bd.query_row(
+            "SELECT count(*) FROM extracoes WHERE hash_arquivo IS NOT NULL
+               AND file_id IN (SELECT id FROM files WHERE name_display = ?1)",
+            [nome],
+            |l| l.get(0),
+        )
+        .unwrap()
+    };
+    let total_extracoes = |bd: &Connection| -> i64 {
+        bd.query_row("SELECT count(*) FROM extracoes", [], |l| l.get(0))
+            .unwrap()
+    };
+    let (antes_a, antes_b, antes_total) =
+        (vigentes("a.pdf"), vigentes("b.pdf"), total_extracoes(&bd));
+    assert_eq!((antes_a, antes_b), (1, 1));
+    let r = reenfileirar(&mut a, EstadoFilaInfo::Excecao, false);
+    assert!(
+        matches!(&r, Resposta::Ok { mensagem: Some(m) } if m.starts_with("1 ")),
+        "{r:?}"
+    );
+    // Só a extração do job devolvido deixa de ser vigente; nada é apagado.
+    assert_eq!(
+        (
+            vigentes("a.pdf"),
+            vigentes("b.pdf"),
+            vigentes("c.pdf"),
+            total_extracoes(&bd)
+        ),
+        (0, 1, 1, antes_total)
+    );
+    assert_eq!(fila(&mut a, EstadoFilaInfo::Pendente), 1);
+    assert_eq!(fila(&mut a, EstadoFilaInfo::Excecao), 1);
+    assert_eq!(fila(&mut a, EstadoFilaInfo::Concluido), 1);
+    // Estado que não se reenfileira é recusado.
+    let r = reenfileirar(&mut a, EstadoFilaInfo::Concluido, false);
+    assert!(matches!(r, Resposta::Erro { .. }), "{r:?}");
+}
+
+#[test]
 fn copias_identicas_na_mesma_rodada_extraem_uma_vez_so() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let e = Ambiente::novo();
@@ -3344,4 +3473,59 @@ fn processar_na_faixa_leitura_atravessa_um_lock_de_escrita_longo_sem_falhar() {
             .all(|s| s == "concluido")
     );
     drop(escritor);
+}
+
+#[test]
+fn chave_do_ia_hub_vai_ao_cofre_e_o_modo_direto_volta_com_null() {
+    use bancada_segredos::testes::ChaveiroEmMemoria;
+    const CHAVE: &str = "ihk_chave-do-projeto-acervo-dag-123";
+    let e = Ambiente::novo();
+    let mut a = e
+        .agente(Autor::Mcp)
+        .com_chaveiro(Arc::new(ChaveiroEmMemoria::novo()));
+    let ser = |r: &Resposta| serde_json::to_string(r).unwrap();
+
+    let r = a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {"hub": {
+            "url": "http://100.82.105.82:8010", "capacidade": "llm-visao", "chave": CHAVE}}}),
+    });
+    assert!(!ser(&r).contains(CHAVE) && !format!("{r:?}").contains(CHAVE));
+    let DadosBiblioteca::Config { config } = bib(r) else {
+        panic!()
+    };
+    let hub = config.ia.hub.expect("modo Hub ligado");
+    assert!(hub.chave_no_cofre, "informa que há chave, sem revelá-la");
+    assert_eq!(hub.capacidade, "llm-visao");
+    assert!(!hub.sincrono, "padrão: jobs");
+    assert_eq!(
+        config.ia.endpoint, "http://127.0.0.1:11434",
+        "o direto fica configurado"
+    );
+
+    let conn = Connection::open(&e.m.catalogo).unwrap();
+    let valores: Vec<String> = conn
+        .prepare("SELECT valor FROM configuracoes")
+        .unwrap()
+        .query_map([], |l| l.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(valores.iter().any(|v| v.contains("llm-visao")));
+    assert!(valores.iter().all(|v| !v.contains(CHAVE)), "{valores:?}");
+    drop(conn);
+
+    // Endereço fora da rede local/tailnet: recusado.
+    let r = a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {"hub": {"url": "http://8.8.8.8:8010"}}}),
+    });
+    assert!(matches!(r, Resposta::Erro { .. }), "{r:?}");
+
+    // Rollback em uma linha: `hub: null` volta ao modo direto.
+    let r = a.executar(Comando::BibliotecaConfigDefinir {
+        alteracoes: serde_json::json!({"ia": {"hub": null}}),
+    });
+    let DadosBiblioteca::Config { config } = bib(r) else {
+        panic!()
+    };
+    assert!(config.ia.hub.is_none());
 }

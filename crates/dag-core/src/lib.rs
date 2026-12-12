@@ -35,15 +35,15 @@ pub use acesso::{
 };
 pub use biblioteca::{
     AcaoRevisao, AlertaInfo, AlvoRevisao, AprovacaoHumana, BibliotecaInfo, CampoInfo,
-    CampoLadoALado, ConfigBiblioteca, ConfigHomologacao, ConfigIaBiblioteca, ConfigOcrBiblioteca,
-    ContadoresSessao, ContagemFila, CopiaDuplicata, CriterioPrioridade, DadosBiblioteca,
-    DecisaoDescarteInfo, DesfechoSessao, EspacoVolumeInfo, EstadoFilaInfo, FormatoHomologadoRef,
-    FormatoSemCoberturaInfo, GrupoDuplicata, GrupoEspacoInfo, HomologacaoInfo, HoraSessao,
-    ItemDecisao, ItemFilaInfo, ItemRevisaoInfo, LivroRef, ModoHomologacao, MotivoFila,
-    MotivoPausaSessao, PapelCopiaInfo, PapelRegistro, ParecidoHomologado, PausaSessao,
-    PerfilResumo, PoliticaTravaCalibre, ProgressoBiblioteca, RelatorioEspacoInfo,
-    ResultadoCadastro, ResumoBiblioteca, ResumoCobertura, ResumoEnfileiramento,
-    ResumoProcessamento, ResumoSincronizacao, SessaoCuradoria,
+    CampoLadoALado, ConfigBiblioteca, ConfigHomologacao, ConfigIaBiblioteca, ConfigIaHub,
+    ConfigOcrBiblioteca, ContadoresSessao, ContagemFila, CopiaDuplicata, CriterioPrioridade,
+    DadosBiblioteca, DecisaoDescarteInfo, DesfechoSessao, EspacoVolumeInfo, EstadoFilaInfo,
+    FormatoHomologadoRef, FormatoSemCoberturaInfo, GrupoDuplicata, GrupoEspacoInfo,
+    HomologacaoInfo, HoraSessao, ItemDecisao, ItemFilaInfo, ItemRevisaoInfo, LivroRef,
+    ModoHomologacao, MotivoFila, MotivoPausaSessao, PapelCopiaInfo, PapelRegistro,
+    ParecidoHomologado, PausaSessao, PerfilResumo, PoliticaTravaCalibre, ProgressoBiblioteca,
+    RelatorioEspacoInfo, ResultadoCadastro, ResumoBiblioteca, ResumoCobertura,
+    ResumoEnfileiramento, ResumoProcessamento, ResumoSincronizacao, SessaoCuradoria,
 };
 pub use chaves::{
     Chave, ConfigAutopausa, ConfigAutopausaTermica, EstadoChave, PREFIXO_AUTOPAUSA_TERMICA,

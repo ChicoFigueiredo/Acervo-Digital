@@ -20,7 +20,8 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use crate::biblioteca::{
-    CHAVE_CONFIG, endereco_local, guardar_senha_servidor, ler_config, mesclar, tem_senha_servidor,
+    CHAVE_CONFIG, endereco_local, guardar_chave_hub, guardar_senha_servidor, ler_config, mesclar,
+    tem_chave_hub, tem_senha_servidor,
 };
 use crate::erro::ErroAgente;
 
@@ -127,6 +128,13 @@ impl Parametros {
             .ok()
             .flatten()
             .is_some_and(|conn| tem_senha_servidor(&conn));
+        if let Some(h) = &mut c.ia.hub {
+            h.chave_no_cofre = self
+                .conexao()
+                .ok()
+                .flatten()
+                .is_some_and(|conn| tem_chave_hub(&conn));
+        }
         c
     }
 
@@ -156,6 +164,18 @@ impl Parametros {
             }
             h.remove("senha_no_cofre");
         }
+        // A chave do IA Hub (`ia.hub.chave`) segue o mesmo caminho da senha: Cofre, nunca o JSON.
+        let mut chave_hub: Option<String> = None;
+        if let Some(h) = alt
+            .get_mut("ia")
+            .and_then(|i| i.get_mut("hub"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            if let Some(v) = h.remove("chave") {
+                chave_hub = Some(v.as_str().map(str::to_owned).unwrap_or_default());
+            }
+            h.remove("chave_no_cofre");
+        }
         let _g = travar(&self.escrita);
         let atual = self.biblioteca();
         let mut v =
@@ -169,6 +189,20 @@ impl Parametros {
                 "a IA só pode usar um endpoint local (loopback)",
             ));
         }
+        if let Some(h) = &nova.ia.hub {
+            if !dag_biblio_ia::hub::endpoint_privado(&h.url) {
+                return Err(ErroAgente::biblio(
+                    "config_invalida",
+                    "o IA Hub precisa de um endereço http:// na rede local ou na tailnet",
+                ));
+            }
+            if h.capacidade.trim().is_empty() {
+                return Err(ErroAgente::biblio(
+                    "config_invalida",
+                    "ia.hub.capacidade não pode ficar vazia",
+                ));
+            }
+        }
         if !nova.aging_por_hora.is_finite() || nova.aging_por_hora < 0.0 {
             return Err(ErroAgente::biblio(
                 "config_invalida",
@@ -176,10 +210,16 @@ impl Parametros {
             ));
         }
         nova.homologacao.senha_no_cofre = false; // derivado: nunca persistido
+        if let Some(h) = &mut nova.ia.hub {
+            h.chave_no_cofre = false;
+        }
         let txt = serde_json::to_string(&nova).map_err(|e| ErroAgente::Invalido(e.to_string()))?;
         if let Some(conn) = self.conexao()? {
             if let Some(s) = &senha {
                 guardar_senha_servidor(&conn, cofre, s)?;
+            }
+            if let Some(k) = &chave_hub {
+                guardar_chave_hub(&conn, cofre, k)?;
             }
             configuracao::gravar(&conn, CHAVE_CONFIG, &txt)?;
         }

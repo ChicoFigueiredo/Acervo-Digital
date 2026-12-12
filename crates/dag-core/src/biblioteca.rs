@@ -127,6 +127,40 @@ pub struct ConfigIaBiblioteca {
     /// Teto de Membros de um mesmo compactado que passam pela IA (os de formato de livro e os
     /// maiores primeiro); os demais ficam só com a extração. 0 = sem teto.
     pub max_membros_conteiner: usize,
+    /// IA pelo IA Hub (ADR 0018). `None` (padrão) = modo direto, pelo `endpoint` local. Voltar ao
+    /// direto é pôr `null` aqui: o resto da configuração não muda.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<ConfigIaHub>,
+}
+
+/// O IA Hub no lugar do servidor local (ADR 0018).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigIaHub {
+    /// URL do miolo do Hub, na rede local ou na tailnet (`http://100.82.105.82:8010`).
+    pub url: String,
+    /// Capacidade do primário; com `usar_visao` ela precisa ler imagem.
+    pub capacidade: String,
+    /// Capacidade do segundo parecer (`None` = sem segundo parecer).
+    pub capacidade_secundaria: Option<String>,
+    /// `false` (padrão): cada livro vira um job em `/v1/jobs`, retomado depois de um reinício.
+    /// `true`: chamada síncrona em `/v1/chat/completions`.
+    pub sincrono: bool,
+    /// Derivado, nunca persistido: há chave do projeto guardada no Cofre? A chave entra por
+    /// `ia.hub.chave` em `BibliotecaConfigDefinir` e nunca sai.
+    pub chave_no_cofre: bool,
+}
+
+impl Default for ConfigIaHub {
+    fn default() -> Self {
+        Self {
+            url: "http://100.82.105.82:8010".into(),
+            capacidade: "llm-visao".into(),
+            capacidade_secundaria: None,
+            sincrono: false,
+            chave_no_cofre: false,
+        }
+    }
 }
 
 impl Default for ConfigIaBiblioteca {
@@ -140,6 +174,7 @@ impl Default for ConfigIaBiblioteca {
             timeout_s: 300,
             lote: 8,
             max_membros_conteiner: 12,
+            hub: None,
         }
     }
 }

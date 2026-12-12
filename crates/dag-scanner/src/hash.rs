@@ -665,12 +665,16 @@ fn ctime_ns(m: &Metadata) -> i64 {
     ns(m.ctime(), m.ctime_nsec())
 }
 
-/// A metadata de disco bate com a evidência esperada? Na verificação o ctime não conta: um byte
-/// corrompido com mtime restaurado muda o ctime, e é exatamente o que se quer detectar.
-fn bate(m: &Metadata, item: &ItemFila, usar_ctime: bool) -> bool {
+/// A metadata de disco bate com a evidência esperada (tamanho, mtime e inode)? O ctime **não**
+/// conta: ele muda sem que o conteúdo mude, por exemplo quando um novo hard link (snapshot de
+/// backup) eleva o `nlink` do arquivo. O Fast Scan trata tamanho + mtime iguais como "inalterado"
+/// e não atualiza o ctime do Catálogo, então exigir ctime aqui rejeitaria para sempre esses
+/// arquivos. Não há risco de gravar hash velho: a leitura é dos bytes reais e `estavel` compara a
+/// metadata (ctime incluso) antes e depois dela. Na verificação, o ctime também é ignorado: um
+/// byte corrompido com mtime restaurado é justamente o que se quer detectar.
+fn bate(m: &Metadata, item: &ItemFila) -> bool {
     i64::try_from(m.len()).is_ok_and(|t| t == item.tamanho)
         && item.mtime_ns.is_none_or(|v| v == mtime_ns(m))
-        && (!usar_ctime || item.ctime_ns.is_none_or(|v| v == ctime_ns(m)))
         && item
             .native_file_id
             .is_none_or(|v| i64::try_from(m.ino()).is_ok_and(|i| i == v))
@@ -741,7 +745,6 @@ impl Vaga {
 }
 
 struct Leitor<'a> {
-    verificacao: bool,
     abortar: &'a (dyn Fn() -> bool + Sync),
     limitador: Option<&'a Limitador>,
     gancho: Option<&'a Gancho>,
@@ -777,7 +780,7 @@ impl Leitor<'_> {
                 motivo: "deixou de ser arquivo regular".into(),
             };
         }
-        if !bate(&antes, item, !self.verificacao) {
+        if !bate(&antes, item) {
             return Saida::Alterado {
                 codigo: "hash_alterado_desde_inventario",
                 motivo: "tamanho, data ou inode diferem do inventário; refaça a varredura".into(),
@@ -1011,7 +1014,6 @@ type SaidaItem = (usize, ItemFila, Saida);
 
 impl Motor {
     fn rodar(mut self, cat: &mut Catalogo, inicio: Instant) -> Result<Contagem, ErroScan> {
-        let verificacao = self.tipo == TipoFila::Verificacao;
         let por_disco = self.config.threads_por_disco.max(1);
         // Itens em voo por disco: o bastante para o leitor nunca esperar o coordenador, e lotes de
         // reserva grandes para que a consulta ao Catálogo não seja feita a cada poucos arquivos.
@@ -1101,7 +1103,6 @@ impl Motor {
                             let tx = tx_saida.clone();
                             let rx = &rxs[g];
                             let leitor = Leitor {
-                                verificacao,
                                 abortar: &abortar,
                                 limitador: limitador.as_ref(),
                                 gancho: gancho.as_ref(),
@@ -1544,4 +1545,56 @@ fn registrar(
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn item_de(m: &Metadata) -> ItemFila {
+        ItemFila {
+            fila_id: 1,
+            file_id: 1,
+            pasta_id: None,
+            volume_id: 1,
+            path_raw: Vec::new(),
+            tamanho: i64::try_from(m.len()).unwrap(),
+            mtime_ns: Some(mtime_ns(m)),
+            ctime_ns: Some(ctime_ns(m)),
+            native_file_id: Some(i64::try_from(m.ino()).unwrap()),
+            hash_guardado: None,
+        }
+    }
+
+    fn metadata_de_arquivo() -> Metadata {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a");
+        std::fs::write(&p, b"conteudo").unwrap();
+        std::fs::metadata(&p).unwrap()
+    }
+
+    #[test]
+    fn so_o_ctime_diferente_e_aceito() {
+        let m = metadata_de_arquivo();
+        let mut item = item_de(&m);
+        assert!(bate(&m, &item));
+        // Hard link novo (snapshot de backup) muda o ctime sem mexer em tamanho, mtime e inode.
+        item.ctime_ns = Some(ctime_ns(&m) - 5_000_000_000);
+        assert!(bate(&m, &item));
+    }
+
+    #[test]
+    fn mtime_tamanho_ou_inode_diferentes_continuam_rejeitados() {
+        let m = metadata_de_arquivo();
+        let ok = item_de(&m);
+        let mut item = ok.clone();
+        item.mtime_ns = Some(mtime_ns(&m) + 1);
+        assert!(!bate(&m, &item));
+        let mut item = ok.clone();
+        item.tamanho += 1;
+        assert!(!bate(&m, &item));
+        let mut item = ok;
+        item.native_file_id = item.native_file_id.map(|i| i + 1);
+        assert!(!bate(&m, &item));
+    }
 }

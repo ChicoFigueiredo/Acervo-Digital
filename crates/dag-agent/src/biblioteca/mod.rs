@@ -29,7 +29,9 @@ pub(crate) mod watcher;
 pub use watcher::ResumoVigia;
 
 pub(crate) use bibliotecas::{endereco_local, mesclar};
-pub(crate) use segredo::{guardar_senha_servidor, tem_senha_servidor};
+pub(crate) use segredo::{
+    guardar_chave_hub, guardar_senha_servidor, tem_chave_hub, tem_senha_servidor,
+};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -68,6 +70,8 @@ pub(crate) struct ContextoBiblioteca {
     pub extrator: Arc<dyn ExtratorLivro>,
     /// `None` = cria a partir da configuração quando preciso.
     pub ia: Option<Arc<dyn ClassificadorIa>>,
+    /// Configuração de IA com que `ia` foi criada (`None` = injetada, nunca recriada): mudou, recria.
+    pub ia_assinatura: Option<String>,
     /// `None` = `calibredb` do `PATH`.
     pub executor: Option<Arc<dyn ExecutorCalibre>>,
     /// Processos Calibre conhecidos (testes); `None` = inspeciona `/proc`.
@@ -89,6 +93,7 @@ impl ContextoBiblioteca {
         Self {
             extrator: Arc::clone(&self.extrator),
             ia: self.ia.clone(),
+            ia_assinatura: self.ia_assinatura.clone(),
             executor: self.executor.clone(),
             processos: self.processos.clone(),
             relogio: self.relogio.clone(),
@@ -105,6 +110,7 @@ impl Default for ContextoBiblioteca {
         Self {
             extrator: Arc::new(ExtratorPadrao::novo()),
             ia: None,
+            ia_assinatura: None,
             executor: None,
             processos: None,
             relogio: None,
@@ -191,6 +197,9 @@ impl Agente {
     pub(crate) fn config_biblioteca_publica(&self) -> ConfigBiblioteca {
         let mut c = self.config_biblioteca();
         c.homologacao.senha_no_cofre = segredo::tem_senha_servidor(self.conexao());
+        if let Some(h) = &mut c.ia.hub {
+            h.chave_no_cofre = segredo::tem_chave_hub(self.conexao());
+        }
         c
     }
 
@@ -322,6 +331,11 @@ impl Agente {
                 cursor,
             } => self.fila_biblioteca(estado, limite, cursor.as_deref()),
             Comando::BibliotecaPriorizar { criterio } => self.priorizar_biblioteca(criterio),
+            Comando::BibliotecaReenfileirar {
+                estado,
+                erro_contem,
+                simular,
+            } => self.reenfileirar_jobs_biblioteca(estado, erro_contem.as_deref(), simular),
             Comando::BibliotecaProcessar { limite, ia } => self.processar_biblioteca(limite, ia),
             Comando::BibliotecaRevisao { limite, cursor } => {
                 self.revisao_biblioteca(limite, cursor.as_deref())
@@ -382,6 +396,7 @@ pub(crate) fn e_biblioteca(c: &Comando) -> bool {
             | Comando::BibliotecaEnfileirar { .. }
             | Comando::BibliotecaFila { .. }
             | Comando::BibliotecaPriorizar { .. }
+            | Comando::BibliotecaReenfileirar { .. }
             | Comando::BibliotecaProcessar { .. }
             | Comando::BibliotecaRevisao { .. }
             | Comando::BibliotecaDecidir { .. }

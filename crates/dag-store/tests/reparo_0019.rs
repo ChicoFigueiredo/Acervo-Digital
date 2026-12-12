@@ -42,9 +42,9 @@ fn confere_objetos(c: &Connection) {
 }
 
 #[test]
-fn catalogo_novo_migra_para_22_com_todos_os_objetos() {
+fn catalogo_novo_migra_para_23_com_todos_os_objetos() {
     let cat = Catalogo::em_memoria().unwrap();
-    assert_eq!(cat.versao().unwrap(), 22);
+    assert_eq!(cat.versao().unwrap(), 23);
     confere_objetos(cat.armazem().conexao());
 }
 
@@ -84,7 +84,7 @@ fn catalogo_de_producao_na_versao_21_e_reparado_pela_0022() {
     .unwrap();
 
     a.migrar(&Escada::nova(MIGRACOES)).unwrap();
-    assert_eq!(a.versao().unwrap(), 22);
+    assert_eq!(a.versao().unwrap(), 23);
     let c = a.conexao();
     confere_objetos(c);
 

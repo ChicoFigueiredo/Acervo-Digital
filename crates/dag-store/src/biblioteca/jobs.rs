@@ -147,6 +147,68 @@ pub fn enfileirar_job(
     Ok(Enfileirado::JaAtivo(id))
 }
 
+/// Devolve à fila (`pendente`) os jobs de `estado` (só `excecao` ou `falhou`) cuja mensagem de
+/// erro contém `erro_contem` (sem diferenciar maiúsculas de minúsculas; sem filtro, todos do
+/// estado). Só vale o job mais recente do arquivo, e só se o arquivo não tiver job ativo: nunca
+/// ressuscita job antigo nem duplica. Zera tentativas, erro, etapa e checkpoint (recomeço limpo),
+/// mantém motivo e prioridade e reinicia o aging. Também invalida a extração dos arquivos devolvidos
+/// (`extracoes.hash_arquivo = NULL`: deixa de ser vigente e o arquivo é relido; a linha, o resultado
+/// e as sugestões ficam). Com `simular` só conta. Só mexe em linhas do DAG (`jobs_bibliograficos`, `extracoes`); os contadores `biblio_jobs:*` seguem pelos gatilhos. Devolve quantos
+/// jobs voltaram (ou voltariam).
+///
+/// # Errors
+/// Falha do SQLite; `estado` que não seja `excecao` nem `falhou`.
+pub fn reenfileirar_jobs(
+    conn: &Connection,
+    estado: EstadoJob,
+    erro_contem: Option<&str>,
+    simular: bool,
+    agora: i64,
+) -> Resultado<u64> {
+    if !matches!(estado, EstadoJob::Excecao | EstadoJob::Falhou) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "só jobs em exceção ou falhos podem ser reenfileirados".into(),
+        )
+        .into());
+    }
+    let filtro = erro_contem.filter(|t| !t.is_empty());
+    let onde = "estado = ?1
+        AND (?2 IS NULL OR instr(lower(coalesce(erro, '')), lower(?2)) > 0)
+        AND id = (SELECT max(o.id) FROM jobs_bibliograficos o WHERE o.file_id = jobs_bibliograficos.file_id)
+        AND NOT EXISTS (SELECT 1 FROM jobs_bibliograficos a WHERE a.file_id = jobs_bibliograficos.file_id
+                          AND a.estado IN ('pendente','em_andamento','aguardando_ia'))";
+    let texto = texto_enum(&estado);
+    if simular {
+        let n: i64 = conn.query_row(
+            &format!("SELECT count(*) FROM jobs_bibliograficos WHERE {onde}"),
+            params![texto, filtro],
+            |l| l.get(0),
+        )?;
+        return Ok(n as u64);
+    }
+    // Invalida (não apaga) a extração dos arquivos devolvidos: sem hash, ela deixa de ser
+    // "vigente" e o worker relê o arquivo. Linha, resultado e sugestões ficam para consulta.
+    conn.execute(
+        &format!(
+            "UPDATE extracoes SET hash_arquivo = NULL
+              WHERE hash_arquivo IS NOT NULL AND file_id IN
+                    (SELECT file_id FROM jobs_bibliograficos WHERE {onde})"
+        ),
+        params![texto, filtro],
+    )?;
+    let n = conn.execute(
+        &format!(
+            "UPDATE jobs_bibliograficos
+                SET estado = 'pendente', erro = NULL, tentativas = 0, etapa = NULL,
+                    checkpoint_json = NULL, iniciado_em = NULL, concluido_em = NULL,
+                    enfileirado_em = ?3, atualizado_em = ?3
+              WHERE {onde}"
+        ),
+        params![texto, filtro, agora],
+    )?;
+    Ok(n as u64)
+}
+
 /// Põe a `prioridade` de cada job pendente no tamanho do arquivo em KiB (arredondado para cima;
 /// no mínimo 1). Como a ordem é `prioridade * 3600 - enfileirado_em`, 1 KiB vale 1 hora de espera:
 /// os maiores saem primeiro, seja quando for que entraram. Devolve quantos jobs mudaram.

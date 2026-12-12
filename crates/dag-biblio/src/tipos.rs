@@ -235,6 +235,19 @@ pub enum EstadoLeitura {
     },
 }
 
+/// Início do motivo de `NaoSuportado` quando falta uma ferramenta externa (hoje, o djvulibre).
+/// É a marca estruturada: uma extração com esse motivo vale só enquanto a ferramenta faltar.
+pub const MOTIVO_DJVULIBRE_AUSENTE: &str = "djvulibre ausente";
+
+impl EstadoLeitura {
+    /// `NaoSuportado` por falta de ferramenta externa instalável: ao instalá-la, reler o arquivo
+    /// dá outro resultado, então esta extração não deve ser reaproveitada.
+    #[must_use]
+    pub fn ferramenta_ausente(&self) -> bool {
+        matches!(self, Self::NaoSuportado { motivo } if motivo.starts_with(MOTIVO_DJVULIBRE_AUSENTE))
+    }
+}
+
 /// Tudo o que a extração tirou de um arquivo, antes de qualquer IA.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResultadoExtracao {

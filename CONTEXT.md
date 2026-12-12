@@ -172,6 +172,28 @@ _Avoid_: extensão, tipo
 Um arquivo físico catalogado que contém um Formato de uma Edição. Vários Arquivos com o mesmo Hash Completo formam um Grupo de Duplicados.
 _Avoid_: cópia (quando não se fala de duplicados), exemplar
 
+### IA
+
+**IA Hub**:
+Gateway local de IA do cerebro (o mesmo computador do DAG), acessível só pela rede privada da Tailscale, que serializa os pedidos às GPUs. O DAG o usa como **Provedor de IA** opcional; o texto dos livros nunca vai por ele à nuvem (Transbordo proibido).
+_Avoid_: nuvem, servidor de IA (sem qualificar)
+
+**Provedor de IA**:
+De onde vem a IA da curadoria: **Direto** (Ollama ou `llama-server` no loopback; padrão) ou **Hub**. Trocar é uma configuração; voltar ao Direto é o rollback. Se o provedor escolhido falha, a IA fica indisponível: o DAG nunca troca de provedor sozinho.
+_Avoid_: backend (que é o protocolo do servidor: Ollama ou OpenAI-compatível), fallback
+
+**Capacidade**:
+Nome que o Hub dá a um modelo homologado (`llm-rapido`, `llm-forte`). No modo Hub, ocupa o lugar do nome do modelo.
+_Avoid_: modelo (quando se fala do Hub)
+
+**Registro de Jobs do Hub**:
+Tabela do Catálogo com os jobs enviados ao Hub (chave de idempotência, id do job, estado), gravada antes de esperar, para retomar o que ficou em voo depois de um reinício.
+_Avoid_: fila de IA (a fila do DAG é a de jobs bibliográficos)
+
+**Chave de API**:
+Credencial `sk-...` (LiteLLM) ou `ihk_...` (miolo) do projeto no Hub. Vem de variável de ambiente do agente e nunca é gravada. Não é uma **Chave** (interruptor de subsistema).
+_Avoid_: Chave (sozinha), senha
+
 ### Operação
 
 **Abertura**:
@@ -179,7 +201,7 @@ Rotina que o agente roda ao subir: retoma Execuções Interrompidas e passa Fast
 _Avoid_: inicialização, boot
 
 **Chave**:
-Interruptor persistente que libera ou pausa um subsistema inteiro do agente, independente de trabalho: **Varredura** (Full Scan, Fast Scan, hash, contêineres e monitor), **Leitura de Livros** (extração e OCR da curadoria) e **IA** (análise dos livros pelo modelo local).
+Interruptor persistente que libera ou pausa um subsistema inteiro do agente, independente de trabalho: **Varredura** (Full Scan, Fast Scan, hash, contêineres e monitor), **Leitura de Livros** (extração e OCR da curadoria) e **IA** (análise dos livros pelo modelo, local ou do IA Hub).
 _Avoid_: flag, toggle, liga/desliga (como substantivo)
 
 **Pausada pelo Usuário**:
@@ -228,6 +250,7 @@ _Avoid_: lixo, temporário (quando se quer dizer a pasta inteira)
 - Cada **Chave** tem um estado: rodando, **Pausada pelo Usuário**, **Autopausa** ou com erro; o estado fica no **Catálogo** e sobrevive a reinícios.
 - Com a **Chave** **IA** pausada, a **Leitura de Livros** continua: duplicatas exatas e exceções se resolvem, e os livros que precisam de IA ficam **Aguardando IA**.
 - O agente roda ao mesmo tempo um trabalho por **Chave**: a curadoria não espera a **Abertura** nem uma varredura longa.
+- O **Provedor de IA** padrão é o Direto; com o **IA Hub** as chamadas levam Transbordo proibido e a **Chave de API** vem do ambiente do agente. Hub fora do ar torna a IA indisponível (o livro segue só com a extração); não há fallback para o Ollama.
 
 ## Flagged ambiguities
 

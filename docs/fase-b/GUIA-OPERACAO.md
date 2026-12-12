@@ -166,8 +166,9 @@ que foi escrito ficam registrados no Catálogo.
 | Reprocessar depois de mudar regras | `dag biblioteca enfileirar PASTA --motivo reprocessar` |
 
 `config definir` aceita chaves aninhadas com ponto (`ia.modelo_primario=gemma3:12b`) e valores
-JSON (`true`, `300`, `["por","eng"]`). O endereço da IA precisa ser local (127.0.0.1): o texto dos
-livros nunca sai do computador.
+JSON (`true`, `300`, `["por","eng"]`). O endereço da IA direta precisa ser local (127.0.0.1): o texto dos
+livros nunca sai do computador. A alternativa é o IA Hub na Tailscale (`ia.provedor=hub`; veja
+`docs/IA-HUB.md`), que também não leva o texto à nuvem.
 
 ### Escolher o modelo de IA: benchmark e conjunto ouro (piloto M5)
 

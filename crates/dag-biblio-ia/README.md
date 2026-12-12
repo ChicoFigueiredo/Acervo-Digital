@@ -35,13 +35,30 @@ let r: ResultadoClassificacao = c.classificar(&entrada);          // nunca entra
 | `ollama` (primeira classe) | `POST /api/chat` | `format` = JSON Schema; `options` = `temperature 0`, `seed`, `num_ctx`, `num_predict`; `images` em base64 | `eval_count`, `eval_duration`, `prompt_eval_*`; `/api/tags` (modelo instalado?), `/api/show` (quantização, contexto, `vision`), `/api/ps` (`size_vram`) |
 | `open_ai` (llama-server, Ollama `/v1`) | `POST /v1/chat/completions` | `modo_saida`: `json_schema` (`response_format.json_schema`, padrão), `json_object_com_schema` (legado llama.cpp: `response_format {type: json_object, schema}`), `json_schema_topo` (campo `json_schema`), `gramatica` (`grammar` GBNF), `sem_restricao` | `usage` + `timings` do llama-server; `/v1/models` e `/props` (`n_ctx`, `model_path`, `build_info`, `modalities`) |
 
+### Modo Hub (IA Hub na Tailscale)
+
+Um perfil com bloco `hub` (`"hub": {"modo": "sincrono"}` ou `{"modo": "jobs", "url_jobs": "..."}`) fala com o IA Hub em vez de um servidor do próprio computador (ADR 0010, `docs/IA-HUB.md`):
+
+| Modo | Transporte | Chave (variável de ambiente) |
+|---|---|---|
+| `sincrono` | backend `open_ai` no LiteLLM (`/v1/chat/completions`, `response_format` JSON Schema), `Authorization: Bearer` | `IA_HUB_CHAVE` (`sk-...`) |
+| `jobs` | `POST /v1/jobs` no miolo, `Idempotency-Key` `dag-<blake3>-t<n>`, polling com recuo, `result`, `ack`; registro de jobs (`RegistroJobsHub`) gravado antes da espera e retomado após reinício; `expired`/`canceled` viram `-t<n+1>`; `429` espera e repete | `IA_HUB_CHAVE_JOBS` (`ihk_...`) |
+
+- `config_cliente_do_perfil(perfil, base, env, registro)` monta o `ConfigCliente` do perfil: liga `permitir_tailnet` (só 100.64.0.0/10 e `*.ts.net`; `endpoint_e_tailnet`), o cabeçalho `X-IA-Hub-Transbordo: proibir` e as chaves (só **nomes** de variável no JSON; chave ausente = erro de configuração que cita o nome). O padrão (`ConfigCliente::default()`) continua só loopback.
+- **Sem fallback**: Hub fora do ar é erro da chamada (o `Classificador` o registra e manda para revisão humana); nunca se tenta outro endpoint.
+- O crate não escreve em disco: `RegistroJobsHub` é um trait (`RegistroEmMemoria` para testes e benchmark; o agente o implementa sobre a tabela `ia_hub_jobs` do Catálogo). `ClienteLlm::reconciliar_hub` e `cancelar_pendentes_hub` servem ao reinício e ao cancelamento.
+- `classificar_lote` em jobs envia o lote inteiro de uma vez (uma thread por item) e depois coleta.
+- Só `message.content` vai ao validador (`reasoning_content` do `gpt-oss` é ignorado; `content` nulo com `finish_reason: length` é `SaidaTruncada`). `info_servidor` não consulta `/props` nem `/api/show`: a proveniência leva a Capacidade, onde rodou (`X-IA-Hub-Executado-Em`), o `model` devolvido e o id do job. `multimodal = false` (sem Capacidade de visão homologada).
+- `exemplos/modelos-hub.json` compara direto x Hub no benchmark (`dag modelos benchmark --perfis`).
+
 Os formatos de campo seguem a documentação do llama.cpp que conheço; **confirmar contra a versão
 instalada** quando o llama-server existir no computador do Chico (hoje só há Ollama). `extras` do
 perfil é mesclado no corpo (ex.: `{"think": false}` no Qwen3 via Ollama).
 
 Cliente HTTP: `ureq` 3.5.2 com `default-features = false` (síncrono, Rust puro, sem TLS, gzip,
 cookies nem JSON embutido). Justificativa: o servidor é local (loopback; endpoint remoto é recusado
-sem `permitir_nao_local`, porque o texto dos livros não deve sair da máquina), o agente já usa
+sem `permitir_nao_local`, porque o texto dos livros não deve sair da máquina; só o modo Hub libera,
+além do loopback, a rede da Tailscale, com `permitir_tailnet`), o agente já usa
 threads, e a árvore de dependências fica mínima. Configuração em JSON (`serde_json` já está no
 workspace) em vez de TOML, para não acrescentar dependência.
 
@@ -129,7 +146,10 @@ padrão do cliente é folgado (300 s por tentativa) e a primeira chamada pode in
 
 ## Testes
 
-`cargo test -p dag-biblio-ia`: servidor HTTP falso em `127.0.0.1:0` (respostas roteirizadas: boa,
+`cargo test -p dag-biblio-ia`: `tests/hub.rs` cobre o modo Hub (cabeçalhos, `reasoning_content`, proveniência
+sem `/props`, jobs: envio, polling, resultado, ack, retomada, replay idempotente, `failed`, `expired`,
+`409`, `429`, prazo total, Hub fora do ar sem fallback, lote enfileirado de uma vez, reconciliação,
+cancelamento, política de endereços da Tailscale). Servidor HTTP falso em `127.0.0.1:0` (respostas roteirizadas: boa,
 evidência inventada, ISBN inválido, tag fora do vocabulário, JSON quebrado, timeout/retries, 5xx, OOM,
 resposta grande demais, divergência e concordância entre modelos, injeção de prompt, visão), benchmark
 com servidores falsos e gerenciador de processo com um `llama-server` falso (script POSIX).

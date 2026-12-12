@@ -185,7 +185,7 @@ pub struct ConfigIaBiblioteca {
     /// `direto` (padrão) usa `endpoint`/`modelo_*` abaixo; `hub` usa o bloco `hub`.
     pub provedor: ProvedorIa,
     /// Configuração do modo Hub (ignorada com `provedor = direto`, mas sempre persistida).
-    pub hub: ConfigHub,
+    pub hub: Box<ConfigHub>,
     pub endpoint: String,
     pub modelo_primario: String,
     pub modelo_secundario: Option<String>,
@@ -204,7 +204,7 @@ impl Default for ConfigIaBiblioteca {
         Self {
             ativa: false,
             provedor: ProvedorIa::Direto,
-            hub: ConfigHub::default(),
+            hub: Box::default(),
             endpoint: "http://127.0.0.1:11434".into(),
             modelo_primario: "gemma3:12b".into(),
             modelo_secundario: None,
@@ -987,7 +987,7 @@ mod tests {
             "timeout_s":300,"lote":8,"max_membros_conteiner":12}}"#;
         let c: ConfigBiblioteca = serde_json::from_str(antiga).unwrap();
         assert_eq!(c.ia.provedor, ProvedorIa::Direto);
-        assert_eq!(c.ia.hub, ConfigHub::default());
+        assert_eq!(*c.ia.hub, ConfigHub::default());
         assert_eq!(c.ia.endpoint, "http://127.0.0.1:11434");
         // Padrões do Hub e rollback em uma linha.
         let h = ConfigHub::default();

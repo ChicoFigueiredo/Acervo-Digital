@@ -2706,8 +2706,7 @@ impl HubFalso {
                 let mut buf = vec![0u8; 1 << 16];
                 let mut n = 0;
                 // Lê cabeçalho + corpo (Content-Length).
-                loop {
-                    let Ok(k) = s.read(&mut buf[n..]) else { break };
+                while let Ok(k) = s.read(&mut buf[n..]) {
                     if k == 0 {
                         break;
                     }

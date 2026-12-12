@@ -44,7 +44,7 @@ Um perfil com bloco `hub` (`"hub": {"modo": "sincrono"}` ou `{"modo": "jobs", "u
 | `sincrono` | backend `open_ai` no LiteLLM (`/v1/chat/completions`, `response_format` JSON Schema), `Authorization: Bearer` | `IA_HUB_CHAVE` (`sk-...`) |
 | `jobs` | `POST /v1/jobs` no miolo, `Idempotency-Key` `dag-<blake3>-t<n>`, polling com recuo, `result`, `ack`; registro de jobs (`RegistroJobsHub`) gravado antes da espera e retomado após reinício; `expired`/`canceled` viram `-t<n+1>`; `429` espera e repete | `IA_HUB_CHAVE_JOBS` (`ihk_...`) |
 
-- `config_cliente_do_perfil(perfil, base, env, registro)` monta o `ConfigCliente` do perfil: liga `permitir_tailnet` (só 100.64.0.0/10 e `*.ts.net`; `endpoint_e_tailnet`), o cabeçalho `X-IA-Hub-Transbordo: proibir` e as chaves (só **nomes** de variável no JSON; chave ausente = erro de configuração que cita o nome). O padrão (`ConfigCliente::default()`) continua só loopback.
+- `config_cliente_do_perfil(perfil, base, env, registro)` monta o `ConfigCliente` do perfil: liga `tailnet` (só 100.64.0.0/10 e nomes `<máquina>.<dominio_tailnet>` do perfil, padrão `tailaf0880.ts.net`; `endpoint_e_tailnet`), o cabeçalho `X-IA-Hub-Transbordo: proibir` e as chaves (só **nomes** de variável no JSON; chave ausente = erro de configuração que cita o nome). O padrão (`ConfigCliente::default()`) continua só loopback.
 - **Sem fallback**: Hub fora do ar é erro da chamada (o `Classificador` o registra e manda para revisão humana); nunca se tenta outro endpoint.
 - O crate não escreve em disco: `RegistroJobsHub` é um trait (`RegistroEmMemoria` para testes e benchmark; o agente o implementa sobre a tabela `ia_hub_jobs` do Catálogo). `ClienteLlm::reconciliar_hub` e `cancelar_pendentes_hub` servem ao reinício e ao cancelamento.
 - `classificar_lote` em jobs envia o lote inteiro de uma vez (uma thread por item) e depois coleta.
@@ -58,7 +58,7 @@ perfil é mesclado no corpo (ex.: `{"think": false}` no Qwen3 via Ollama).
 Cliente HTTP: `ureq` 3.5.2 com `default-features = false` (síncrono, Rust puro, sem TLS, gzip,
 cookies nem JSON embutido). Justificativa: o servidor é local (loopback; endpoint remoto é recusado
 sem `permitir_nao_local`, porque o texto dos livros não deve sair da máquina; só o modo Hub libera,
-além do loopback, a rede da Tailscale, com `permitir_tailnet`), o agente já usa
+além do loopback, a rede da Tailscale, com `tailnet` (domínio da tailnet)), o agente já usa
 threads, e a árvore de dependências fica mínima. Configuração em JSON (`serde_json` já está no
 workspace) em vez de TOML, para não acrescentar dependência.
 

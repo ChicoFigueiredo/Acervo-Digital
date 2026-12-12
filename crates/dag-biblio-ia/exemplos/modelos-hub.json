@@ -21,7 +21,7 @@
       "modo_saida": "json_schema",
       "papel": "primario",
       "max_tokens_saida": 4096,
-      "hub": { "modo": "sincrono" },
+      "hub": { "modo": "sincrono", "dominio_tailnet": "tailaf0880.ts.net" },
       "nota": "modo Hub síncrono: LiteLLM, Capacidade llm-rapido (gpt-oss-20b). Chave: variável IA_HUB_CHAVE"
     },
     {
@@ -35,6 +35,7 @@
       "max_tokens_saida": 4096,
       "hub": {
         "modo": "jobs",
+        "dominio_tailnet": "tailaf0880.ts.net",
         "url_jobs": "http://cerebro.tailaf0880.ts.net:8010",
         "espera_jobs_s": 1800
       },

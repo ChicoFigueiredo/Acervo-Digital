@@ -36,7 +36,7 @@ Pré-requisitos no Hub (projeto `acervo-dag`, `permite_nuvem = false`): uma chav
    dag biblioteca config                                     # confira (nenhuma chave aparece)
    ```
 
-   Padrões: `ia.hub.url_sincrono = http://cerebro.tailaf0880.ts.net:4000/v1`, `ia.hub.url_jobs = http://cerebro.tailaf0880.ts.net:8010`, `modelo_primario = llm-rapido`, `modo = sincrono`, `chave_env = IA_HUB_CHAVE`, `chave_jobs_env = IA_HUB_CHAVE_JOBS`, `multimodal = false`, `contexto = 8192`, `max_tokens_saida = 4096`, `espera_jobs_s = 1800`. Dentro de um contêiner no cerebro, o nome MagicDNS pode não resolver: use o IP `100.82.105.82`.
+   Padrões: `ia.hub.dominio_tailnet = tailaf0880.ts.net`, `ia.hub.url_sincrono = http://cerebro.tailaf0880.ts.net:4000/v1`, `ia.hub.url_jobs = http://cerebro.tailaf0880.ts.net:8010`, `modelo_primario = llm-rapido`, `modo = sincrono`, `chave_env = IA_HUB_CHAVE`, `chave_jobs_env = IA_HUB_CHAVE_JOBS`, `multimodal = false`, `contexto = 8192`, `max_tokens_saida = 4096`, `espera_jobs_s = 1800`. Dentro de um contêiner no cerebro, o nome MagicDNS pode não resolver: use o IP `100.82.105.82`.
 3. O agente refaz a IA sozinho quando `ia.*` muda; não precisa reiniciar.
 
 ### Qual modo usar
@@ -46,7 +46,7 @@ Pré-requisitos no Hub (projeto `acervo-dag`, `permite_nuvem = false`): uma chav
 
 ## Garantias de privacidade
 
-- Só loopback ou a Tailscale (IP 100.64.0.0/10, nomes `*.ts.net`). Qualquer outro endereço é recusado na configuração e de novo ao criar o cliente. Sem redirecionamento HTTP, sem `https` (o cliente não tem TLS; a tailnet já é cifrada).
+- Só loopback ou a **própria** tailnet: IP 100.64.0.0/10 ou nome `<máquina>.<ia.hub.dominio_tailnet>` (padrão `tailaf0880.ts.net`). Nomes `*.ts.net` de outras tailnets podem ser públicos (Tailscale Funnel) e são recusados, para um erro de configuração não mandar o texto dos livros à máquina de um terceiro. Qualquer outro endereço é recusado na configuração e de novo ao criar o cliente. Sem redirecionamento HTTP, sem `https` (o cliente não tem TLS; a tailnet já é cifrada).
 - Todo pedido leva `X-IA-Hub-Transbordo: proibir`; o Hub também recusa nuvem para este projeto.
 - **Sem fallback.** Hub fora do ar, chave errada ou fila cheia = IA indisponível ou revisão humana para aquele livro; o DAG não tenta o Ollama sozinho. Quem decide voltar ao Ollama é você (rollback abaixo).
 - As chaves de API nunca vão ao Catálogo, à configuração, a respostas, a logs nem a mensagens de erro. O MCP não consegue mudar `ia.provedor` nem `ia.hub`.

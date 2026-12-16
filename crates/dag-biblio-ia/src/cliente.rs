@@ -7,11 +7,13 @@
 //! Por que `ureq` (sem TLS)? É Rust puro, pequeno, síncrono (o agente já usa threads) e maduro;
 //! com `default-features = false` não puxa rustls/ring/gzip. Não há TLS porque o servidor é local.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::erro::{ErroIa, Resultado, indica_falta_de_memoria};
+use crate::hub::{self, CABECALHO_TRANSBORDO, CHAVE_ENV_PADRAO, ModoHub};
 use crate::modelo::{Backend, ModoSaida, PerfilModelo, quantizacao_do_nome};
 
 /// Parâmetros de transporte.
@@ -29,6 +31,12 @@ pub struct ConfigCliente {
     /// Permite endpoint fora do loopback (o conteúdo dos livros sairia da máquina).
     pub permitir_nao_local: bool,
     pub chave_api: Option<String>,
+    /// Diário dos jobs do IA Hub (`job_id` por pedido), para retomar depois de um reinício.
+    /// `None` = só em memória.
+    pub diario_hub: Option<PathBuf>,
+    /// Quanto esperar um job do Hub (fila incluída) antes de desistir desta vez; o job continua
+    /// no Diário e é retomado na próxima tentativa.
+    pub espera_job: Duration,
 }
 
 impl Default for ConfigCliente {
@@ -41,6 +49,8 @@ impl Default for ConfigCliente {
             limite_resposta: 4 * 1024 * 1024,
             permitir_nao_local: false,
             chave_api: None,
+            diario_hub: None,
+            espera_job: Duration::from_secs(6 * 3600),
         }
     }
 }
@@ -193,9 +203,31 @@ impl ClienteLlm {
     ///
     /// # Errors
     /// `Endpoint` se o endpoint não for `http://` ou não for loopback (sem `permitir_nao_local`).
-    pub fn novo(perfil: PerfilModelo, cfg: ConfigCliente) -> Resultado<Self> {
+    pub fn novo(perfil: PerfilModelo, mut cfg: ConfigCliente) -> Resultado<Self> {
         let base = base_do_endpoint(&perfil.endpoint)?;
-        if !cfg.permitir_nao_local && !e_loopback(&base) {
+        if let Some(h) = &perfil.hub {
+            // O Hub é escolhido explicitamente (ADR 0018) e precisa estar na rede do usuário.
+            if perfil.backend != Backend::OpenAi {
+                return Err(ErroIa::Configuracao(
+                    "o IA Hub fala o protocolo OpenAI (backend `open_ai`)".into(),
+                ));
+            }
+            if !hub::endpoint_privado(&base) {
+                return Err(ErroIa::Endpoint(format!(
+                    "`{base}` não está na rede local nem na tailnet: o IA Hub precisa ser privado"
+                )));
+            }
+            if cfg.chave_api.is_none() {
+                let var = h.chave_env.as_deref().unwrap_or(CHAVE_ENV_PADRAO);
+                cfg.chave_api = std::env::var(var).ok().filter(|k| !k.trim().is_empty());
+            }
+            if cfg.chave_api.is_none() {
+                return Err(ErroIa::Configuracao(
+                    "sem a chave do projeto no IA Hub (configure-a no Cofre ou na variável de ambiente)"
+                        .into(),
+                ));
+            }
+        } else if !cfg.permitir_nao_local && !e_loopback(&base) {
             return Err(ErroIa::Endpoint(format!(
                 "`{base}` não é local; o conteúdo dos livros não pode sair da máquina sem permissão explícita"
             )));
@@ -227,22 +259,35 @@ impl ClienteLlm {
     }
 
     /// Uma tentativa HTTP. Devolve (status, corpo).
-    fn http(&self, caminho: &str, corpo: Option<&str>) -> Resultado<(u16, String)> {
+    fn http(
+        &self,
+        caminho: &str,
+        corpo: Option<&str>,
+        extras: &[(&str, &str)],
+    ) -> Resultado<(u16, String)> {
         let url = format!("{}{caminho}", self.base);
         let limite = self.cfg.limite_resposta;
+        let mut cabecalhos: Vec<(&str, String)> =
+            extras.iter().map(|(k, v)| (*k, (*v).to_owned())).collect();
+        if let Some(k) = &self.cfg.chave_api {
+            cabecalhos.push(("Authorization", format!("Bearer {k}")));
+        }
+        if self.perfil.hub.is_some() {
+            cabecalhos.push((CABECALHO_TRANSBORDO, "proibir".to_owned()));
+        }
         let resultado = if let Some(c) = corpo {
             let mut req = self
                 .agente
                 .post(&url)
                 .header("Content-Type", "application/json");
-            if let Some(k) = &self.cfg.chave_api {
-                req = req.header("Authorization", &format!("Bearer {k}"));
+            for (k, v) in &cabecalhos {
+                req = req.header(*k, v);
             }
             req.send(c)
         } else {
             let mut req = self.agente.get(&url);
-            if let Some(k) = &self.cfg.chave_api {
-                req = req.header("Authorization", &format!("Bearer {k}"));
+            for (k, v) in &cabecalhos {
+                req = req.header(*k, v);
             }
             req.call()
         };
@@ -267,22 +312,33 @@ impl ClienteLlm {
 
     /// HTTP com retries limitados e tratamento de status.
     fn http_com_retries(&self, caminho: &str, corpo: Option<&str>) -> Resultado<String> {
+        self.http_com_retries_cab(caminho, corpo, &[])
+    }
+
+    fn http_com_retries_cab(
+        &self,
+        caminho: &str,
+        corpo: Option<&str>,
+        extras: &[(&str, &str)],
+    ) -> Resultado<String> {
         let total = self.cfg.tentativas.max(1);
         let mut espera = self.cfg.espera_inicial;
         let mut ultimo: Option<ErroIa> = None;
         for tentativa in 1..=total {
-            let r = self.http(caminho, corpo).and_then(|(status, texto)| {
-                if (200..300).contains(&status) {
-                    Ok(texto)
-                } else if indica_falta_de_memoria(&texto) {
-                    Err(ErroIa::MemoriaInsuficiente(recortar(&texto, 300)))
-                } else {
-                    Err(ErroIa::Http {
-                        status,
-                        corpo: recortar(&texto, 300),
-                    })
-                }
-            });
+            let r = self
+                .http(caminho, corpo, extras)
+                .and_then(|(status, texto)| {
+                    if (200..300).contains(&status) {
+                        Ok(texto)
+                    } else if indica_falta_de_memoria(&texto) {
+                        Err(ErroIa::MemoriaInsuficiente(recortar(&texto, 300)))
+                    } else {
+                        Err(ErroIa::Http {
+                            status,
+                            corpo: recortar(&texto, 300),
+                        })
+                    }
+                });
             match r {
                 Ok(t) => return Ok(t),
                 Err(e) if e.e_transitorio() && tentativa < total => {
@@ -405,7 +461,10 @@ impl ClienteLlm {
             Backend::OpenAi => "/v1/chat/completions",
         };
         let inicio = Instant::now();
-        let texto = self.http_com_retries(caminho, Some(&corpo))?;
+        let texto = match self.perfil.hub.as_ref().map(|h| h.modo) {
+            Some(ModoHub::Jobs) => self.chat_por_job(&corpo)?,
+            _ => self.http_com_retries(caminho, Some(&corpo))?,
+        };
         let tempo = inicio.elapsed();
         let v: Value = serde_json::from_str(&texto)
             .map_err(|e| ErroIa::RespostaInvalida(format!("JSON: {e}")))?;
@@ -430,6 +489,9 @@ impl ClienteLlm {
     /// # Errors
     /// Falha de transporte ou HTTP.
     pub fn saude(&self) -> Resultado<()> {
+        if self.perfil.hub.is_some() {
+            return self.get_json("/v1/models").map(|_| ());
+        }
         match self.perfil.backend {
             Backend::Ollama => self.get_json("/api/version").map(|_| ()),
             Backend::OpenAi => {
@@ -449,6 +511,9 @@ impl ClienteLlm {
     /// # Errors
     /// Só falha se o servidor estiver inalcançável; detalhes ausentes viram `avisos`.
     pub fn info_servidor(&self) -> Resultado<InfoServidor> {
+        if self.perfil.hub.is_some() {
+            return self.info_hub();
+        }
         match self.perfil.backend {
             Backend::OpenAi => self.info_openai(),
             Backend::Ollama => self.info_ollama(),
@@ -494,6 +559,127 @@ impl ClienteLlm {
             .or_else(|| info.modelo_id.clone());
         info.quantizacao = fonte.as_deref().and_then(quantizacao_do_nome);
         Ok(info)
+    }
+
+    /// No Hub, `GET /v1/models` lista só as Capacidades que o projeto pode usar (homologadas).
+    fn info_hub(&self) -> Resultado<InfoServidor> {
+        let v = self.get_json("/v1/models")?;
+        let presente = v["data"].as_array().is_some_and(|ms| {
+            ms.iter()
+                .any(|m| m["id"].as_str() == Some(&self.perfil.nome))
+        });
+        if !presente {
+            return Err(ErroIa::ModeloAusente(format!(
+                "a Capacidade `{}` não está disponível para este projeto no IA Hub \
+                 (não existe ou ainda não foi homologada)",
+                self.perfil.nome
+            )));
+        }
+        Ok(InfoServidor {
+            modelo_id: Some(self.perfil.nome.clone()),
+            quantizacao: self.perfil.quantizacao.clone(),
+            n_ctx: Some(u64::from(self.perfil.contexto)),
+            multimodal: Some(self.perfil.multimodal),
+            versao_servidor: Some("ia-hub".to_owned()),
+            ..InfoServidor::default()
+        })
+    }
+
+    /// Um chat como job do Hub: envia (ou retoma pelo Diário), espera, lê o resultado e confirma.
+    /// Devolve o corpo `chat.completion`, como o síncrono.
+    fn chat_por_job(&self, corpo: &str) -> Resultado<String> {
+        let diario = self.cfg.diario_hub.as_deref();
+        let hash = hub::hash_pedido(corpo);
+        let mut entrada = hub::consultar(diario, &hash);
+        let id = if let Some(id) = entrada.job.clone() {
+            id
+        } else {
+            let mut input: Value = serde_json::from_str(corpo)
+                .map_err(|e| ErroIa::Configuracao(format!("corpo do pedido: {e}")))?;
+            if let Some(o) = input.as_object_mut() {
+                o.remove("model");
+                o.remove("stream");
+            }
+            let pedido = json!({
+                "model": self.perfil.nome,
+                "input": input,
+                "priority": "batch",
+                "metadata": {"origem": "dag"},
+            })
+            .to_string();
+            let chave = hub::chave_idempotencia(&hash, entrada.falhas);
+            let t = self.http_com_retries_cab(
+                "/v1/jobs",
+                Some(&pedido),
+                &[("Idempotency-Key", &chave)],
+            )?;
+            let v: Value = serde_json::from_str(&t)
+                .map_err(|e| ErroIa::RespostaInvalida(format!("/v1/jobs: {e}")))?;
+            let id = v["id"]
+                .as_str()
+                .ok_or_else(|| ErroIa::RespostaInvalida("/v1/jobs sem `id`".into()))?
+                .to_owned();
+            entrada.job = Some(id.clone());
+            hub::anotar(diario, &hash, Some(&entrada))?;
+            id
+        };
+
+        let inicio = Instant::now();
+        let mut espera = Duration::from_millis(500);
+        loop {
+            let v = match self.get_json(&format!("/v1/jobs/{id}")) {
+                Ok(v) => v,
+                Err(ErroIa::Http { status: 404, corpo }) => {
+                    // O Hub não conhece mais o job (expirou ou foi limpo): o próximo envio cria outro.
+                    self.job_perdido(diario, &hash, entrada)?;
+                    return Err(ErroIa::Http { status: 404, corpo });
+                }
+                Err(e) => return Err(e),
+            };
+            match v["status"].as_str().unwrap_or("") {
+                "succeeded" => break,
+                s @ ("failed" | "canceled" | "expired") => {
+                    let msg = v
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or(s)
+                        .to_owned();
+                    self.job_perdido(diario, &hash, entrada)?;
+                    return Err(if indica_falta_de_memoria(&msg) {
+                        ErroIa::MemoriaInsuficiente(recortar(&msg, 300))
+                    } else {
+                        ErroIa::Http {
+                            status: 502,
+                            corpo: format!("job {id} {s}: {}", recortar(&msg, 300)),
+                        }
+                    });
+                }
+                _ => {}
+            }
+            if inicio.elapsed() >= self.cfg.espera_job {
+                // O job segue no Hub e no Diário: a próxima tentativa retoma.
+                return Err(ErroIa::Timeout(self.cfg.espera_job));
+            }
+            std::thread::sleep(espera);
+            espera = (espera * 2).min(Duration::from_secs(5));
+        }
+        let texto = self.http_com_retries(&format!("/v1/jobs/{id}/result"), None)?;
+        // Confirmação é cortesia (o Hub libera o resultado mais cedo); falhar aqui não perde nada.
+        let _ = self.http(&format!("/v1/jobs/{id}/ack"), Some("{}"), &[]);
+        hub::anotar(diario, &hash, None)?;
+        Ok(texto)
+    }
+
+    fn job_perdido(
+        &self,
+        diario: Option<&std::path::Path>,
+        hash: &str,
+        mut entrada: hub::Entrada,
+    ) -> Resultado<()> {
+        entrada.job = None;
+        entrada.falhas += 1;
+        hub::anotar(diario, hash, Some(&entrada))?;
+        Ok(())
     }
 
     fn info_ollama(&self) -> Resultado<InfoServidor> {

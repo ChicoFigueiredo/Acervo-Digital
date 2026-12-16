@@ -19,14 +19,16 @@ pub mod duplicatas;
 pub mod homologada;
 pub mod modelos_ia;
 pub mod monitoramento;
+pub mod previa;
 pub mod revisao;
+pub mod sessao;
 pub mod texto;
 pub mod visao_geral;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use bancada_casca::{Tom, egui};
+use bancada_casca::{TamanhoAcao, Tom, egui};
 use dag_core::{
     AlertaInfo, BibliotecaInfo, CampoInfo, Comando, ConfigBiblioteca, ContagemFila,
     DadosBiblioteca, EstadoFilaInfo, GrupoDuplicata, HomologacaoInfo, ItemFilaInfo,
@@ -61,8 +63,8 @@ pub const GRUPO_NAVEGACAO: &str = "Biblioteca";
 /// Intervalo entre releituras da fila e do resumo enquanto um job Biblioteca roda.
 const INTERVALO_JOB: Duration = Duration::from_secs(4);
 
-/// Um dado que as páginas pedem ao agente (somente leitura, exceto `Duplicatas`, que também
-/// registra candidatos e alertas, conforme o protocolo).
+/// Um dado que as páginas pedem ao agente (somente leitura). `Duplicatas` lê só o que já está
+/// gravado; a busca que recalcula é a ação `ProcurarDuplicatas`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Consulta {
     Bibliotecas,
@@ -78,10 +80,12 @@ pub enum Consulta {
     Alertas,
     Perfil,
     Config,
+    /// A Sessão de Curadoria aberta, com o ritmo das últimas horas.
+    Sessao,
 }
 
 impl Consulta {
-    pub const TODAS: [Self; 11] = [
+    pub const TODAS: [Self; 12] = [
         Self::Bibliotecas,
         Self::Resumo,
         Self::Espaco,
@@ -93,6 +97,7 @@ impl Consulta {
         Self::Alertas,
         Self::Perfil,
         Self::Config,
+        Self::Sessao,
     ];
 }
 
@@ -109,6 +114,8 @@ pub enum AcaoBib {
     Homologar,
     MarcarVisto,
     ConfigDefinir,
+    /// "Procurar de novo" nas Duplicatas: trabalho longo, em segundo plano.
+    ProcurarDuplicatas,
 }
 
 impl AcaoBib {
@@ -122,6 +129,7 @@ impl AcaoBib {
                 | Self::Processar
                 | Self::Cadastrar
                 | Self::Homologar
+                | Self::ProcurarDuplicatas
         )
     }
 }
@@ -203,6 +211,8 @@ pub struct Estado {
     pub alertas: Option<DadosAlertas>,
     pub perfil: Option<DadosPerfil>,
     pub config: Option<ConfigBiblioteca>,
+    /// A Sessão de Curadoria aberta (ou a última fechada).
+    pub sessao: Option<dag_core::SessaoCuradoria>,
     /// Último lote de decisões (para "Desfazer último lote").
     pub ultimo_lote: Option<String>,
     pub ultima_decisao: Option<String>,
@@ -226,6 +236,10 @@ pub struct Estado {
     pendentes: HashSet<Consulta>,
     em_voo: HashSet<Consulta>,
     acoes_em_voo: HashSet<AcaoBib>,
+    /// Cursor da próxima fatia da busca de duplicatas em segundo plano (a janela a reenvia).
+    proxima_busca: Option<String>,
+    /// Alertas novos somados ao longo das fatias da busca.
+    alertas_da_busca: u64,
     ultimo_refresco: Option<Instant>,
     pub visao: visao_geral::Ui,
     pub dup: duplicatas::Ui,
@@ -250,6 +264,7 @@ impl Default for Estado {
             alertas: None,
             perfil: None,
             config: None,
+            sessao: None,
             ultimo_lote: None,
             ultima_decisao: None,
             sincronizacao: None,
@@ -266,6 +281,8 @@ impl Default for Estado {
             pendentes: Consulta::TODAS.into_iter().collect(),
             em_voo: HashSet::new(),
             acoes_em_voo: HashSet::new(),
+            proxima_busca: None,
+            alertas_da_busca: 0,
             ultimo_refresco: None,
             visao: visao_geral::Ui::default(),
             dup: duplicatas::Ui::default(),
@@ -370,6 +387,7 @@ impl Estado {
             Consulta::Alertas => comandos::alertas(self.alerta.so_nao_vistos, cursor),
             Consulta::Perfil => comandos::perfil(self.homologada()?.id),
             Consulta::Config => comandos::config_obter(),
+            Consulta::Sessao => comandos::sessao(sessao::HORAS_DO_GRAFICO),
         })
     }
 
@@ -378,6 +396,11 @@ impl Estado {
         self.pendentes.remove(&c);
         self.em_voo.insert(c);
         self.erros.remove(&c);
+    }
+
+    /// Próxima fatia da busca de duplicatas a enviar (uma vez só), se a anterior deixou cursor.
+    pub fn tomar_proxima_busca(&mut self) -> Option<String> {
+        self.proxima_busca.take()
     }
 
     pub fn acao_enviada(&mut self, a: AcaoBib) {
@@ -393,7 +416,7 @@ impl Estado {
     /// Algum trabalho longo da GUI está em voo?
     #[must_use]
     pub fn trabalho_em_voo(&self) -> bool {
-        self.acoes_em_voo.iter().any(|a| a.e_longa()) || self.em_voo.contains(&Consulta::Duplicatas)
+        self.acoes_em_voo.iter().any(|a| a.e_longa())
     }
 
     // ------------------------------------------------------------------ respostas
@@ -409,6 +432,10 @@ impl Estado {
             }
             PropBib::Acao(a) => {
                 self.acoes_em_voo.remove(&a);
+                if a == AcaoBib::ProcurarDuplicatas {
+                    self.proxima_busca = None;
+                    self.alertas_da_busca = 0;
+                }
                 if codigo == "calibre_ocupado" {
                     self.bloqueio_calibre = Some(mensagem.to_string());
                 }
@@ -519,6 +546,34 @@ impl Estado {
                     Consulta::Perfil,
                     Consulta::Duplicatas,
                 ]);
+            }
+            // Resposta da busca em segundo plano: não mexe na lista; encadeia a próxima fatia e,
+            // ao fim, relê o que está gravado.
+            DadosBiblioteca::Duplicatas {
+                alertas_emitidos,
+                proximo_cursor,
+                ..
+            } if prop == Some(PropBib::Acao(AcaoBib::ProcurarDuplicatas)) => {
+                self.alertas_da_busca += alertas_emitidos;
+                if proximo_cursor.is_some() {
+                    self.proxima_busca = proximo_cursor;
+                } else {
+                    self.terminou(AcaoBib::ProcurarDuplicatas);
+                    let novos = std::mem::take(&mut self.alertas_da_busca);
+                    avisos.push((
+                        Tom::Sucesso,
+                        format!(
+                            "Busca de duplicatas concluída: {} alerta(s) novo(s).",
+                            inteiro_pt_br(novos)
+                        ),
+                    ));
+                    self.atualizar(&[
+                        Consulta::Duplicatas,
+                        Consulta::Espaco,
+                        Consulta::Resumo,
+                        Consulta::Alertas,
+                    ]);
+                }
             }
             DadosBiblioteca::Duplicatas {
                 grupos,
@@ -807,6 +862,10 @@ impl Estado {
                 self.em_voo.remove(&Consulta::Resumo);
                 self.resumo = Some(resumo);
             }
+            DadosBiblioteca::Sessao { sessao } => {
+                self.em_voo.remove(&Consulta::Sessao);
+                self.sessao = sessao;
+            }
             DadosBiblioteca::Espaco { relatorio } => {
                 self.em_voo.remove(&Consulta::Espaco);
                 self.espaco = Some(relatorio);
@@ -890,7 +949,7 @@ impl Estado {
             .is_none_or(|t| t.elapsed() >= INTERVALO_JOB)
         {
             self.ultimo_refresco = Some(Instant::now());
-            self.atualizar(&[Consulta::Fila, Consulta::Resumo]);
+            self.atualizar(&[Consulta::Fila, Consulta::Resumo, Consulta::Sessao]);
         }
     }
 
@@ -924,10 +983,6 @@ impl AppDag {
         let Some(cmd) = self.biblioteca.comando_da_consulta(c, cursor) else {
             return false;
         };
-        // `Duplicatas` também grava candidatos e alertas: só o escritor pode pedir.
-        if c == Consulta::Duplicatas && self.motivo_sem_escrita_config().is_some() {
-            return false;
-        }
         self.biblioteca.enviada(c);
         let prop = if mais {
             PropBib::Mais(c)
@@ -941,7 +996,7 @@ impl AppDag {
     /// Envia uma escrita ou trabalho. `false` (com aviso) se não pode escrever agora.
     pub fn bib_acao(&mut self, acao: AcaoBib, cmd: Comando) -> bool {
         if let Some(m) = self.motivo_sem_escrita_config() {
-            self.aviso(Tom::Aviso, m);
+            self.notificar("Biblioteca", Tom::Aviso, m);
             return false;
         }
         if self.biblioteca.acao_em_voo(acao) {
@@ -1100,7 +1155,7 @@ pub fn executar_acao(app: &mut AppDag, ctx: &egui::Context, id: &str) -> bool {
         return false;
     }
     if let Some(m) = motivo_desabilitada(app, id) {
-        app.aviso(Tom::Aviso, m);
+        app.notificar("Biblioteca", Tom::Aviso, m);
         return true;
     }
     match id {
@@ -1198,6 +1253,12 @@ pub fn erro_da_acao(ui: &mut egui::Ui, b: &Estado, acoes: &[AcaoBib]) {
 
 /// O job Biblioteca: barra de progresso, contadores e Pausar/Retomar/Cancelar. Nada de popup.
 pub fn progresso_do_job(ui: &mut egui::Ui, app: &mut AppDag) {
+    progresso_do_job_com(ui, app, true);
+}
+
+/// Como [`progresso_do_job`]; com `barra` falso a barra do trabalho some (a Visão Geral mostra a
+/// barra global da fila no lugar) e ficam o item atual, os contadores e os botões.
+pub fn progresso_do_job_com(ui: &mut egui::Ui, app: &mut AppDag, barra: bool) {
     let job = app.bib_job().cloned();
     let ativo = app.bib_job_ativo();
     if !ativo {
@@ -1216,17 +1277,19 @@ pub fn progresso_do_job(ui: &mut egui::Ui, app: &mut AppDag) {
     }
     match app.biblioteca.progresso.clone() {
         Some(p) => {
-            let barra = match texto::fracao_do_progresso(&p) {
-                Some(f) => egui::ProgressBar::new(f).text(format!(
-                    "{} de {} itens",
-                    inteiro_pt_br(p.itens_feitos),
-                    inteiro_pt_br(p.itens_total)
-                )),
-                None => egui::ProgressBar::new(0.0)
-                    .animate(true)
-                    .text(format!("{} itens", inteiro_pt_br(p.itens_feitos))),
-            };
-            ui.add(barra);
+            if barra {
+                let barra = match texto::fracao_do_progresso(&p) {
+                    Some(f) => egui::ProgressBar::new(f).text(format!(
+                        "{} de {} itens",
+                        inteiro_pt_br(p.itens_feitos),
+                        inteiro_pt_br(p.itens_total)
+                    )),
+                    None => egui::ProgressBar::new(0.0)
+                        .animate(true)
+                        .text(format!("{} itens", inteiro_pt_br(p.itens_feitos))),
+                };
+                ui.add(barra);
+            }
             ui.weak(format!(
                 "{} lidos · {} páginas ({} com OCR) · {} duplicata(s) exata(s) · {} potenciais · \
                  {} falha(s) · {} exceção(ões)",
@@ -1242,12 +1305,15 @@ pub fn progresso_do_job(ui: &mut egui::Ui, app: &mut AppDag) {
                 ui.weak(format!("Agora: {}", texto::texto_puro(i, 160)));
             }
         }
-        None => {
+        None if barra => {
             ui.add(
                 egui::ProgressBar::new(0.0)
                     .animate(true)
                     .text("trabalhando…"),
             );
+        }
+        None => {
+            ui.weak("trabalhando…");
         }
     }
     ui.horizontal(|ui| {
@@ -1280,8 +1346,20 @@ pub fn progresso_do_job(ui: &mut egui::Ui, app: &mut AppDag) {
 }
 
 /// Definição compartilhada de uma Ação de página.
-pub(crate) const fn acao(id: &'static str, rotulo: &'static str, dica: &'static str) -> DefAcao {
-    DefAcao { id, rotulo, dica }
+pub(crate) const fn acao(
+    id: &'static str,
+    rotulo: &'static str,
+    dica: &'static str,
+    icone: &'static str,
+    tamanho: TamanhoAcao,
+) -> DefAcao {
+    DefAcao {
+        id,
+        rotulo,
+        dica,
+        icone,
+        tamanho,
+    }
 }
 
 #[cfg(test)]
@@ -1611,8 +1689,37 @@ mod testes {
             Some(PropBib::Acao(AcaoBib::Processar)),
         );
         assert!(!e.trabalho_em_voo());
+        // Ler a lista gravada é curto; a busca de duplicatas em segundo plano é longa.
         e.enviada(Consulta::Duplicatas);
+        assert!(!e.trabalho_em_voo());
+        e.acao_enviada(AcaoBib::ProcurarDuplicatas);
         assert!(e.trabalho_em_voo());
+    }
+
+    #[test]
+    fn busca_de_duplicatas_encadeia_fatias_e_ao_fim_pede_a_lista() {
+        let mut e = Estado::default();
+        e.pendentes.clear();
+        let fatia = |alertas: u64, prox: Option<&str>| DadosBiblioteca::Duplicatas {
+            grupos: vec![],
+            bytes_totais_pagina: 0,
+            bytes_sugeridos_pagina: 0,
+            alertas_emitidos: alertas,
+            proximo_cursor: prox.map(String::from),
+        };
+        let prop = Some(PropBib::Acao(AcaoBib::ProcurarDuplicatas));
+        e.acao_enviada(AcaoBib::ProcurarDuplicatas);
+        e.receber(fatia(2, Some("9:1")), prop);
+        // Há mais: a janela reenvia a próxima fatia; a lista não foi tocada.
+        assert_eq!(e.tomar_proxima_busca().as_deref(), Some("9:1"));
+        assert!(e.acao_em_voo(AcaoBib::ProcurarDuplicatas));
+        assert!(e.duplicatas.is_none());
+        assert!(!e.precisa(Consulta::Duplicatas));
+        let av = e.receber(fatia(3, None), prop);
+        assert_eq!(e.tomar_proxima_busca(), None);
+        assert!(!e.acao_em_voo(AcaoBib::ProcurarDuplicatas));
+        assert!(av[0].1.contains("5 alerta"), "{av:?}");
+        assert!(e.precisa(Consulta::Duplicatas));
     }
 
     #[test]

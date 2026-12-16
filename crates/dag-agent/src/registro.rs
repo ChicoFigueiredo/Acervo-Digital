@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use dag_core::{
     EstadoJob, EventoAgente, JobInfo, OrigemJob, Progresso, Resposta, SaudeMonitorInfo,
-    StatusConfianca, TipoJob,
+    StatusChave, StatusConfianca, TipoJob,
 };
 
 use crate::agente::agora;
@@ -170,6 +170,7 @@ impl Registro {
         &self,
         monitor: Option<SaudeMonitorInfo>,
         confianca: Vec<StatusConfianca>,
+        chaves: Vec<StatusChave>,
     ) -> (EventoAgente, Receiver<EventoAgente>) {
         let (tx, rx) = sync_channel(FILA_POR_ASSINANTE);
         let mut g = travar(&self.interno);
@@ -182,6 +183,7 @@ impl Registro {
             jobs: g.jobs.clone(),
             monitor: g.monitor.clone(),
             confianca: g.confianca.clone(),
+            chaves,
         };
         (instantaneo, rx)
     }
@@ -207,6 +209,11 @@ impl Registro {
     /// Avisa os assinantes que o agente vai se reexecutar.
     pub(crate) fn reiniciando(&self, de: String, para: String) {
         travar(&self.interno).emitir(&EventoAgente::AgenteReiniciando { de, para });
+    }
+
+    /// Avisa os assinantes que o estado de uma Chave mudou.
+    pub(crate) fn chave_alterada(&self, chave: StatusChave) {
+        travar(&self.interno).emitir(&EventoAgente::ChaveAlterada { chave });
     }
 
     pub(crate) fn batida(&self) {

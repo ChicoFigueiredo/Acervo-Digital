@@ -159,11 +159,13 @@ que foi escrito ficam registrados no Catálogo.
 | Quero... | Comando |
 |---|---|
 | Ver o que mudou hoje | `dag biblioteca resumo` (ou `--desde 7d`, `--desde 2026-11-01`) |
+| Ver a Sessão de Curadoria (progresso, ritmo, estimativa, pausas) | `dag biblioteca sessao` (ou `--horas 6`) |
 | Ver alertas novos | `dag biblioteca alertas` (`--todos` inclui os vistos) |
 | Marcar alertas como vistos | `dag biblioteca visto 3 4 5` |
 | Listar as bibliotecas | `dag biblioteca listar` |
 | Ver/mudar a configuração | `dag biblioteca config` / `dag biblioteca config definir ocr.dpi=200 ia.ativa=true` |
 | Reprocessar depois de mudar regras | `dag biblioteca enfileirar PASTA --motivo reprocessar` |
+| Devolver à fila só as exceções de um problema já resolvido (ex.: instalou o djvulibre) | `dag biblioteca reenfileirar --estado excecao --erro-contem djvulibre` (`--simular` só conta; `--estado falhou` para falhas) |
 
 `config definir` aceita chaves aninhadas com ponto (`ia.modelo_primario=gemma3:12b`) e valores
 JSON (`true`, `300`, `["por","eng"]`). O endereço da IA precisa ser local (127.0.0.1): o texto dos

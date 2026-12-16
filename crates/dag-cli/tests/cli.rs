@@ -656,7 +656,13 @@ fn erros_regras_aceitar_remover_e_excluir() {
         "teste",
     ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(json(&o)["exclusoes"][0]["motivo"], "teste");
+    let ex = json(&o)["exclusoes"].clone();
+    assert!(
+        ex.as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["motivo"] == "teste")
+    );
     let o = dag(&["--catalogo", cat, "--json", "scan", "--full", r]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let v = json(&o);

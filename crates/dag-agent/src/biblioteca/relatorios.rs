@@ -87,6 +87,7 @@ impl Agente {
                 concluidos: c.concluidos,
                 falhos: c.falhos,
                 excecoes: c.excecoes,
+                aguardando_ia: c.aguardando_ia,
             },
             revisoes_pendentes: store::contar_sugestoes_pendentes(conn)?,
             candidatos_duplicidade_abertos: store::contar_candidatos_abertos(conn)?,

@@ -221,8 +221,7 @@ impl Agente {
         let agora = self.agora_biblio();
         let autor = autor_acao(self.autor);
         let lote_id = lote.map_or_else(|| format!("lote-{agora}-{}", itens.len()), str::to_owned);
-        let conn = self.conexao();
-        let tx = conn.unchecked_transaction()?;
+        let tx = self.tx_imediata()?;
         let (mut aplicadas, mut ignoradas) = (0_u64, Vec::new());
         for it in itens {
             let Some(campo) = campo_de(&it.campo) else {

@@ -1,0 +1,27 @@
+[package]
+name = "dag-hub"
+description = "Backend do plugin do DAG no Chico Hub: cliente M2M de saída (token, Tela de monitoração, Alertas)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dag-core.workspace = true
+dag-guardados.workspace = true
+dag-scanner.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# Cliente HTTP síncrono (o workspace não usa runtime async). Aqui com TLS (rustls + ring): o
+# Gateway do Chico Hub só aceita HTTPS fora do loopback.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+sha2.workspace = true
+jsonschema = { version = "0.33", default-features = false }
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+# Servidor do Acesso Direto: HTTP mínimo no agente, leitura própria e índice em lotes
+
+Decidido em 03/12/2026, como implementação do ADR 0014.
+
+**Decisões.**
+1. **Sem framework HTTP.** O workspace não usa runtime assíncrono e nenhum servidor HTTP estava no `Cargo.lock`; o crate `dag-acesso` traz um HTTP/1.1 mínimo e síncrono (um fio por conexão, teto de 64, `keep-alive`, só GET, HEAD e POST com corpo de até 16 KiB). Escuta só `127.0.0.1` (porta 8796, configurável); o TLS é da Tailscale (`tailscale serve`).
+2. **Leitura própria, escrita pelo escritor.** Cada requisição abre uma conexão **somente leitura** do Catálogo. O que escreve (consumir o código de pareamento, revogar, marcar Raiz Privada, lote do índice) é `Comando::Acesso` no agente (ADR 0004); o servidor chama o escritor por um trait, nunca grava.
+3. **Chave e código só como SHA-256.** A chave do aparelho (32 bytes, base64url) e o código de 8 caracteres nunca ficam no Catálogo; o hash é do texto recebido. O token de conteúdo é HMAC-SHA256 de `id|aparelho|validade` (1 h), com segredo guardado em `configuracoes` cifrado pelo Cofre do agente (mesma chave do Cofre de Senhas); sem Cofre, o segredo vale só enquanto o agente roda. O token morre com a revogação do aparelho (a rota confere o aparelho a cada requisição) e com o vencimento.
+4. **Raiz Privada é filtro de consulta, não de índice.** Marcar ou desmarcar não reindexa nada: toda consulta de busca, detalhe e conteúdo exclui o caminho da Raiz (por faixa de bytes em SQL na busca; por prefixo nas rotas de item). Item privado responde 404, como se não existisse.
+5. **Índice FTS5 em lotes.** `acervo_arquivos_fts` (nome e pasta) e `acervo_livros_fts` (título, autores, detalhes) usam `unicode61 remove_diacritics 2` e índices de prefixo 2 e 3. Gatilhos enfileiram em `acervo_pendentes` só o que muda o índice (o upsert da varredura que reescreve a mesma linha não enfileira); o agente drena a fila e faz o preenchimento inicial por cursor (`files.id`) em transações de 1000 itens, com pausa entre lotes. Os Guardados continuam em `guardados_fts`. A busca junta os três por `rank`, com prefixo só no último termo.
+6. **Contêiner em fluxo.** O Membro é lido pelo leitor do `dag-conteineres` direto para o socket (ADR 0006), sem senha: Contêiner ou Membro cifrado responde 403. `Range` num Membro pula os bytes lidos (o formato não permite posicionar).
+
+**Consequências.** Uma consulta de prefixo muito curto ou de palavra muito comum sobre milhões de Arquivos pode levar alguns segundos (o FTS5 ordena por `rank` todos os casamentos). O índice de Arquivos dentro de Contêineres (Membros) não existe ainda: eles abrem por id (`m<id>`), mas não aparecem na busca. O estado "visto por último" dos aparelhos não é gravado (leitura não escreve).

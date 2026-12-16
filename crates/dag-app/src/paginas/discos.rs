@@ -8,6 +8,7 @@ use crate::leitor::{Carga, Leitor, erro};
 use crate::selecao::{
     LinhaDisco, aviso_raiz_sistema, montar_linhas, raizes_dos_selecionados, resumo,
 };
+use bancada_casca::TamanhoAcao;
 use bancada_casca::egui;
 use dag_core::{ClasseVolume, ModoVarredura};
 use dag_store::consulta_gui::{LinhaVolume, listar_volumes};
@@ -22,14 +23,20 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "discos.volumes",
             rotulo: "Volumes",
+            icone: "discos",
+            prioridade: 5,
             acoes: &[
                 DefAcao {
                     id: "discos.detectar",
+                    tamanho: TamanhoAcao::Grande,
+                    icone: "atualizar",
                     rotulo: "Atualizar volumes",
                     dica: "Detecta volumes, partições e pontos de montagem e atualiza o Catálogo",
                 },
                 DefAcao {
                     id: "discos.propriedades",
+                    tamanho: TamanhoAcao::Pequeno,
+                    icone: "propriedades",
                     rotulo: "Propriedades",
                     dica: "Mostra os detalhes do volume selecionado",
                 },
@@ -38,14 +45,20 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "discos.catalogo",
             rotulo: "Catálogo",
+            icone: "incluir-catalogo",
+            prioridade: 4,
             acoes: &[
                 DefAcao {
                     id: "discos.incluir",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "incluir-catalogo",
                     rotulo: "Incluir no catálogo",
                     dica: "Inclui o volume selecionado nas raízes da próxima varredura",
                 },
                 DefAcao {
                     id: "discos.usar_na_varredura",
+                    tamanho: TamanhoAcao::Grande,
+                    icone: "usar-na-varredura",
                     rotulo: "Usar na Varredura",
                     dica: "Adiciona os volumes marcados às raízes da Varredura e abre a página",
                 },
@@ -339,7 +352,8 @@ fn desenhar(ui: &mut egui::Ui, app: &mut AppDag) {
     }
     if incluir && let Some(m) = app.discos.montagem_selecionada() {
         app.varredura.adicionar_raiz(m);
-        app.aviso(
+        app.notificar(
+            "Discos",
             bancada_casca::Tom::Info,
             "Ponto de montagem adicionado às raízes; abra a página Varredura para iniciar.",
         );

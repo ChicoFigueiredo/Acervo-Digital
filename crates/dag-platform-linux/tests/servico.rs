@@ -168,7 +168,7 @@ fn conteudo_da_unidade() {
     for esperado in [
         "[Service]",
         "ExecStart=\"/usr/bin/dag\" --catalogo \"/home/u/cat%%.sqlite\" agente\n",
-        "TimeoutStopSec=120",
+        "TimeoutStopSec=600",
         "Restart=on-failure",
         "NoNewPrivileges=yes",
         "ProtectSystem=full",

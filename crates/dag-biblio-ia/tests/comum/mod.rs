@@ -25,6 +25,8 @@ pub struct Falso {
     pub endpoint: String,
     /// (caminho, corpo JSON) de cada requisição recebida.
     pub requisicoes: Arc<Mutex<Vec<(String, Value)>>>,
+    /// (caminho, cabeçalhos em minúsculas) de cada requisição.
+    pub cabecalhos: Arc<Mutex<Vec<(String, String)>>>,
     parar: Arc<AtomicBool>,
     addr: std::net::SocketAddr,
 }
@@ -35,21 +37,23 @@ impl Falso {
         let addr = listener.local_addr().unwrap();
         let parar = Arc::new(AtomicBool::new(false));
         let requisicoes = Arc::new(Mutex::new(Vec::new()));
+        let cabecalhos = Arc::new(Mutex::new(Vec::new()));
         let handler: Arc<Handler> = Arc::new(handler);
-        let (p, r) = (parar.clone(), requisicoes.clone());
+        let (p, r, c) = (parar.clone(), requisicoes.clone(), cabecalhos.clone());
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 if p.load(Ordering::Relaxed) {
                     break;
                 }
                 let Ok(conn) = conn else { continue };
-                let (h, r) = (handler.clone(), r.clone());
-                std::thread::spawn(move || atender(conn, &*h, &r));
+                let (h, r, c) = (handler.clone(), r.clone(), c.clone());
+                std::thread::spawn(move || atender(conn, &*h, &r, &c));
             }
         });
         Self {
             endpoint: format!("http://{addr}"),
             requisicoes,
+            cabecalhos,
             parar,
             addr,
         }
@@ -83,7 +87,12 @@ impl Drop for Falso {
     }
 }
 
-fn atender(mut s: TcpStream, h: &Handler, reg: &Mutex<Vec<(String, Value)>>) {
+fn atender(
+    mut s: TcpStream,
+    h: &Handler,
+    reg: &Mutex<Vec<(String, Value)>>,
+    cabs: &Mutex<Vec<(String, String)>>,
+) {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let (cabecalho_fim, tamanho) = loop {
@@ -115,6 +124,9 @@ fn atender(mut s: TcpStream, h: &Handler, reg: &Mutex<Vec<(String, Value)>>) {
     let caminho = cab.split_whitespace().nth(1).unwrap_or("/").to_owned();
     let corpo: Value = serde_json::from_slice(&buf[cabecalho_fim..]).unwrap_or(Value::Null);
     reg.lock().unwrap().push((caminho.clone(), corpo.clone()));
+    cabs.lock()
+        .unwrap()
+        .push((caminho.clone(), cab.to_lowercase()));
     let resp = h(&caminho, &corpo).unwrap_or_else(|| padrao(&caminho));
     enviar(&mut s, resp);
 }

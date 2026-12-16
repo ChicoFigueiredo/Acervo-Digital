@@ -4,8 +4,11 @@
 //!
 //! Códigos de saída: 0 ok; 1 erro; 2 ainda não implementado; 130 varredura cancelada (Ctrl-C).
 
+mod acesso;
 mod biblioteca;
 mod escrita;
+mod guardados;
+mod hub;
 mod lixeira;
 mod modelos;
 mod ouro;
@@ -275,6 +278,95 @@ struct ArgsHash {
     max_discos: Option<u32>,
 }
 
+/// Chave do agente (ADR 0009).
+#[derive(ValueEnum, Debug, Clone, Copy)]
+enum ChaveArg {
+    /// Scan, hash, contêineres e a abertura
+    Varredura,
+    /// Extração e OCR da curadoria de livros
+    Leitura,
+    /// Análise dos livros pela IA local
+    Ia,
+}
+
+impl From<ChaveArg> for dag_core::Chave {
+    fn from(c: ChaveArg) -> Self {
+        match c {
+            ChaveArg::Varredura => Self::Varredura,
+            ChaveArg::Leitura => Self::LeituraDeLivros,
+            ChaveArg::Ia => Self::Ia,
+        }
+    }
+}
+
+/// Parâmetros vivos de paralelismo e lote (ADR 0009).
+#[derive(Subcommand, Debug)]
+enum ControleSub {
+    /// Lista os parâmetros com o valor atual, a faixa e quando a mudança passa a valer
+    Parametros,
+    /// Muda um parâmetro (`dag controle parametros` mostra os nomes). Responde na hora, mesmo com
+    /// um trabalho longo em curso; vale a partir do próximo item
+    Definir {
+        /// Nome do parâmetro (ex.: `max_discos_extracao`, `ia.lote`, `scan.concorrencia`)
+        parametro: String,
+        valor: u32,
+    },
+    /// Regra de Autopausa da IA: sem opções mostra os limites; com opções grava (vale na hora)
+    Autopausa {
+        /// Abaixo disso (tokens/s) a IA conta como lenta (padrão 20)
+        #[arg(long, value_name = "N")]
+        min_tokens: Option<u32>,
+        /// Minutos seguidos de lentidão até pausar (padrão 10)
+        #[arg(long, value_name = "MIN")]
+        janela_min: Option<u32>,
+        /// De quantos em quantos minutos testar a retomada pela VRAM livre (padrão 15)
+        #[arg(long, value_name = "MIN")]
+        verificar_min: Option<u32>,
+        /// VRAM que o modelo ocupa, em MiB, que a VRAM livre precisa comportar (padrão 9216, gemma3:12b com contexto de 8k)
+        #[arg(long, value_name = "MIB")]
+        vram_modelo_mib: Option<u64>,
+        /// Liga ou desliga a regra
+        #[arg(long, value_name = "true|false")]
+        ativa: Option<bool>,
+    },
+    /// Autopausa Térmica e descanso entre lotes: sem opções mostra os limites e as temperaturas
+    /// atuais; com opções grava (vale na hora)
+    Termica {
+        /// Média da CPU na janela acima daqui (°C) pausa IA, Leitura e Varredura (padrão 85)
+        #[arg(long, value_name = "C")]
+        limite_cpu: Option<u32>,
+        /// Média da GPU na janela acima daqui (°C) pausa (padrão 85)
+        #[arg(long, value_name = "C")]
+        limite_gpu: Option<u32>,
+        /// Janela da média das temperaturas, em segundos: 20 a 1800 (padrão 120)
+        #[arg(long, value_name = "S")]
+        janela_media_s: Option<u32>,
+        /// Só religa com CPU e GPU neste valor ou abaixo (padrão 70)
+        #[arg(long, value_name = "C")]
+        retomar_abaixo: Option<u32>,
+        /// Segundos seguidos frio até religar (padrão 120)
+        #[arg(long, value_name = "S")]
+        estabilidade_s: Option<u32>,
+        /// A Varredura (hash) também pausa pelo calor (padrão true)
+        #[arg(long, value_name = "true|false")]
+        incluir_varredura: Option<bool>,
+        /// Descanso depois de cada lote enviado à IA, em ms; 0 desliga (padrão 2000)
+        #[arg(long, value_name = "MS")]
+        descanso_ms: Option<u32>,
+        /// Liga ou desliga a regra
+        #[arg(long, value_name = "true|false")]
+        ativa: Option<bool>,
+    },
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy)]
+enum AcaoChaveArg {
+    /// Volta a rodar
+    Ligar,
+    /// Pausa pelo usuário (nada é cancelado; o trabalho espera)
+    Pausar,
+}
+
 #[derive(Subcommand, Debug)]
 enum Config {
     /// Mostra ou define o paralelismo padrão do Hash Completo (persistido no Catálogo; vale a
@@ -476,6 +568,18 @@ enum Sub {
         #[command(flatten)]
         hash: ArgsHash,
     },
+    /// Chaves do agente (varredura, leitura de livros, IA): sem argumentos lista o estado; com
+    /// `<chave> <ligar|pausar>` liga ou pausa. O estado persiste e vale na hora. Também mostra
+    /// (`parametros`) e muda (`definir <param> <valor>`) o paralelismo e o lote, na hora
+    #[command(args_conflicts_with_subcommands = true)]
+    Controle {
+        #[arg(requires = "acao")]
+        chave: Option<ChaveArg>,
+        #[arg(requires = "chave")]
+        acao: Option<AcaoChaveArg>,
+        #[command(subcommand)]
+        sub: Option<ControleSub>,
+    },
     /// Configurações persistidas no Catálogo
     #[command(subcommand)]
     Config(Config),
@@ -492,9 +596,19 @@ enum Sub {
     /// cadastro e homologação. A Biblioteca Homologada é só leitura
     #[command(subcommand)]
     Biblioteca(biblioteca::Biblioteca),
+    /// Guardados: vídeos e posts da internet com Tags e Transcrição pesquisável
+    #[command(subcommand)]
+    Guardados(guardados::Guardados),
+    /// Acesso Direto do app do Chico Hub pela Tailscale: parear aparelhos, Raízes Privadas, busca
+    #[command(subcommand)]
+    Acesso(acesso::Acesso),
     /// Modelos de IA local: perfis e benchmark (não usa o agente)
     #[command(subcommand)]
     Modelos(modelos::Modelos),
+    /// Plugin do Chico Hub: configura a conexão com o Gateway e mostra o estado (não usa o
+    /// agente; ele relê a configuração sozinho)
+    #[command(subcommand)]
+    Hub(hub::Hub),
     /// Servidor MCP por stdio
     Mcp,
     /// Agente em segundo plano: único escritor do Catálogo, serve o socket local e monitora as
@@ -927,6 +1041,66 @@ fn montar(sub: Sub) -> Option<Comando> {
             threads_por_disco: hash.threads_por_disco,
             max_discos: hash.max_discos,
         },
+        Sub::Controle {
+            sub:
+                Some(ControleSub::Autopausa {
+                    min_tokens,
+                    janela_min,
+                    verificar_min,
+                    vram_modelo_mib,
+                    ativa,
+                }),
+            ..
+        } => Comando::AutopausaConfig {
+            ativa,
+            min_tokens_por_seg: min_tokens,
+            janela_min,
+            verificar_retomada_min: verificar_min,
+            vram_modelo_mib,
+        },
+        Sub::Controle {
+            sub:
+                Some(ControleSub::Termica {
+                    limite_cpu,
+                    limite_gpu,
+                    janela_media_s,
+                    retomar_abaixo,
+                    estabilidade_s,
+                    incluir_varredura,
+                    descanso_ms,
+                    ativa,
+                }),
+            ..
+        } => Comando::AutopausaTermicaConfig {
+            ativa,
+            limite_cpu_c: limite_cpu,
+            limite_gpu_c: limite_gpu,
+            janela_media_s,
+            retomar_abaixo_c: retomar_abaixo,
+            estabilidade_s,
+            incluir_varredura,
+            descanso_entre_lotes_ms: descanso_ms,
+        },
+        Sub::Controle {
+            sub: Some(ControleSub::Parametros),
+            ..
+        } => Comando::ParametrosObter,
+        Sub::Controle {
+            sub: Some(ControleSub::Definir { parametro, valor }),
+            ..
+        } => Comando::ParametroDefinir {
+            nome: parametro,
+            valor,
+        },
+        Sub::Controle {
+            chave: Some(chave),
+            acao: Some(acao),
+            ..
+        } => Comando::ChaveDefinir {
+            chave: chave.into(),
+            ligada: matches!(acao, AcaoChaveArg::Ligar),
+        },
+        Sub::Controle { .. } => Comando::ChavesObter,
         Sub::Config(Config::Hash(h)) => Comando::ConfigHash {
             threads_por_disco: h.threads_por_disco,
             max_discos: h.max_discos,
@@ -960,7 +1134,10 @@ fn montar(sub: Sub) -> Option<Comando> {
         | Sub::Acompanhar
         | Sub::Desktop(_)
         | Sub::Biblioteca(_)
-        | Sub::Modelos(_) => return None,
+        | Sub::Guardados(_)
+        | Sub::Acesso(_)
+        | Sub::Modelos(_)
+        | Sub::Hub(_) => return None,
     })
 }
 
@@ -1012,6 +1189,8 @@ struct Execucao {
     agente: Option<Option<dag_agent::InfoServidor>>,
     /// Só em `dag status` com agente: os trabalhos dele.
     jobs: Option<Vec<dag_core::JobInfo>>,
+    /// Só em `dag status` com agente: Autopausa Térmica e temperaturas.
+    termica: Option<Resposta>,
 }
 
 fn executar(cli: Cli) -> Execucao {
@@ -1019,6 +1198,7 @@ fn executar(cli: Cli) -> Execucao {
         resposta,
         agente: None,
         jobs: None,
+        termica: None,
     };
     // Mover para a Lixeira confirma duas vezes (flags dispensam), depois da simulação.
     let confirmacao = match &cli.comando {
@@ -1033,6 +1213,8 @@ fn executar(cli: Cli) -> Execucao {
         _ => None,
     };
     let mut fluxo = biblioteca::Fluxo::Simples;
+    // `dag guardados navegador login`: o Chrome abre aqui, na sessão de quem digitou.
+    let mut login_no_navegador: Option<String> = None;
     let comando = match cli.comando {
         Sub::Biblioteca(b) => match biblioteca::preparar(b, saida::agora_s()) {
             Ok((c, f)) => {
@@ -1041,6 +1223,14 @@ fn executar(cli: Cli) -> Execucao {
             }
             Err(e) => return sem(*e),
         },
+        Sub::Acesso(a) => acesso::preparar(a),
+        Sub::Guardados(g) => {
+            login_no_navegador = guardados::pedido_de_login(&g);
+            match guardados::preparar(g) {
+                Ok(c) => c,
+                Err(e) => return sem(*e),
+            }
+        }
         outro => match montar(outro) {
             Some(c) => c,
             None => {
@@ -1083,6 +1273,21 @@ fn executar(cli: Cli) -> Execucao {
         Err(e) => return sem(e.para_resposta()),
     };
     instalar_ctrl_c(conexao.cancelador());
+    if let Some(plataforma) = login_no_navegador {
+        let mut enviar = |c: Comando| match conexao.enviar(
+            Pedido {
+                autor: Autor::Cli,
+                comando: c,
+            },
+            &mut |_| {},
+        ) {
+            Ok(r) => r,
+            Err(e) => e.para_resposta(),
+        };
+        return sem(guardados::fluxo_login(&plataforma, &mut enviar, &mut |m| {
+            eprintln!("{m}")
+        }));
+    }
     // Fluxos de vários passos da curadoria (homologação com confirmação dupla, conjunto ouro).
     match fluxo {
         biblioteca::Fluxo::Simples => {}
@@ -1203,10 +1408,34 @@ fn executar(cli: Cli) -> Execucao {
             Resposta::Jobs { jobs } => Some(jobs),
             _ => None,
         });
+    let termica = (eh_status && conexao.eh_daemon())
+        .then(|| {
+            conexao
+                .enviar(
+                    Pedido {
+                        autor: Autor::Cli,
+                        comando: Comando::AutopausaTermicaConfig {
+                            ativa: None,
+                            limite_cpu_c: None,
+                            limite_gpu_c: None,
+                            janela_media_s: None,
+                            retomar_abaixo_c: None,
+                            estabilidade_s: None,
+                            incluir_varredura: None,
+                            descanso_entre_lotes_ms: None,
+                        },
+                    },
+                    &mut |_| {},
+                )
+                .ok()
+        })
+        .flatten()
+        .filter(|r| matches!(r, Resposta::AutopausaTermica { .. }));
     Execucao {
         resposta,
         agente,
         jobs,
+        termica,
     }
 }
 
@@ -1230,6 +1459,8 @@ fn rodar_agente(
     let socket = socket.unwrap_or_else(caminho_socket_padrao);
     let mut cfg = ConfigServidor::novo(caminho, socket);
     cfg.politica_atualizacao = ao_atualizar;
+    // Acesso Direto (ADR 0014): ligado, a menos que DAG_SEM_ACESSO=1 (testes) ou a configuração o desligue.
+    cfg.acesso = std::env::var_os("DAG_SEM_ACESSO").is_none_or(|v| v != "1");
     // Ajuste fino da vigia do executável (testes): DAG_VIGIA_EXE_MS e DAG_ESTABILIDADE_EXE_MS.
     let ms = |var: &str| {
         std::env::var(var)
@@ -1328,6 +1559,7 @@ fn agente_json(info: Option<&dag_agent::InfoServidor>) -> serde_json::Value {
             "versao": i.versao,
             "binario": i.binario,
             "atualizacao_pendente": i.atualizacao_pendente,
+            "atualizacao_recusada": i.atualizacao_recusada,
             "politica_atualizacao": i.politica_atualizacao,
             "iniciado_em": i.iniciado_em,
             "aviso_versao": aviso_de_versao(i),
@@ -1411,6 +1643,14 @@ fn atalho_desktop(d: &Desktop) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Consulta barata e só de leitura do agente antes de reexecutar-se neste binário.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == dag_agent::versao::ARG_ESQUEMA_MAX)
+    {
+        println!("{}", dag_agent::versao::esquema_max_proprio());
+        return ExitCode::SUCCESS;
+    }
     let cli = Cli::parse();
     if matches!(cli.comando, Sub::Mcp) {
         return servir_mcp(cli.catalogo.as_deref(), cli.socket, cli.sem_agente);
@@ -1445,6 +1685,9 @@ fn main() -> ExitCode {
     if let Sub::Modelos(m) = cli.comando {
         return modelos::executar(m, cli.json);
     }
+    if let Sub::Hub(h) = cli.comando {
+        return hub::executar(h, cli.catalogo.as_deref(), cli.json);
+    }
     if let Sub::Biblioteca(biblioteca::Biblioteca::Ouro(biblioteca::Ouro::Avaliar { casos })) =
         cli.comando
     {
@@ -1461,6 +1704,7 @@ fn main() -> ExitCode {
         resposta,
         agente,
         jobs,
+        termica,
     } = executar(cli);
     let codigo = codigo_de_saida(&resposta);
     if json {
@@ -1480,6 +1724,12 @@ fn main() -> ExitCode {
                 serde_json::to_value(j).unwrap_or(serde_json::Value::Null),
             );
         }
+        if let (Some(t), Some(obj)) = (&termica, valor.as_object_mut()) {
+            obj.insert(
+                "termica".into(),
+                serde_json::to_value(t).unwrap_or(serde_json::Value::Null),
+            );
+        }
         println!("{valor}");
         if let Resposta::Erro { mensagem, .. } = &resposta {
             eprintln!("erro: {mensagem}");
@@ -1493,6 +1743,25 @@ fn main() -> ExitCode {
             print!("{}", agente_texto(info.as_ref(), monitor));
         }
         saida::imprimir(&resposta, todos);
+        if let Some(Resposta::AutopausaTermica {
+            config,
+            cpu_c,
+            gpu_c,
+            media_cpu_c,
+            media_gpu_c,
+            pausando,
+        }) = &termica
+        {
+            println!(
+                "\n{}",
+                saida::termica_status(
+                    config,
+                    (*cpu_c, *media_cpu_c),
+                    (*gpu_c, *media_gpu_c),
+                    *pausando
+                )
+            );
+        }
         if let Some(j) = &jobs {
             let catalogo = match &resposta {
                 Resposta::Status { catalogo, .. } => Some(dag_core::painel::TotaisCatalogoPainel {

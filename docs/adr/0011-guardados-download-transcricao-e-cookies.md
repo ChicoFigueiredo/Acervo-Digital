@@ -1,0 +1,23 @@
+# Guardados: download, Transcrição, busca e cookies
+
+Decidido em 01/12/2026, a pedido do usuário (grilling do plugin do Chico Hub; núcleo no crate `dag-guardados`). Complementa a ADR 0010 (Pasta dos Guardados).
+
+**Download.** O DAG chama o `yt-dlp` como processo externo (binário configurável), com `cwd` na subpasta do **Guardado** e `-o` absoluto dentro dela, vídeo até 1080 p (`-f bv*[height<=1080]+ba/b[height<=1080]/b`). Quem escreve a mídia é o `yt-dlp`; o DAG só cria `metadados.json`, `transcricao.json` e `transcricao.txt` (lista fixa, em `dag-guardados/src/pasta.rs`, a única porta de escrita do crate). O cache do próprio `yt-dlp` (`~/.cache/yt-dlp`) é dele, não do DAG.
+
+**Falha de download.** O **Guardado** existe com link e texto, estado "sem mídia". Retentativas com espera de 1 h, 6 h e 24 h (depois 24 h, por uma semana; lista editável em `backoff_s`). Passada a lista, ele fica parado até `dag guardados retentar` ou, se a causa foi login, até chegar um cookie novo. A causa é classificada pela saída do `yt-dlp` (`login`, `rede`, `indisponivel`, `outra`). Falha de **login** abre um alerta consultável (`guardados_alertas`, um aberto por plataforma e causa; `dag guardados alertas` ou `AcaoGuardados::Alertas`) para o Hub avisar o usuário; o alerta fecha quando o cookie é renovado ou um download dessa plataforma dá certo. O envio do alerta não é deste crate.
+
+**Cookies (Instagram, Facebook).** Ficam **cifrados** no Catálogo (`guardados_cookies`, `nonce + texto cifrado`, o mesmo XChaCha20-Poly1305 do Cofre de Senhas, chave no keyring). Só entram: nenhum comando, resposta ou ferramenta MCP devolve o conteúdo (ADR 0006). **Como chegam ao `yt-dlp`:** a preferência era um pipe (`--cookies /dev/fd/N`), mas o `yt-dlp` abre o arquivo mais de uma vez e o **regrava** ao sair, o que um pipe não suporta. A escolha é um arquivo temporário `0600` numa pasta privada `0700`, criada em `XDG_RUNTIME_DIR` (tmpfs, memória) ou no diretório temporário do sistema, **apagado assim que o `yt-dlp` termina**. Nunca vai ao Catálogo em claro, à Pasta dos Guardados, a log ou à linha de comando.
+
+**Transcrição.** Trait `Transcritor`; a implementação HTTP fala `POST /v1/audio/transcriptions` com `response_format=verbose_json` (faster-whisper-server e speaches), URL configurável, e guarda cada segmento com início e fim em segundos. Com `ffmpeg` configurado, o áudio é extraído para a memória (stdout, mono 16 kHz) e nada é gravado; sem ele, envia a mídia (limite de 512 MiB). Falha tenta de novo com a mesma lista de esperas, até `max_tentativas_transcricao`; depois fica `desistiu` até `retentar`.
+
+**Busca.** SQLite FTS5 (`guardados_fts`, `unicode61 remove_diacritics 2`: sem distinção de maiúsculas e acentos) sobre cada segmento da Transcrição (com `inicio_s`), título, texto do usuário e **Tags**. Os termos são todos obrigatórios no mesmo trecho; a consulta é sempre montada com termos entre aspas, então operadores do FTS digitados pelo usuário não quebram nada. O achado traz o **Guardado**, o trecho e o instante (s) do segmento que casou.
+
+**Tags Sugeridas.** A IA local (Ollama, `dag-biblio-ia`) propõe até 8 Tags a partir da **Transcrição**, tratada como dado não confiável. Só viram **Tag** quando aceitas (`tags aceitar`); as recusadas ficam registradas e não voltam. A IA respeita a **Chave** IA (ADR 0009): pausada, sem modelo ou fora do ar, o **Guardado** segue sem sugestão e a etapa fica pendente até a IA voltar.
+
+**Fila e Chave.** A própria tabela `guardados` é a fila persistente: `baixando` volta a `pendente` depois de uma queda (retomada), cada etapa grava ao terminar. A Chave `guardados` (e a `ia`) vive em `configuracoes` (`chave.<nome>` = `pausada` ou `rodando`); o modelo completo de Chaves da ADR 0009 ainda não existe no agente, e este é o mesmo contrato, persistente no Catálogo. Sem **Pasta dos Guardados** configurada, o recurso fica desligado.
+
+**Remover.** Move cada arquivo da subpasta para a `DAG-Lixeira` do Volume pela mesma porta de `rename` sem sobrescrever dos arquivos catalogados (ADR 0005); nunca apaga. A subpasta vazia permanece.
+
+**Entrada.** Trait `FonteDeEnvios`: a fonte em memória e a CLI (`dag guardados adicionar`) aqui, e a Caixa de Entrada do Gateway em `dag-hub` (ADR 0012). O envio só é confirmado depois de gravado no Catálogo; link inválido é recusado com o motivo para não travar a caixa.
+
+**Consequências.** Migração 0014. Os testes de segurança de dados aceitam escrita só em `dag-guardados/src/pasta.rs` (sob a Pasta dos Guardados) e na `DAG-Lixeira`. Alternativas rejeitadas: cookies por pipe (o `yt-dlp` regrava o arquivo), extrair áudio para disco (nada é gravado fora da Pasta), transcrever dentro do processo do agente (a GPU é do serviço de voz do Chico Hub).

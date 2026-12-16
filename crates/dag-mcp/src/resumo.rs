@@ -1,5 +1,6 @@
 //! Resumo em português do Brasil de uma [`Resposta`].
 
+use dag_core::formato::inteiro_pt_br;
 use dag_core::{Progresso, Resposta};
 
 fn bytes(n: u64) -> String {
@@ -236,8 +237,63 @@ pub fn resumir(r: &Resposta) -> String {
         } => format!(
             "Hash Completo: {threads_por_disco} thread(s) por disco, até {max_discos} disco(s) em paralelo."
         ),
+        Resposta::Chaves { chaves } => {
+            let l: Vec<String> = chaves
+                .iter()
+                .map(|c| match c.estado.motivo() {
+                    Some(m) => format!("{}: {} ({m})", c.chave.nome(), c.estado.rotulo()),
+                    None => format!("{}: {}", c.chave.nome(), c.estado.rotulo()),
+                })
+                .collect();
+            format!("Chaves — {}.", l.join("; "))
+        }
+        Resposta::Autopausa { config: c } => format!(
+            "Autopausa da IA ({}): abaixo de {} tok/s por {} min; retomada testada a cada {} min (VRAM livre >= {} MiB).",
+            if c.ativa { "ativa" } else { "desligada" },
+            c.min_tokens_por_seg,
+            c.janela_min,
+            c.verificar_retomada_min,
+            c.vram_modelo_mib
+        ),
+        Resposta::AutopausaTermica {
+            config: c,
+            cpu_c,
+            gpu_c,
+            media_cpu_c,
+            media_gpu_c,
+            pausando,
+        } => format!(
+            "Autopausa Térmica ({}): pausa com a média de {} s da CPU acima de {} °C ou da GPU acima de {} °C, religa com ambas <= {} °C por {} s; varredura {}; descanso entre lotes {} ms. Agora: CPU {} (média {}), GPU {} (média {}){}.",
+            if c.ativa { "ativa" } else { "desligada" },
+            inteiro_pt_br(u64::from(c.janela_media_s)),
+            c.limite_cpu_c,
+            c.limite_gpu_c,
+            c.retomar_abaixo_c,
+            inteiro_pt_br(u64::from(c.estabilidade_s)),
+            if c.incluir_varredura {
+                "incluída"
+            } else {
+                "fora"
+            },
+            inteiro_pt_br(u64::from(c.descanso_entre_lotes_ms)),
+            cpu_c.map_or("?".to_string(), |t| format!("{t} °C")),
+            media_cpu_c.map_or("?".to_string(), |t| format!("{t} °C")),
+            gpu_c.map_or("?".to_string(), |t| format!("{t} °C")),
+            media_gpu_c.map_or("?".to_string(), |t| format!("{t} °C")),
+            if *pausando { " (pausando)" } else { "" }
+        ),
+        Resposta::Parametros { parametros } => {
+            let l: Vec<String> = parametros
+                .iter()
+                .map(|p| format!("{}: {} ({})", p.nome, p.valor, p.vigencia.rotulo()))
+                .collect();
+            format!("Parâmetros vivos — {}.", l.join("; "))
+        }
         Resposta::Verificacao { .. } => "Verificação de Integridade concluída.".into(),
         Resposta::Biblioteca { dados } => crate::resumo_biblioteca::resumir_biblioteca(dados),
+        Resposta::Guardados { dados } => crate::guardados::resumir_guardados(dados),
+        // O Acesso Direto não tem ferramenta MCP (pareamento é ato do usuário na CLI).
+        Resposta::Acesso { .. } => "Acesso Direto: use `dag acesso` no terminal.".into(),
         Resposta::Erro { codigo, .. } if codigo == "aprovacao_humana_exigida" => {
             crate::resumo_biblioteca::APROVACAO_HUMANA.into()
         }

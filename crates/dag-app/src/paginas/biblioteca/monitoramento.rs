@@ -2,6 +2,7 @@
 //! progresso do job), a contagem da fila e a fila de exceções (itens que o DAG não conseguiu
 //! tratar sozinho).
 
+use bancada_casca::TamanhoAcao;
 use bancada_casca::egui;
 
 use super::texto::{rotulo_estado_fila, rotulo_motivo, texto_puro};
@@ -19,10 +20,14 @@ pub static PAGINA: DefPagina = DefPagina {
     grupos: &[DefGrupo {
         id: "biblioteca.monitoramento",
         rotulo: "Monitoramento",
+        icone: "monitoramento",
+        prioridade: 1,
         acoes: &[acao(
             "biblioteca.monitor_atualizar",
             "Atualizar fila",
             "Relê a fila, as exceções e o resumo",
+            "atualizar",
+            TamanhoAcao::Pequeno,
         )],
     }],
     resumo: "Progresso do trabalho da Biblioteca, fila e exceções.",

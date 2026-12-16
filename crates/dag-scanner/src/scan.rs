@@ -716,7 +716,13 @@ impl FullScan {
             elevado: self.leitor_elevado.as_deref(),
         };
         thread::scope(|s| {
-            for _ in 0..cfg.concorrencia.max(1) {
+            // Concorrência viva: sobem todos os workers; quem limita é o despacho do coordenador.
+            let workers = if cfg.concorrencia_viva.is_some() {
+                crate::config::CONCORRENCIA_VIVA_MAX
+            } else {
+                cfg.concorrencia.max(1)
+            };
+            for _ in 0..workers {
                 let res_tx = res_tx.clone();
                 let job_rx = &job_rx;
                 let visita_ctx = &visita_ctx;
@@ -829,8 +835,9 @@ struct Coordenador<'a> {
 impl Coordenador<'_> {
     fn executar(&mut self) -> Result<FimLaco, ErroScan> {
         let cfg = &self.scan.config;
-        let max_voo = cfg.concorrencia.max(1) * 2;
         loop {
+            // Relido a cada volta: a concorrência pode mudar com o scan rodando.
+            let max_voo = cfg.concorrencia_atual() * 2;
             match self.scan.controle.estado() {
                 EstadoControle::Cancelado => {
                     self.drenar()?;

@@ -1,6 +1,7 @@
 //! Página Varredura: raízes, Full Scan (com ou sem hash), pausar/retomar/cancelar pelo
 //! `ControleScan`, progresso ao vivo sem percentual inventado e tabela das últimas execuções.
 
+use bancada_casca::TamanhoAcao;
 use std::time::Duration;
 
 mod erros;
@@ -28,19 +29,27 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "varredura.iniciar",
             rotulo: "Iniciar",
+            icone: "varredura-completa",
+            prioridade: 10,
             acoes: &[
                 DefAcao {
                     id: "varredura.full_scan",
+                    tamanho: TamanhoAcao::Grande,
+                    icone: "varredura-completa",
                     rotulo: "Full Scan",
                     dica: "Inventário, Hash Completo e Grupos de Duplicados",
                 },
                 DefAcao {
                     id: "varredura.full_scan_sem_hash",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "sem-hash",
                     rotulo: "Full Scan sem hash",
                     dica: "Inventário rápido: pula Hash Completo, duplicados e marcações",
                 },
                 DefAcao {
                     id: "varredura.fast_scan",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "varredura-rapida",
                     rotulo: "Fast Scan",
                     dica: "Reconciliação rápida sem recalcular itens inalterados",
                 },
@@ -49,19 +58,27 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "varredura.controle",
             rotulo: "Controle",
+            icone: "pausar",
+            prioridade: 8,
             acoes: &[
                 DefAcao {
                     id: "varredura.pausar",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "pausar",
                     rotulo: "Pausar",
                     dica: "Pausa a varredura em andamento com checkpoint",
                 },
                 DefAcao {
                     id: "varredura.retomar",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "retomar",
                     rotulo: "Retomar",
                     dica: "Retoma a varredura pausada ou interrompida",
                 },
                 DefAcao {
                     id: "varredura.cancelar",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "cancelar",
                     rotulo: "Cancelar",
                     dica: "Cancela a varredura em andamento",
                 },
@@ -70,14 +87,20 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "varredura.escopo",
             rotulo: "Escopo",
+            icone: "raizes",
+            prioridade: 4,
             acoes: &[
                 DefAcao {
                     id: "varredura.selecionar_raizes",
+                    tamanho: TamanhoAcao::Grande,
+                    icone: "raizes",
                     rotulo: "Selecionar raízes",
                     dica: "Escolhe as raízes a varrer",
                 },
                 DefAcao {
                     id: "varredura.exclusoes",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "exclusoes",
                     rotulo: "Exclusões",
                     dica: "Gerencia exclusões, com justificativa",
                 },
@@ -324,8 +347,13 @@ fn secao_raizes(ui: &mut egui::Ui, app: &mut AppDag) {
             let c = std::mem::take(&mut app.varredura.campo);
             match std::fs::metadata(c.trim()) {
                 Ok(m) if m.is_dir() => app.varredura.adicionar_raiz(c),
-                Ok(_) => app.aviso(Tom::Aviso, format!("{} não é uma pasta.", c.trim())),
-                Err(e) => app.aviso(
+                Ok(_) => app.notificar(
+                    "Varredura",
+                    Tom::Aviso,
+                    format!("{} não é uma pasta.", c.trim()),
+                ),
+                Err(e) => app.notificar(
+                    "Varredura",
                     Tom::Aviso,
                     format!("Não foi possível ler {}: {e}", c.trim()),
                 ),

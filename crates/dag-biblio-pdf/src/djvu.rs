@@ -9,8 +9,8 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use dag_biblio::{
-    Campo, EstadoLeitura, Evidencia, FormatoLivro, ItemSumario, OrigemEvidencia, ValorSugerido,
-    isbn,
+    Campo, EstadoLeitura, Evidencia, FormatoLivro, ItemSumario, MOTIVO_DJVULIBRE_AUSENTE,
+    OrigemEvidencia, ValorSugerido, isbn,
 };
 
 use crate::config::LimitesExecucao;
@@ -261,8 +261,9 @@ impl Extrator {
             return fim(
                 rel,
                 EstadoLeitura::NaoSuportado {
-                    motivo: "djvulibre ausente (djvused, djvutxt, ddjvu); instale `djvulibre-bin`"
-                        .into(),
+                    motivo: format!(
+                        "{MOTIVO_DJVULIBRE_AUSENTE} (djvused, djvutxt, ddjvu); instale `djvulibre-bin`"
+                    ),
                 },
             );
         };

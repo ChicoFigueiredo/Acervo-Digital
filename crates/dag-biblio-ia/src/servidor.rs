@@ -350,7 +350,7 @@ impl ServicoOllama {
 #[derive(Debug)]
 pub enum Servidor {
     Llama(ServidorLlama),
-    Ollama(ServicoOllama),
+    Ollama(Box<ServicoOllama>),
 }
 
 impl Servidor {

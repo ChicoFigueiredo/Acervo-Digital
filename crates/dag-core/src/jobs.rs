@@ -32,6 +32,8 @@ pub enum TipoJob {
     Conteineres,
     /// Curadoria bibliográfica (fila de livros, sincronização, duplicatas).
     Biblioteca,
+    /// Fila dos Guardados (download, Transcrição, Tags Sugeridas).
+    Guardados,
 }
 
 impl TipoJob {
@@ -47,6 +49,7 @@ impl TipoJob {
             Self::Duplicados => "Agrupando duplicados",
             Self::Conteineres => "Conteúdo de contêineres",
             Self::Biblioteca => "Curadoria bibliográfica",
+            Self::Guardados => "Guardados",
         }
     }
 }
@@ -264,6 +267,9 @@ pub enum EventoAgente {
         monitor: Option<SaudeMonitorInfo>,
         #[serde(default)]
         confianca: Vec<StatusConfianca>,
+        /// Estado das Chaves (ausente em agentes antigos).
+        #[serde(default)]
+        chaves: Vec<crate::StatusChave>,
     },
     /// Um trabalho entrou na fila do agente.
     JobEnfileirado { job: JobInfo },
@@ -283,6 +289,8 @@ pub enum EventoAgente {
     Monitor { saude: SaudeMonitorInfo },
     /// Mudou o Ponto de Confiança de alguma Raiz.
     PontoConfianca { confianca: Vec<StatusConfianca> },
+    /// O estado de uma Chave mudou (usuário, Autopausa ou erro).
+    ChaveAlterada { chave: crate::StatusChave },
     /// Sinal de vida, para o cliente detectar um agente travado.
     Batida,
     /// O agente vai se reexecutar no lugar (binário atualizado ou pedido do usuário): a conexão
@@ -297,6 +305,7 @@ pub struct VisaoJobs {
     pub jobs: Vec<JobInfo>,
     pub monitor: Option<SaudeMonitorInfo>,
     pub confianca: Vec<StatusConfianca>,
+    pub chaves: Vec<crate::StatusChave>,
 }
 
 impl VisaoJobs {
@@ -307,10 +316,18 @@ impl VisaoJobs {
                 jobs,
                 monitor,
                 confianca,
+                chaves,
             } => {
                 self.jobs.clone_from(jobs);
                 self.monitor.clone_from(monitor);
                 self.confianca.clone_from(confianca);
+                self.chaves.clone_from(chaves);
+            }
+            EventoAgente::ChaveAlterada { chave } => {
+                match self.chaves.iter_mut().find(|c| c.chave == chave.chave) {
+                    Some(c) => *c = chave.clone(),
+                    None => self.chaves.push(chave.clone()),
+                }
             }
             EventoAgente::JobEnfileirado { job }
             | EventoAgente::JobIniciado { job }
@@ -351,12 +368,16 @@ impl VisaoJobs {
 }
 
 /// O trabalho que a interface acompanha: o primeiro que não é o monitor, com preferência pelo que
-/// já saiu da fila (o agente executa um por vez).
+/// já saiu da fila. O agente roda um trabalho por Chave ao mesmo tempo (ADR 0009): com vários em
+/// curso, o de varredura vem antes (é o que os controles da página de varredura pausam e
+/// cancelam), depois os demais por ordem de criação.
 #[must_use]
 pub fn job_em_foco(jobs: &[JobInfo]) -> Option<&JobInfo> {
     let candidatos = || jobs.iter().filter(|j| j.tipo != TipoJob::Monitor);
-    candidatos()
-        .find(|j| j.estado != EstadoJob::Enfileirado)
+    let em_curso = || candidatos().filter(|j| j.estado != EstadoJob::Enfileirado);
+    em_curso()
+        .find(|j| j.tipo != TipoJob::Biblioteca)
+        .or_else(|| em_curso().next())
         .or_else(|| candidatos().next())
 }
 
@@ -404,6 +425,7 @@ mod tests {
             jobs: vec![job(1, EstadoJob::Executando)],
             monitor: None,
             confianca: Vec::new(),
+            chaves: Vec::new(),
         });
         v.aplicar(&EventoAgente::JobEnfileirado {
             job: job(2, EstadoJob::Enfileirado),
@@ -553,5 +575,19 @@ mod tests {
         assert_eq!(v["evento"], "job_iniciado");
         assert_eq!(v["job"]["origem"], "cli");
         assert_eq!(serde_json::from_value::<EventoAgente>(v).unwrap(), e);
+    }
+
+    #[test]
+    fn foco_prefere_a_varredura_em_curso_a_curadoria_em_curso() {
+        let mut leitura = job(1, EstadoJob::Executando);
+        leitura.tipo = TipoJob::Biblioteca;
+        let mut abertura = job(2, EstadoJob::Executando);
+        abertura.tipo = TipoJob::Abertura;
+        let fila = job(3, EstadoJob::Enfileirado);
+        let todos = [leitura.clone(), abertura, fila];
+        assert_eq!(job_em_foco(&todos).unwrap().id, 2);
+        // Sem varredura em curso, a curadoria em curso vem antes do que espera na fila.
+        let so_leitura = [job(3, EstadoJob::Enfileirado), leitura];
+        assert_eq!(job_em_foco(&so_leitura).unwrap().id, 1);
     }
 }

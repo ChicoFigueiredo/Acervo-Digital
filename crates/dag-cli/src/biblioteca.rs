@@ -45,6 +45,15 @@ pub enum EstadoArg {
     Concluido,
     Falhou,
     Excecao,
+    /// Lidos que esperam a Chave IA
+    AguardandoIa,
+}
+
+/// Estado dos jobs que podem voltar à fila.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstadoReenfileirarArg {
+    Excecao,
+    Falhou,
 }
 
 /// Decisão sobre sugestões, por argumentos (um campo) ou em lote por arquivo JSON.
@@ -210,6 +219,18 @@ pub enum Biblioteca {
         #[arg(long, value_enum, default_value = "tamanho")]
         por: CriterioArg,
     },
+    /// Devolve à fila só as exceções (ou falhas) filtradas pelo texto do erro; não mexe nos arquivos
+    Reenfileirar {
+        /// Estado dos jobs a devolver
+        #[arg(long, value_enum)]
+        estado: EstadoReenfileirarArg,
+        /// Só os jobs cujo erro contém este texto (sem diferenciar maiúsculas)
+        #[arg(long, value_name = "TEXTO")]
+        erro_contem: Option<String>,
+        /// Só conta quantos voltariam; não altera nada
+        #[arg(long)]
+        simular: bool,
+    },
     /// Processa a fila (Ctrl-C pausa; rodar de novo retoma)
     Processar {
         /// Máximo de itens nesta rodada
@@ -257,6 +278,12 @@ pub enum Biblioteca {
         /// `24h`, `7d`, `90m`, `AAAA-MM-DD` ou segundos Unix
         #[arg(long)]
         desde: Option<String>,
+    },
+    /// Sessão de Curadoria: progresso, ritmo por hora, pausas e estimativa de término
+    Sessao {
+        /// Horas de ritmo a mostrar (padrão: 24)
+        #[arg(long)]
+        horas: Option<u32>,
     },
     /// Configuração da curadoria (IA, OCR, homologação...)
     Config {
@@ -369,6 +396,7 @@ pub fn preparar(b: Biblioteca, agora: i64) -> Result<(Comando, Fluxo), Box<Respo
                 EstadoArg::Concluido => EstadoFilaInfo::Concluido,
                 EstadoArg::Falhou => EstadoFilaInfo::Falhou,
                 EstadoArg::Excecao => EstadoFilaInfo::Excecao,
+                EstadoArg::AguardandoIa => EstadoFilaInfo::AguardandoIa,
             }),
             limite,
             cursor,
@@ -377,6 +405,18 @@ pub fn preparar(b: Biblioteca, agora: i64) -> Result<(Comando, Fluxo), Box<Respo
             criterio: match por {
                 CriterioArg::Tamanho => CriterioPrioridade::Tamanho,
             },
+        }),
+        Biblioteca::Reenfileirar {
+            estado,
+            erro_contem,
+            simular,
+        } => simples(Comando::BibliotecaReenfileirar {
+            estado: match estado {
+                EstadoReenfileirarArg::Excecao => EstadoFilaInfo::Excecao,
+                EstadoReenfileirarArg::Falhou => EstadoFilaInfo::Falhou,
+            },
+            erro_contem,
+            simular,
         }),
         Biblioteca::Processar { limite, ia } => {
             simples(Comando::BibliotecaProcessar { limite, ia })
@@ -429,6 +469,7 @@ pub fn preparar(b: Biblioteca, agora: i64) -> Result<(Comando, Fluxo), Box<Respo
                 .map_err(|m| Box::new(erro_arg(m)))?;
             simples(Comando::BibliotecaResumo { desde })
         }
+        Biblioteca::Sessao { horas } => simples(Comando::BibliotecaSessao { horas }),
         Biblioteca::Config { acao } => match acao {
             None | Some(AcaoConfig::Obter) => simples(Comando::BibliotecaConfigObter),
             Some(AcaoConfig::Definir { pares }) => {
@@ -1101,6 +1142,34 @@ mod testes {
         );
         assert!(Cli::try_parse_from(["dag", "biblioteca", "enfileirar"]).is_err());
         assert_eq!(
+            cmd(&[
+                "reenfileirar",
+                "--estado",
+                "excecao",
+                "--erro-contem",
+                "djvulibre",
+                "--simular"
+            ]),
+            Comando::BibliotecaReenfileirar {
+                estado: EstadoFilaInfo::Excecao,
+                erro_contem: Some("djvulibre".into()),
+                simular: true
+            }
+        );
+        assert_eq!(
+            cmd(&["reenfileirar", "--estado", "falhou"]),
+            Comando::BibliotecaReenfileirar {
+                estado: EstadoFilaInfo::Falhou,
+                erro_contem: None,
+                simular: false
+            }
+        );
+        assert!(Cli::try_parse_from(["dag", "biblioteca", "reenfileirar"]).is_err());
+        assert!(
+            Cli::try_parse_from(["dag", "biblioteca", "reenfileirar", "--estado", "concluido"])
+                .is_err()
+        );
+        assert_eq!(
             cmd(&["processar", "--limite", "10", "--ia"]),
             Comando::BibliotecaProcessar {
                 limite: Some(10),
@@ -1287,6 +1356,11 @@ mod testes {
             }
         );
         assert!(prep_erro(&["resumo", "--desde", "ontem"]).contains("--desde inválido"));
+        assert_eq!(cmd(&["sessao"]), Comando::BibliotecaSessao { horas: None });
+        assert_eq!(
+            cmd(&["sessao", "--horas", "6"]),
+            Comando::BibliotecaSessao { horas: Some(6) }
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@ use super::{DefAcao, DefGrupo, DefPagina, cabecalho, estado_da_carga};
 use crate::app::AppDag;
 use crate::leitor::{Carga, Leitor, erro};
 use crate::worker::ModoWorker;
+use bancada_casca::TamanhoAcao;
 use bancada_casca::egui;
 use dag_agent::servico as srv;
 use dag_core::{AcaoServico, Resposta};
@@ -404,14 +405,18 @@ impl Estado {
 pub static PAGINA: DefPagina = DefPagina {
     id: "configuracoes",
     rotulo: "Configurações",
-    keytip: "C",
+    keytip: "G",
     icone: "configuracoes",
     grupos: &[
         DefGrupo {
             id: "configuracoes.servico",
             rotulo: "Serviço",
+            icone: "servico",
+            prioridade: 5,
             acoes: &[DefAcao {
                 id: "configuracoes.servico",
+                tamanho: TamanhoAcao::Grande,
+                icone: "servico",
                 rotulo: "Serviço opcional",
                 dica: "Instala ou remove o serviço de segundo plano (opt-in)",
             }],
@@ -419,19 +424,27 @@ pub static PAGINA: DefPagina = DefPagina {
         DefGrupo {
             id: "configuracoes.varredura",
             rotulo: "Varredura",
+            icone: "limites",
+            prioridade: 4,
             acoes: &[
                 DefAcao {
                     id: "configuracoes.limites",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "limites",
                     rotulo: "Scan e limites",
                     dica: "Limites de recursos da varredura",
                 },
                 DefAcao {
                     id: "configuracoes.permissoes",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "permissoes",
                     rotulo: "Permissões",
                     dica: "Níveis de permissão; elevação só sob demanda via Polkit",
                 },
                 DefAcao {
                     id: "configuracoes.exclusoes",
+                    tamanho: TamanhoAcao::Medio,
+                    icone: "exclusoes",
                     rotulo: "Política de exclusão",
                     dica: "Política padrão de exclusões",
                 },

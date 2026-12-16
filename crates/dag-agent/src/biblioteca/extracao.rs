@@ -12,11 +12,11 @@ use std::time::Duration;
 use dag_biblio::{EstadoLeitura, FormatoLivro, ResultadoExtracao};
 use dag_biblio_ebook::{Extraido, OpcoesExtracao};
 use dag_biblio_ia::{
-    Backend, Classificador, ConfigCliente, ConfigIa, EntradaClassificacao, PapelModelo,
-    PerfilModelo, ResultadoClassificacao,
+    Backend, Classificador, ConfigCliente, ConfigIa, EntradaClassificacao, ModoHub, PapelModelo,
+    PerfilModelo, ResultadoClassificacao, ViaHub,
 };
 use dag_biblio_pdf::{ConfigExtracaoPdf, Extrator, Fonte};
-use dag_core::ConfigBiblioteca;
+use dag_core::{ConfigBiblioteca, ConfigIaHub};
 
 /// Resultado de extrair um arquivo.
 #[derive(Debug, Clone)]
@@ -389,11 +389,19 @@ impl std::fmt::Debug for IaLocal {
 }
 
 impl IaLocal {
-    /// Monta a partir da configuração (primário e, se houver, segundo parecer).
+    /// Monta a partir da configuração (primário e, se houver, segundo parecer). Com `ia.hub`, as
+    /// chamadas vão para o IA Hub (ADR 0018) com `chave_hub`; `diario_hub` guarda os `job_id`.
     ///
     /// # Errors
-    /// Configuração inválida (endpoint fora do loopback, por exemplo).
-    pub fn da_config(cfg: &ConfigBiblioteca) -> Result<Self, String> {
+    /// Configuração inválida (endpoint fora do loopback, Hub sem chave...).
+    pub fn da_config(
+        cfg: &ConfigBiblioteca,
+        chave_hub: Option<String>,
+        diario_hub: Option<std::path::PathBuf>,
+    ) -> Result<Self, String> {
+        if let Some(h) = &cfg.ia.hub {
+            return Self::do_hub(cfg, h, chave_hub, diario_hub);
+        }
         let mut primario = PerfilModelo::ollama(
             &cfg.ia.modelo_primario,
             cfg.ia.usar_visao,
@@ -434,6 +442,55 @@ impl IaLocal {
         Ok(Self {
             inner,
             nome: cfg.ia.modelo_primario.clone(),
+        })
+    }
+
+    fn do_hub(
+        cfg: &ConfigBiblioteca,
+        h: &ConfigIaHub,
+        chave: Option<String>,
+        diario: Option<std::path::PathBuf>,
+    ) -> Result<Self, String> {
+        let Some(chave) = chave else {
+            return Err("IA pelo IA Hub sem chave do projeto: guarde-a com `ia.hub.chave`".into());
+        };
+        let via = ViaHub {
+            modo: if h.sincrono {
+                ModoHub::Sincrono
+            } else {
+                ModoHub::Jobs
+            },
+            chave_env: None,
+        };
+        let perfil = |nome: &str, visao: bool, papel: PapelModelo| {
+            let mut p = PerfilModelo::ollama(nome, visao, papel);
+            p.endpoint.clone_from(&h.url);
+            p.backend = Backend::OpenAi;
+            p.hub = Some(via.clone());
+            p
+        };
+        let mut modelos = vec![perfil(
+            &h.capacidade,
+            cfg.ia.usar_visao,
+            PapelModelo::Primario,
+        )];
+        if let Some(s) = &h.capacidade_secundaria {
+            modelos.push(perfil(s, false, PapelModelo::Secundario));
+        }
+        let ia_cfg = ConfigIa {
+            modelos,
+            ..ConfigIa::default()
+        };
+        let cliente = ConfigCliente {
+            timeout: Duration::from_secs(cfg.ia.timeout_s.max(5)),
+            chave_api: Some(chave),
+            diario_hub: diario,
+            ..ConfigCliente::default()
+        };
+        let inner = Classificador::da_config(&ia_cfg, &cliente).map_err(|e| e.to_string())?;
+        Ok(Self {
+            inner,
+            nome: format!("{} (IA Hub)", h.capacidade),
         })
     }
 }

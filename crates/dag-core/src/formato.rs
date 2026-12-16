@@ -54,6 +54,15 @@ pub fn data_hora_utc(segundos: i64) -> String {
     )
 }
 
+/// Ritmo em itens por hora: `1.234 itens/h`; `None` vira `—`.
+#[must_use]
+pub fn ritmo_texto(por_hora: Option<f64>) -> String {
+    por_hora.map_or_else(
+        || "—".into(),
+        |r| format!("{} itens/h", inteiro_pt_br(r.max(0.0).round() as u64)),
+    )
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;

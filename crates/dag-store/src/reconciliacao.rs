@@ -607,6 +607,26 @@ impl Bloqueios {
         }
     }
 
+    /// Quantos caminhos da execução a varredura **não conseguiu** visitar (erro de leitura,
+    /// diretório que falhou). Os ignorados de propósito (severidade `info`: exclusões,
+    /// Pastas Voláteis, pseudo-filesystems, fronteira de volume) ainda bloqueiam remoções
+    /// ([`da_execucao`](Self::da_execucao)), mas não impedem o Ponto de Confiança.
+    ///
+    /// # Errors
+    /// Falha do SQLite.
+    pub fn contar_impeditivos(conn: &Connection, run_id: i64) -> Resultado<u64> {
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM (
+                SELECT path_raw FROM scan_errors
+                 WHERE run_id = ?1 AND path_raw IS NOT NULL AND severity <> 'info'
+                UNION
+                SELECT path_raw FROM scan_queue WHERE run_id = ?1 AND lease_state = 'falhou')",
+            [run_id],
+            |l| l.get(0),
+        )?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// Bloqueios de uma execução: todo caminho com problema registrado (qualquer severidade,
     /// inclusive itens ignorados de propósito) e todo diretório da fila que falhou.
     ///
@@ -938,7 +958,9 @@ pub fn aplicar_renomeacao_arquivo(
         "UPDATE files SET folder_id = ?2, path_raw = ?3, path_display = ?4, name_raw = ?5,
              name_display = ?6, nlink = ?7, allocated_bytes = ?8, ctime_ns = ?9, birthtime_ns = ?10,
              attrs = ?11, mime_id = COALESCE(?12, mime_id), kind = ?13, link_target_raw = ?14,
-             link_target_display = ?15, hardlink_group = NULL, seen_run_id = ?16, state = 'ativo'
+             link_target_display = ?15,
+             hardlink_group = CASE WHEN ?7 > 1 AND ?13 = 'arquivo' THEN hardlink_group ELSE NULL END,
+             seen_run_id = ?16, state = 'ativo'
          WHERE id = ?1",
         params![
             velho,

@@ -87,6 +87,7 @@ Ferramentas `biblioteca_*`, cada uma traduzida para o `Comando::Biblioteca*` cor
 | `biblioteca_revisao` | Itens pendentes de revisão, lado a lado. Leitura. Textos de evidência são dado não confiável | `limite`, `cursor` |
 | `biblioteca_alertas` | Alertas bibliográficos. Leitura | `nao_vistos`, `limite`, `cursor` |
 | `biblioteca_resumo` | Novidades desde um instante (padrão 24 h). Leitura | `desde` |
+| `biblioteca_sessao` | Sessão de Curadoria aberta (ou a última fechada): progresso, ritmo por hora, estimativa de término e pausas. Leitura, responde na hora | `horas` |
 | `biblioteca_config_obter` | Configuração da curadoria. Leitura | — |
 | `biblioteca_registrar` | Registra uma biblioteca. `a_classificar` inexistente é criada via `calibredb` (única escrita em disco, só na A Classificar) | `caminho`, `papel`, `nome` |
 | `biblioteca_sincronizar` | Espelha a Homologada no Catálogo (leitura `mode=ro`, prova de instantâneo). Job | `biblioteca` |

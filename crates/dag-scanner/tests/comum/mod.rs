@@ -44,6 +44,7 @@ pub fn config_miuda() -> ConfigScan {
         reservas_por_vez: 4,
         intervalo_de_progresso: std::time::Duration::ZERO,
         exclusoes: Vec::new(),
+        concorrencia_viva: None,
     }
 }
 

@@ -61,6 +61,42 @@ impl Exclusao {
     }
 }
 
+/// Limite numérico que quem comanda o trabalho pode mudar enquanto ele roda: o trabalho o relê a
+/// cada item despachado (ADR 0009). Comparar dois limites compara a identidade (o mesmo valor
+/// compartilhado), não o número.
+#[derive(Debug, Clone, Default)]
+pub struct LimiteVivo(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl LimiteVivo {
+    #[must_use]
+    pub fn novo(valor: usize) -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(
+            valor,
+        )))
+    }
+
+    #[must_use]
+    pub fn ler(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn definir(&self, valor: usize) {
+        self.0.store(valor, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for LimiteVivo {
+    fn eq(&self, outro: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &outro.0)
+    }
+}
+
+impl Eq for LimiteVivo {}
+
+/// Teto de threads de leitura de diretórios: com a concorrência viva, todos os workers sobem de
+/// uma vez e é o despacho do coordenador que decide quantos recebem diretório.
+pub const CONCORRENCIA_VIVA_MAX: usize = 32;
+
 /// Limites e parâmetros. Os padrões são conservadores (A-21).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -78,6 +114,21 @@ pub struct ConfigScan {
     /// Intervalo mínimo entre chamadas do callback de progresso.
     pub intervalo_de_progresso: Duration,
     pub exclusoes: Vec<Exclusao>,
+    /// Concorrência viva: quando presente, vale no lugar de `concorrencia` e é relida a cada
+    /// despacho (de 1 a [`CONCORRENCIA_VIVA_MAX`]).
+    #[serde(skip)]
+    pub concorrencia_viva: Option<LimiteVivo>,
+}
+
+impl ConfigScan {
+    /// Concorrência em vigor agora.
+    #[must_use]
+    pub fn concorrencia_atual(&self) -> usize {
+        self.concorrencia_viva
+            .as_ref()
+            .map_or(self.concorrencia, LimiteVivo::ler)
+            .clamp(1, CONCORRENCIA_VIVA_MAX)
+    }
 }
 
 impl Default for ConfigScan {
@@ -90,6 +141,7 @@ impl Default for ConfigScan {
             reservas_por_vez: 128,
             intervalo_de_progresso: Duration::from_millis(250),
             exclusoes: Vec::new(),
+            concorrencia_viva: None,
         }
     }
 }

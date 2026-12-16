@@ -17,15 +17,71 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use dag_core::{ExecucaoId, OpcoesHash, PassoAbertura, Resposta, TipoPasso};
 use dag_store::inventario::{self, ExecucaoInterrompida};
-use dag_store::{confianca, reconciliacao};
+use dag_store::{Catalogo, confianca, configuracao, reconciliacao};
 
 use crate::agente::{Agente, agora};
 use crate::erro::ErroAgente;
+
+/// Chave (em `configuracoes`) que o agente grava, depois de parar todo o trabalho, quando vai se
+/// reexecutar no lugar (troca de binário ou "Reiniciar agente"). Valor: segundos Unix. Quem abre
+/// consome a chave logo no início; sem ela (queda, SIGKILL, falta de energia, pânico) vale a
+/// inferência de sempre sobre o estado deixado no Catálogo.
+const CHAVE_REINICIO: &str = "agente.reinicio_planejado";
+/// Chave com a Abertura em curso (passada, teto e Raízes), gravada a cada passada e apagada quando
+/// a rotina termina por qualquer motivo que não seja o encerramento do programa.
+const CHAVE_PASSADAS: &str = "abertura.passadas";
+/// Idade máxima do registro de reinício planejado: o `exec` e a abertura levam segundos; um
+/// registro velho não vale (nunca deve esconder uma queda posterior).
+const VALIDADE_REINICIO_S: i64 = 600;
+
+/// Registra no Catálogo que o agente parou de forma limpa para se reexecutar no lugar. Chamado
+/// depois que todo o trabalho parou (`controle.encerrar()`, fila de retomada e escritas
+/// gravadas) e antes do `exec`.
+///
+/// # Errors
+/// Falha ao abrir ou gravar o Catálogo.
+pub fn registrar_reinicio_planejado(catalogo: &Path) -> Result<(), ErroAgente> {
+    let cat = Catalogo::abrir(catalogo)?;
+    let c = cat.armazem().conexao();
+    configuracao::gravar(c, CHAVE_REINICIO, &agora().to_string())?;
+    // Consolida o WAL: o agente novo abre um arquivo principal já em dia.
+    let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+    Ok(())
+}
+
+/// A Abertura que um reinício planejado interrompeu: o agente novo a continua nesta passada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AberturaGravada {
+    passada: u32,
+    raizes: Vec<String>,
+}
+
+impl AberturaGravada {
+    fn ler(conn: &rusqlite::Connection) -> Option<Self> {
+        let v: serde_json::Value =
+            serde_json::from_str(&configuracao::ler(conn, CHAVE_PASSADAS).ok()??).ok()?;
+        Some(Self {
+            passada: u32::try_from(v.get("passada")?.as_u64()?).ok()?.max(1),
+            raizes: v
+                .get("raizes")?
+                .as_array()?
+                .iter()
+                .filter_map(|r| r.as_str().map(str::to_string))
+                .collect(),
+        })
+    }
+
+    fn gravar(conn: &rusqlite::Connection, passada: u32, teto: u32, raizes: &[String]) {
+        let v = serde_json::json!({ "passada": passada, "teto": teto, "raizes": raizes });
+        let _ = configuracao::gravar(conn, CHAVE_PASSADAS, &v.to_string());
+    }
+}
 
 /// Quando verificar as Raízes na abertura.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -117,6 +173,11 @@ pub struct PassadaAbertura {
 pub struct RelatorioAbertura {
     /// O processo anterior morreu sem encerrar (execução em andamento ou monitor sem `parado`).
     pub encerramento_nao_limpo: bool,
+    /// O processo anterior parou de propósito para se reexecutar no lugar (troca de binário ou
+    /// "Reiniciar agente"): conta como encerramento limpo e não dispara verificação nova.
+    pub reinicio_planejado: bool,
+    /// A Abertura que o reinício interrompeu continua desta passada (1 = não havia nenhuma).
+    pub passada_retomada: u32,
     /// Execuções detectadas como interrompidas.
     pub interrompidas: Vec<i64>,
     /// As que foram retomadas até o fim.
@@ -181,9 +242,9 @@ impl Agente {
         politica: &PoliticaAbertura,
     ) -> Result<RelatorioAbertura, ErroAgente> {
         let mut rel = self.recuperar_etapas(politica)?;
-        // Jobs bibliográficos órfãos (processo morto no meio) voltam à fila.
-        let agora = self.agora_biblio();
-        let _ = dag_store::biblioteca::retomar_orfaos(self.catalogo.armazem().conexao(), agora);
+        // Jobs bibliográficos órfãos voltam à fila em `Agente::abrir` (e ao fim de cada
+        // processamento), nunca aqui: a Abertura roda ao lado da faixa Leitura, e devolver à
+        // fila o que ela está processando agora duplicaria o trabalho.
         // Hashes existem mas os Grupos de Duplicados nunca foram construídos (ou são mais antigos
         // que a última mudança de hash): reconstrói agora, no escritor.
         if !rel.cancelada
@@ -191,7 +252,7 @@ impl Agente {
             && dag_store::hashes::grupos_desatualizados(self.catalogo.armazem().conexao())?
         {
             self.mensagem("abertura: Grupos de Duplicados desatualizados; reconstruindo...");
-            match self.atualizar_duplicados() {
+            match self.atualizar_duplicados(false) {
                 Ok(_) => rel.duplicados_reconstruidos = true,
                 Err(e) => rel
                     .avisos
@@ -201,7 +262,22 @@ impl Agente {
         Ok(rel)
     }
 
+    /// As etapas da Abertura; ao terminar, esquece a passada gravada, exceto se o programa está
+    /// encerrando (o agente seguinte continua dela, se o encerramento foi um reinício planejado).
     fn recuperar_etapas(
+        &mut self,
+        politica: &PoliticaAbertura,
+    ) -> Result<RelatorioAbertura, ErroAgente> {
+        let r = self.recuperar_etapas_dentro(politica);
+        let interrompida_pelo_encerramento =
+            self.controle.encerrando() && r.as_ref().map_or(true, |rel| rel.cancelada);
+        if !interrompida_pelo_encerramento {
+            let _ = configuracao::apagar(self.catalogo.armazem().conexao(), CHAVE_PASSADAS);
+        }
+        r
+    }
+
+    fn recuperar_etapas_dentro(
         &mut self,
         politica: &PoliticaAbertura,
     ) -> Result<RelatorioAbertura, ErroAgente> {
@@ -210,14 +286,28 @@ impl Agente {
                 "só o escritor recupera o Catálogo ao abrir".into(),
             ));
         }
-        let mut rel = RelatorioAbertura::default();
+        let mut rel = RelatorioAbertura {
+            passada_retomada: 1,
+            ..RelatorioAbertura::default()
+        };
         let interrompidas = self.detectar_queda(politica, &mut rel)?;
         rel.interrompidas = interrompidas.iter().map(|e| e.id).collect();
         if rel.encerramento_nao_limpo {
             self.mensagem(
                 "abertura: o processo anterior não encerrou; Raízes saem do Ponto de Confiança",
             );
+        } else if rel.reinicio_planejado {
+            self.mensagem(
+                "abertura: o agente se reexecutou de propósito; Pontos de Confiança mantidos",
+            );
         }
+        // Reinício planejado no meio da Abertura: continua dela (passada e Raízes), sem zerar o
+        // teto de passadas. Sem reinício planejado (queda), a passada gravada não vale.
+        let gravada = if rel.reinicio_planejado {
+            AberturaGravada::ler(self.catalogo.armazem().conexao())
+        } else {
+            None
+        };
 
         // 2. Retomada, uma execução por vez, a mais antiga primeiro.
         let mut alcance: Vec<PathBuf> = Vec::new();
@@ -291,9 +381,17 @@ impl Agente {
         for c in alcance.iter().filter(|c| c.is_dir()) {
             incluir(c.clone(), &mut alvo);
         }
+        if let Some(g) = &gravada {
+            for c in g.raizes.iter().map(PathBuf::from).filter(|c| c.is_dir()) {
+                incluir(c, &mut alvo);
+            }
+        }
         let com_alcance = !alvo.is_empty();
         for r in &disponiveis {
             let verificar = match politica.verificar {
+                // Reinício planejado: o disco ficou sem vigia por segundos, não por horas. Não há
+                // verificação nova; só o que o processo anterior deixou pela metade continua.
+                _ if rel.reinicio_planejado => false,
                 VerificarAoAbrir::Sempre => true,
                 VerificarAoAbrir::NaoConfiaveis => !confianca::eh_confiavel(
                     self.catalogo.armazem().conexao(),
@@ -322,7 +420,15 @@ impl Agente {
             1
         };
         let mut convergiu = false;
-        for n in 1..=teto {
+        let inicio = gravada.as_ref().map_or(1, |g| g.passada.min(teto));
+        rel.passada_retomada = inicio;
+        if inicio > 1 {
+            self.mensagem(format!(
+                "abertura: continuando da passada {inicio}/{teto} (reinício planejado)"
+            ));
+        }
+        for n in inicio..=teto {
+            AberturaGravada::gravar(self.catalogo.armazem().conexao(), n, teto, &strs);
             self.passo(PassoAbertura {
                 tipo: TipoPasso::Verificacao,
                 execucao: None,
@@ -440,7 +546,22 @@ impl Agente {
         )?;
         let saude = reconciliacao::ler_saude(self.catalogo.armazem().conexao())?;
         let monitor_morto = saude.estado != "parado";
-        rel.encerramento_nao_limpo = marcadas > 0 || !interrompidas.is_empty() || monitor_morto;
+        // O registro de reinício planejado é de uso único: consumido já aqui, para que uma queda
+        // do processo novo nunca seja lida como reinício.
+        rel.reinicio_planejado = consumir_reinicio_planejado(self.catalogo.armazem().conexao(), t);
+        // Reinício planejado: o processo anterior parou todo o trabalho antes do `exec`, então o
+        // que ele deixou `interrompida` é retomada, não queda.
+        rel.encerramento_nao_limpo =
+            !rel.reinicio_planejado && (marcadas > 0 || !interrompidas.is_empty() || monitor_morto);
+        if rel.reinicio_planejado && !interrompidas.is_empty() {
+            // As Raízes do que ficou pela metade só voltam ao Ponto de Confiança numa passada
+            // limpa; as demais ficam como estavam.
+            self.perder_confianca_das_raizes(
+                &interrompidas,
+                "reinício planejado no meio de uma varredura",
+                t,
+            )?;
+        }
         if rel.encerramento_nao_limpo {
             let motivo = "encerramento não limpo do processo anterior";
             confianca::perder_todas(self.catalogo.armazem().conexao(), motivo, t)?;
@@ -453,4 +574,39 @@ impl Agente {
         }
         Ok(interrompidas)
     }
+
+    /// Tira do Ponto de Confiança as Raízes que contêm (ou estão dentro de) as Raízes de
+    /// execuções que ficaram pela metade.
+    fn perder_confianca_das_raizes(
+        &self,
+        execucoes: &[ExecucaoInterrompida],
+        motivo: &str,
+        t: i64,
+    ) -> Result<(), ErroAgente> {
+        let conn = self.catalogo.armazem().conexao();
+        for r in confianca::listar(conn)?
+            .into_iter()
+            .filter(|r| r.confiavel())
+        {
+            let raiz = Path::new(&r.path_display);
+            let afetada = execucoes.iter().flat_map(|e| &e.raizes).any(|e| {
+                let e = Path::new(e);
+                raiz.starts_with(e) || e.starts_with(raiz)
+            });
+            if afetada {
+                confianca::perder(conn, r.volume_id, &r.path_raw, motivo, t)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Lê e apaga o registro de reinício planejado. Só vale se recente.
+fn consumir_reinicio_planejado(conn: &rusqlite::Connection, agora: i64) -> bool {
+    let v = configuracao::ler(conn, CHAVE_REINICIO).ok().flatten();
+    if v.is_some() {
+        let _ = configuracao::apagar(conn, CHAVE_REINICIO);
+    }
+    v.and_then(|v| v.trim().parse::<i64>().ok())
+        .is_some_and(|t| (0..=VALIDADE_REINICIO_S).contains(&agora.saturating_sub(t)))
 }

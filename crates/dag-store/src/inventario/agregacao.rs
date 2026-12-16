@@ -47,19 +47,32 @@ pub struct ResumoAgregacao {
 /// # Errors
 /// Falha do SQLite.
 pub fn marcar_grupos_hardlink(conn: &Connection, run_id: i64) -> Resultado<u64> {
-    conn.execute(
-        "UPDATE files SET hardlink_group = NULL WHERE seen_run_id = ?1 AND hardlink_group IS NOT NULL",
-        [run_id],
+    // Idempotente: calcula o grupo uma vez e só escreve as linhas cujo valor mudou (o gatilho
+    // `trg_sujos_files_upd` observa `hardlink_group`; reescrever o mesmo valor sujaria chaves à toa).
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS temp.hl_novo;
+         CREATE TEMP TABLE hl_novo (id INTEGER PRIMARY KEY, novo INTEGER NOT NULL) WITHOUT ROWID;",
     )?;
     conn.execute(
-        "UPDATE files SET hardlink_group = (
-             SELECT MIN(g.id) FROM files g
-             WHERE g.volume_id = files.volume_id AND g.native_dev = files.native_dev
-               AND g.native_file_id = files.native_file_id AND g.kind = 'arquivo'
-               AND g.nlink > 1 AND g.seen_run_id = ?1)
+        "INSERT INTO hl_novo (id, novo)
+         SELECT id, MIN(id) OVER (PARTITION BY volume_id, native_dev, native_file_id)
+         FROM files
          WHERE seen_run_id = ?1 AND kind = 'arquivo' AND nlink > 1",
         [run_id],
     )?;
+    conn.execute(
+        "UPDATE files SET hardlink_group = t.novo
+         FROM hl_novo t
+         WHERE files.id = t.id AND files.hardlink_group IS NOT t.novo",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE files SET hardlink_group = NULL
+         WHERE seen_run_id = ?1 AND hardlink_group IS NOT NULL
+           AND id NOT IN (SELECT id FROM hl_novo)",
+        [run_id],
+    )?;
+    conn.execute_batch("DROP TABLE IF EXISTS temp.hl_novo;")?;
     let n: i64 = conn.query_row(
         "SELECT COUNT(DISTINCT hardlink_group) FROM files WHERE seen_run_id = ?1 AND hardlink_group IS NOT NULL",
         [run_id],

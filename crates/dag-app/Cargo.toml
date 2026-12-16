@@ -9,6 +9,9 @@ publish.workspace = true
 [dependencies]
 bancada-casca.workspace = true
 dag-agent.workspace = true
+dag-biblio = { path = "../dag-biblio" }
+dag-biblio-ebook = { path = "../dag-biblio-ebook" }
+dag-biblio-pdf = { path = "../dag-biblio-pdf" }
 dag-core.workspace = true
 dag-platform-linux.workspace = true
 dag-scanner.workspace = true
@@ -17,9 +20,12 @@ png = "0.18"
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# JPEG das capas de EPUB (já na árvore pelo `tiff`).
+zune-jpeg = "0.5.15"
 
 [dev-dependencies]
 tempfile.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

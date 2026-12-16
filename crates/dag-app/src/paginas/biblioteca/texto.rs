@@ -66,6 +66,7 @@ pub fn rotulo_estado_fila(e: EstadoFilaInfo) -> &'static str {
         EstadoFilaInfo::Concluido => "concluído",
         EstadoFilaInfo::Falhou => "falhou",
         EstadoFilaInfo::Excecao => "exceção",
+        EstadoFilaInfo::AguardandoIa => "aguardando a IA",
     }
 }
 

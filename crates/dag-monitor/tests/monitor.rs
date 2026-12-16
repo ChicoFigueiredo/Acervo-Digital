@@ -7,6 +7,7 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -74,6 +75,15 @@ fn iniciar_com(
     config: ConfigMonitor,
     ajustar: impl FnOnce(Monitor) -> Monitor,
 ) -> Sessao {
+    iniciar_com_controle(montar, config, ajustar, ControleScan::novo())
+}
+
+fn iniciar_com_controle(
+    montar: impl FnOnce(&Path),
+    config: ConfigMonitor,
+    ajustar: impl FnOnce(Monitor) -> Monitor,
+    parar: ControleScan,
+) -> Sessao {
     let tmp = tempfile::tempdir().unwrap();
     let raiz = tmp.path().join("acervo");
     fs::create_dir_all(&raiz).unwrap();
@@ -88,7 +98,6 @@ fn iniciar_com(
             .executar(&mut cat)
             .unwrap();
     }
-    let parar = ControleScan::novo();
     let vol = volume_de(&raiz);
     let mon =
         ajustar(Monitor::novo(vec![raiz.clone()], move || vec![vol.clone()]).com_config(config));
@@ -110,7 +119,7 @@ fn iniciar_com(
         raiz,
     };
     s.esperar("monitor ativo", |s| {
-        ler_saude(&s.leitura).is_ok_and(|h| h.estado == "ativo" || h.estado == "reconciliando")
+        ler_saude(&s.leitura).is_ok_and(|h| matches!(h.estado.as_str(), "ativo" | "reconciliando"))
             && s.n("SELECT COUNT(*) FROM scan_runs WHERE mode = 'monitor'") == 1
     });
     s
@@ -533,4 +542,39 @@ fn lacuna_do_monitor_tira_a_raiz_do_ponto_de_confianca() {
             == 1
     });
     s.encerrar();
+}
+
+#[test]
+fn varredura_pausada_nao_roda_fast_scan_e_retoma_ao_religar() {
+    let porteira = Arc::new(AtomicBool::new(true));
+    let controle = ControleScan::novo().com_porteira(Arc::clone(&porteira));
+    let s = iniciar_com_controle(
+        arvore,
+        ConfigMonitor {
+            reconciliar_ao_iniciar: true,
+            ..cfg()
+        },
+        |m| m,
+        controle,
+    );
+    // Pausado: nenhum Fast Scan, saúde viva (heartbeat, backlog pendente), mas o monitor segue vivo.
+    assert!(
+        s.sem_mudar(Duration::from_millis(1200), |s| {
+            ler_saude(&s.leitura).is_ok_and(|h| {
+                h.estado == "ativo" && h.ultima_reconciliacao.is_none() && h.backlog > 0
+            })
+        }),
+        "pausado não reconcilia"
+    );
+    // Religa a Chave: o Fast Scan pendente roda.
+    porteira.store(false, Ordering::SeqCst);
+    s.esperar("fast scan após religar", |s| {
+        ler_saude(&s.leitura).is_ok_and(|h| h.ultima_reconciliacao.is_some())
+    });
+    // Pausar de novo e encerrar ainda funciona de pronto.
+    porteira.store(true, Ordering::SeqCst);
+    let inicio = Instant::now();
+    let resumo = s.encerrar();
+    assert!(inicio.elapsed() < Duration::from_secs(5));
+    assert!(resumo.fast_scans >= 1);
 }

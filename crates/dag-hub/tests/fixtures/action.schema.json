@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.chico-hub.example.invalid/v1/action.schema.json",
+  "title": "Chico Hub Action v1",
+  "description": "A tap on an action Component becomes an Action queued at the Gateway. The plugin backend takes it by outbound long-poll (M2M actions.consume) and answers. Without an answer within 120 s it expires (fixed). Every Action is audited. 0.2.0: the result may carry an ephemeral result Screen (search results) that does not replace the stored Screen.",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["screenId", "actionId"],
+      "properties": {
+        "screenId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+        "actionId": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,63}$" },
+        "params": { "$ref": "https://schemas.chico-hub.example.invalid/v1/screen.schema.json#/$defs/scalarMap" }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "message": { "type": "string", "maxLength": 200 },
+        "screen": { "$ref": "https://schemas.chico-hub.example.invalid/v1/screen.schema.json#/$defs/resultScreen" }
+      },
+      "if": { "properties": { "ok": { "const": false } }, "required": ["ok"] },
+      "then": { "not": { "required": ["screen"] } }
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actionRequestId", "pluginId", "screenId", "actionId", "params", "state", "createdAt", "expiresAt"],
+      "properties": {
+        "actionRequestId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+        "pluginId": { "type": "string", "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$", "maxLength": 128 },
+        "screenId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+        "actionId": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,63}$" },
+        "params": { "$ref": "https://schemas.chico-hub.example.invalid/v1/screen.schema.json#/$defs/scalarMap" },
+        "state": { "enum": ["pending", "delivered", "completed", "failed", "expired"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": ["string", "null"], "format": "date-time" },
+        "result": { "$ref": "#/$defs/result" }
+      }
+    }
+  }
+}

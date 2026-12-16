@@ -178,6 +178,7 @@ pub(crate) fn finalizar(
         let conn = cat.armazem().conexao();
         let fila = inventario::situacao_da_fila(conn, run_id)?;
         let bloq = Bloqueios::da_execucao(conn, run_id)?;
+        r.bloqueios = Bloqueios::contar_impeditivos(conn, run_id)?;
         // Só escopos de volume conectado (defesa em profundidade: a raiz já foi validada).
         let mut ativos = Vec::new();
         for e in escopos {
@@ -194,7 +195,6 @@ pub(crate) fn finalizar(
         }
         (fila, bloq, ativos)
     };
-    r.bloqueios = bloq.len() as u64;
     if fila.livres > 0 || fila.reservadas > 0 {
         r.motivo_sem_remocao = Some("a fila de diretórios não foi esgotada".into());
         return registrar_criados(

@@ -9,10 +9,38 @@ use bancada_casca::egui::{
     self, Align, Align2, Context, CursorIcon, Id, Label, Layout, Rect, Response, ScrollArea, Sense,
     Ui, vec2,
 };
+use bancada_casca::{Densidade, TemaAtivo};
 use std::cmp::Ordering;
 
 /// Largura mínima de uma coluna ao arrastar.
 const LARGURA_MINIMA: f32 = 36.0;
+
+/// Folga vertical (soma de cima e de baixo) de uma linha da tabela, por Densidade.
+const FOLGA_CONFORTAVEL: f32 = 6.0;
+const FOLGA_COMPACTA: f32 = 2.0;
+
+/// Altura de uma linha da tabela: a do texto do corpo mais a folga da Densidade.
+#[must_use]
+pub fn altura_da_linha(altura_texto: f32, densidade: Densidade) -> f32 {
+    altura_texto
+        + match densidade {
+            Densidade::Confortavel => FOLGA_CONFORTAVEL,
+            Densidade::Compacta => FOLGA_COMPACTA,
+        }
+}
+
+/// Densidade em uso (a do Tema ativo da casca; Confortável se ainda não houver Tema).
+#[must_use]
+pub fn densidade_do_contexto(ctx: &Context) -> Densidade {
+    TemaAtivo::do_contexto(ctx).map_or(Densidade::Confortavel, |t| t.densidade)
+}
+
+fn altura_linha_do_ui(ui: &Ui) -> f32 {
+    altura_da_linha(
+        ui.text_style_height(&egui::TextStyle::Body),
+        densidade_do_contexto(ui.ctx()),
+    )
+}
 
 /// Uma coluna: título e largura inicial em pontos.
 #[derive(Debug, Clone, Copy)]
@@ -295,6 +323,43 @@ fn larguras_efetivas(base: &[f32], espaco: f32, disponivel: f32) -> Vec<f32> {
     ef
 }
 
+/// Estado da caixa "marcar todos" do cabeçalho (três estados).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Marcacao {
+    Nenhuma,
+    Parcial,
+    Todas,
+}
+
+impl Marcacao {
+    /// Estado a partir de quantas das `total` linhas marcáveis estão marcadas.
+    #[must_use]
+    pub const fn de(marcadas: usize, total: usize) -> Self {
+        if marcadas == 0 {
+            Self::Nenhuma
+        } else if marcadas >= total {
+            Self::Todas
+        } else {
+            Self::Parcial
+        }
+    }
+
+    /// O que um clique na caixa faz: tudo marcado desmarca tudo; senão marca tudo.
+    #[must_use]
+    pub const fn clique_marca_tudo(self) -> bool {
+        !matches!(self, Self::Todas)
+    }
+}
+
+/// Caixa "marcar todos" no cabeçalho da primeira coluna.
+#[derive(Debug, Clone, Copy)]
+pub struct CaixaDoCabecalho {
+    pub estado: Marcacao,
+    /// Há alguma linha marcável (senão a caixa fica desativada).
+    pub ativa: bool,
+    pub dica: &'static str,
+}
+
 /// Desenha cabeçalho e as linhas visíveis de `n` linhas. `altura_max` limita a altura da tabela.
 ///
 /// `chave(coluna, linha)` dá o valor tipado da célula para ordenar; `linha(l, i)` desenha a
@@ -306,10 +371,27 @@ pub fn tabela(
     n: usize,
     altura_max: f32,
     chave: impl Fn(usize, usize) -> Chave,
-    mut linha: impl FnMut(&mut Linha<'_>, usize),
+    linha: impl FnMut(&mut Linha<'_>, usize),
 ) {
+    tabela_com_caixa(ui, id, colunas, n, altura_max, chave, linha, None);
+}
+
+/// Como [`tabela`], com uma caixa "marcar todos" (três estados) no cabeçalho da primeira coluna.
+/// Devolve `true` no quadro em que a caixa foi clicada.
+#[allow(clippy::too_many_arguments)]
+pub fn tabela_com_caixa(
+    ui: &mut Ui,
+    id: &str,
+    colunas: &[Coluna],
+    n: usize,
+    altura_max: f32,
+    chave: impl Fn(usize, usize) -> Chave,
+    mut linha: impl FnMut(&mut Linha<'_>, usize),
+    caixa: Option<CaixaDoCabecalho>,
+) -> bool {
+    let mut clicou_caixa = false;
     let espaco = ui.spacing().item_spacing.x;
-    let altura_linha = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    let altura_linha = altura_linha_do_ui(ui);
     let eid = id_estado(id);
     let mut est = ui
         .ctx()
@@ -341,7 +423,16 @@ pub fn tabela(
             ui.set_min_width(largura_total);
             ui.horizontal(|ui| {
                 for (i, c) in colunas_ef.iter().enumerate() {
-                    cabecalho(ui, eid, i, c, &colunas[i], ordem, &mut novo);
+                    let caixa = caixa.filter(|_| i == 0);
+                    cabecalho(
+                        ui,
+                        eid,
+                        (i, c, &colunas[i]),
+                        ordem,
+                        &mut novo,
+                        caixa,
+                        &mut clicou_caixa,
+                    );
                 }
             });
             ui.separator();
@@ -373,19 +464,38 @@ pub fn tabela(
                 });
         });
     ui.ctx().data_mut(|d| d.insert_temp(eid, novo));
+    clicou_caixa
 }
 
 /// Uma célula de cabeçalho: título com seta, clique ordena, a borda direita redimensiona.
 fn cabecalho(
     ui: &mut Ui,
     eid: Id,
-    i: usize,
-    c: &Coluna,
-    original: &Coluna,
+    (i, c, original): (usize, &Coluna, &Coluna),
     ordem: Option<(usize, bool)>,
     novo: &mut EstadoTabela,
+    caixa: Option<CaixaDoCabecalho>,
+    clicou_caixa: &mut bool,
 ) {
-    let altura = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    let altura = altura_linha_do_ui(ui);
+    if let Some(cx) = caixa {
+        let (rect, _) = ui.allocate_exact_size(vec2(c.largura, altura), Sense::hover());
+        let mut marcada = cx.estado == Marcacao::Todas;
+        let r = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                ui.add_enabled(
+                    cx.ativa,
+                    egui::Checkbox::without_text(&mut marcada)
+                        .indeterminate(cx.estado == Marcacao::Parcial),
+                )
+            })
+            .inner;
+        if r.on_hover_text(cx.dica).changed() {
+            *clicou_caixa = true;
+        }
+        cabecalho_borda(ui, eid, i, c, original, rect, novo);
+        return;
+    }
     let (rect, resp) = ui.allocate_exact_size(
         vec2(c.largura, altura),
         if c.ordena {
@@ -425,7 +535,19 @@ fn cabecalho(
         }
         resp.on_hover_text("Clique para ordenar; arraste a borda direita para redimensionar");
     }
-    // Espaçador: arrastar redimensiona; duplo clique restaura a largura inicial.
+    cabecalho_borda(ui, eid, i, c, original, rect, novo);
+}
+
+/// A borda direita do cabeçalho: arrastar redimensiona; duplo clique restaura a largura inicial.
+fn cabecalho_borda(
+    ui: &mut Ui,
+    eid: Id,
+    i: usize,
+    c: &Coluna,
+    original: &Coluna,
+    rect: Rect,
+    novo: &mut EstadoTabela,
+) {
     let espaco = ui.spacing().item_spacing.x;
     let borda = Rect::from_min_max(
         egui::pos2(rect.right() - 2.0, rect.top()),
@@ -452,6 +574,33 @@ mod testes {
 
     fn ordem(chaves: &[Chave], cresc: bool) -> Vec<usize> {
         ordenar_indices(chaves.len(), Some((0, cresc)), |i| chaves[i].clone())
+    }
+
+    #[test]
+    fn marcacao_do_cabecalho_tem_tres_estados_e_o_clique_alterna() {
+        assert_eq!(Marcacao::de(0, 5), Marcacao::Nenhuma);
+        assert_eq!(Marcacao::de(2, 5), Marcacao::Parcial);
+        assert_eq!(Marcacao::de(5, 5), Marcacao::Todas);
+        // Sem linha marcável não há o que marcar: estado "nenhuma".
+        assert_eq!(Marcacao::de(0, 0), Marcacao::Nenhuma);
+        assert!(Marcacao::Nenhuma.clique_marca_tudo());
+        assert!(Marcacao::Parcial.clique_marca_tudo());
+        assert!(!Marcacao::Todas.clique_marca_tudo());
+    }
+
+    #[test]
+    fn linha_compacta_e_menor_que_a_confortavel() {
+        let c = altura_da_linha(14.0, Densidade::Confortavel);
+        let k = altura_da_linha(14.0, Densidade::Compacta);
+        assert!((c - 20.0).abs() < f32::EPSILON);
+        assert!((k - 16.0).abs() < f32::EPSILON);
+        assert!(k < c);
+    }
+
+    #[test]
+    fn sem_tema_a_densidade_e_confortavel() {
+        let ctx = egui::Context::default();
+        assert_eq!(densidade_do_contexto(&ctx), Densidade::Confortavel);
     }
 
     #[test]

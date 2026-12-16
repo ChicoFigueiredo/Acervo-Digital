@@ -70,9 +70,13 @@ A listagem paginada de grupos, o resumo e o espaço recuperável por Volume/past
 
 Membros **contam** em Grupos de Duplicados (`grupo_membros_conteiner`, reconstruída com os grupos), em Única Cópia e na Cobertura (a Marcação de Backup do contêiner vale para seus Membros), mas **nunca** entram no espaço recuperável: as consultas de espaço só olham `grupo_membros`. Um grupo precisa de ao menos um arquivo comum (a Cópia Principal é sempre um arquivo); grupos só de Membros não existem nesta versão. Senhas e a chave de cifra nunca ficam em claro no Catálogo: `senhas_conteiner.cifrada` e `cofre_senhas.cifrada` são `nonce + texto cifrado` (XChaCha20-Poly1305) e a chave fica no keyring do sistema.
 
+## Guardados (migração 0014, ADR 0010 e 0011)
+
+API em `src/guardados.rs` (funções recebem `&Connection`). `guardados` é cadastro **e** fila persistente: `estado` (`pendente`, `baixando`, `com_midia`, `sem_midia`, `removido`) com `tentativas`/`proxima_tentativa` e a causa do erro (`login`, `rede`, `indisponivel`, `outra`); `transcricao_*` para a Transcrição; `sugestao_pendente` para as Tags Sugeridas. `url_canonica` é única (o mesmo vídeo não vira dois Guardados). `pasta` é só o nome da subpasta dentro da Pasta dos Guardados (a pasta fica em `configuracoes`, chave `guardados.config`). `guardado_tags` (várias por Guardado) e `guardado_tags_sugeridas` (`sugerida`, `aceita`, `recusada`; recusada nunca volta). `guardado_segmentos` guarda a Transcrição (início e fim em segundos). `guardados_fts` é FTS5 mantida pelo código: uma linha por segmento (`inicio_s` preenchido) e uma por título, texto e Tags (`inicio_s` nulo). `guardados_cookies` guarda só o cifrado. `guardados_alertas` tem no máximo um aberto por (plataforma, causa) e é o que o Hub consulta. As Chaves `guardados` e `ia` ficam em `configuracoes` (`chave.<nome>`).
+
 ## Índices principais
 
-`folders(parent_folder_id)`, `files(folder_id)`, `files(folder_id, logical_bytes DESC, id)`, `files(volume_id, state)`, `files(volume_id, native_dev, native_file_id)`, `files(volume_id, hardlink_group)` parcial, `files(logical_bytes)`, `seen_run_id` e `first_run_id` em pastas e arquivos, `hashes(size_bytes, hash)`, `grupo_membros(grupo_id)`, `fila_hash(state, priority)`, `membros(tamanho, hash)` parcial (hash não nulo), `membros(conteiner_file_id, pai_ordem, caminho_raw)`, `conteineres(estado, volume_id)`, `marcacoes(tipo, estado)`, `scan_events(observed_at DESC, id DESC)`.
+`folders(parent_folder_id)`, `files(folder_id)`, `files(folder_id, logical_bytes DESC, id)`, `files(volume_id, state)`, `files(volume_id, native_dev, native_file_id)`, `files(volume_id, hardlink_group)` parcial, `files(logical_bytes)`, `seen_run_id` e `first_run_id` em pastas e arquivos, `hashes(size_bytes, hash)`, `grupo_membros(grupo_id)`, `fila_hash(state, priority)`, `membros(tamanho, hash)` parcial (hash não nulo), `membros(conteiner_file_id, pai_ordem, caminho_raw)`, `conteineres(estado, volume_id)`, `marcacoes(tipo, estado)`, `scan_events(observed_at DESC, id DESC)`, `scan_queue(directory_id)` (migração 0019: FK para `folders`; sem ele a renomeação de pasta e a cascata varriam a fila inteira).
 
 ## Backup
 
@@ -103,3 +107,13 @@ API em `src/biblioteca/` (funções recebem `&Connection`; instantes `agora` vê
 | `backups_biblioteca` | Manifesto, verificação, restauração amostral e cobertura (JSON). | Mínimo: a Cobertura real é a da Fase A. |
 
 Escala (Catálogo de ~20 milhões de arquivos): nada aqui varre `files` ou `hashes`. A ligação usa o índice único `(volume, path_raw)`, o reaproveitamento de hash usa a PK de `hashes`, e a busca de arquivos iguais aos homologados parte dos poucos milhares de formatos e usa `hashes(size_bytes, hash)`.
+
+## Sessão de Curadoria (migração 0016)
+
+API em `src/biblioteca/sessao.rs`. No máximo uma sessão aberta (índice único parcial em `fechada_em IS NULL`).
+
+| Tabela | Propósito e chaves | Regras |
+| --- | --- | --- |
+| `sessoes_curadoria` | Início, fim, `desfecho` (`fila_vazia` ou `cancelada`), `fila_inicial` e os contadores da sessão: concluídos, exceções, falhas, duplicatas exatas, bytes lidos, páginas, páginas com OCR, chamadas de IA, tokens e `ia_ms` (tempo de geração, para tokens/s). | Abre ao processar a fila (continua a aberta, se houver); só a fila vazia ou o cancelamento explícito fecham. Os contadores são somados na mesma transação que conclui cada item. |
+| `sessao_pausas` | Pausas com `motivo` (`manual`, `autopausa`, `reinicio_agente`, `chave_desligada`, `interrompida`), `detalhe`, `inicio` e `fim`. | Uma em curso por vez; o `processar` que volta, ou o fechamento da sessão, termina a pausa. |
+| `sessao_horas` | Uma linha por hora cheia (UTC, segundos Unix) com os mesmos contadores. PK `(sessao_id, hora)`. | Upsert somando; alimenta o gráfico de ritmo e a estimativa de término. |

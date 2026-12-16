@@ -5,9 +5,11 @@ pub mod biblioteca;
 pub mod configuracoes;
 pub mod conteudo;
 pub mod discos;
+pub mod divisor;
 pub mod duplicados;
 pub mod explorador;
 pub mod fila;
+pub mod guardados;
 pub mod inicio;
 pub mod lixeira;
 pub mod monitoramento;
@@ -15,7 +17,7 @@ pub mod tabela;
 pub mod varredura;
 
 use crate::app::AppDag;
-use bancada_casca::egui;
+use bancada_casca::{Grupo, TamanhoAcao, egui};
 
 /// Uma ação planejada do Ribbon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +25,10 @@ pub struct DefAcao {
     pub id: &'static str,
     pub rotulo: &'static str,
     pub dica: &'static str,
+    /// Nome do glifo na família de ícones do DAG (`icones::familia`); nunca vazio.
+    pub icone: &'static str,
+    /// Tamanho da Ação no Ribbon (declarado; a casca reduz se faltar largura).
+    pub tamanho: TamanhoAcao,
 }
 
 /// Um grupo do Ribbon dentro de uma aba.
@@ -30,7 +36,70 @@ pub struct DefAcao {
 pub struct DefGrupo {
     pub id: &'static str,
     pub rotulo: &'static str,
+    /// Ícone do botão em que o grupo se recolhe; nunca vazio.
+    pub icone: &'static str,
+    /// Quem reduz por último quando falta largura: maior número, mais tarde.
+    pub prioridade: i32,
     pub acoes: &'static [DefAcao],
+}
+
+/// Ações que só aparecem no menu de um botão dividido: continuam na lista de Ações (o menu
+/// precisa delas para rodar), mas não ocupam lugar no grupo do Ribbon.
+pub const SO_NO_MENU_DIVIDIDO: &[&str] = &["varredura.full_scan_sem_hash", "varredura.fast_scan"];
+
+/// Lançadores de grupo (o ↘ ao lado do rótulo), como `(grupo, ação)`: ajuda e detalhes que antes
+/// ocupavam um grupo de uma Ação só. A Ação continua na lista única (e no `acoes` do grupo da
+/// página), mas o Ribbon a desenha como lançador, não como botão do grupo.
+pub const LANCADORES: &[(&str, &str)] = &[
+    ("lixeira.itens", "lixeira.sobre"),
+    ("monitoramento.observador", "monitoramento.logs"),
+];
+
+/// A Ação lançadora do grupo, se ele tem uma.
+#[must_use]
+pub fn lancador_do_grupo(grupo: &str) -> Option<&'static str> {
+    LANCADORES
+        .iter()
+        .find(|(g, _)| *g == grupo)
+        .map(|(_, a)| *a)
+}
+
+/// A Ação é o lançador de algum grupo (não ocupa lugar entre os botões dele)?
+#[must_use]
+pub fn e_lancador(acao: &str) -> bool {
+    LANCADORES.iter().any(|(_, a)| *a == acao)
+}
+
+impl DefGrupo {
+    /// O grupo do Ribbon da casca, com o tamanho de cada Ação, o ícone, a prioridade e o
+    /// lançador. Ações de `SO_NO_MENU_DIVIDIDO` e o lançador ficam fora dos botões do grupo.
+    #[must_use]
+    pub fn grupo_do_ribbon(&self) -> Grupo {
+        let grupo = self
+            .acoes
+            .iter()
+            .filter(|a| !SO_NO_MENU_DIVIDIDO.contains(&a.id) && !e_lancador(a.id))
+            .fold(Grupo::novo(self.id, self.rotulo, &[]), |g, a| {
+                match a.tamanho {
+                    TamanhoAcao::Grande => g.grande(a.id),
+                    TamanhoAcao::Medio => g.media(a.id),
+                    TamanhoAcao::Pequeno => g.pequena(a.id),
+                }
+            })
+            .icone(self.icone)
+            .prioridade(self.prioridade);
+        match lancador_do_grupo(self.id) {
+            Some(a) => grupo.lancador(a),
+            None => grupo,
+        }
+    }
+
+    /// As Ações que ocupam botões do grupo no Ribbon (sem o menu dividido nem o lançador).
+    pub fn acoes_do_ribbon(&self) -> impl Iterator<Item = &'static DefAcao> {
+        self.acoes
+            .iter()
+            .filter(|a| !SO_NO_MENU_DIVIDIDO.contains(&a.id) && !e_lancador(a.id))
+    }
 }
 
 /// Uma página: aba do Ribbon, item de navegação e corpo.
@@ -53,7 +122,7 @@ impl DefPagina {
 }
 
 /// Todas as páginas, na ordem das abas do Ribbon.
-pub fn todas() -> [&'static DefPagina; 10] {
+pub fn todas() -> [&'static DefPagina; 11] {
     [
         &inicio::PAGINA,
         &discos::PAGINA,
@@ -62,6 +131,7 @@ pub fn todas() -> [&'static DefPagina; 10] {
         &analise::PAGINA,
         &duplicados::PAGINA,
         &lixeira::PAGINA,
+        &guardados::PAGINA,
         &fila::PAGINA,
         &monitoramento::PAGINA,
         &configuracoes::PAGINA,
@@ -127,34 +197,6 @@ pub fn cabecalho(ui: &mut egui::Ui, pagina: &DefPagina) {
     ui.heading(pagina.rotulo);
     ui.weak(pagina.resumo);
     ui.add_space(4.0);
-}
-
-/// Cor do texto de um aviso conforme o tom (o tom nunca é o único sinal: há prefixo).
-fn cor_do_tom(ui: &egui::Ui, tom: bancada_casca::Tom) -> (egui::Color32, &'static str) {
-    use bancada_casca::Tom;
-    match tom {
-        Tom::Perigo => (ui.visuals().error_fg_color, "Erro: "),
-        Tom::Aviso => (ui.visuals().warn_fg_color, "Atenção: "),
-        Tom::Sucesso => (egui::Color32::from_rgb(76, 175, 80), "OK: "),
-        Tom::Info | Tom::Neutro => (ui.visuals().hyperlink_color, ""),
-    }
-}
-
-/// Faixa de mensagens no topo da página; cada uma pode ser dispensada.
-pub fn faixa_de_avisos(ui: &mut egui::Ui, avisos: &mut Vec<crate::app::Aviso>) {
-    let mut remover = None;
-    for (i, a) in avisos.iter().enumerate() {
-        let (cor, prefixo) = cor_do_tom(ui, a.tom);
-        ui.horizontal_wrapped(|ui| {
-            if ui.small_button("✕").on_hover_text("Dispensar").clicked() {
-                remover = Some(i);
-            }
-            ui.colored_label(cor, format!("{prefixo}{}", a.texto));
-        });
-    }
-    if let Some(i) = remover {
-        avisos.remove(i);
-    }
 }
 
 /// Texto "carregando…" ou o erro de uma carga, sob um cabeçalho de seção.

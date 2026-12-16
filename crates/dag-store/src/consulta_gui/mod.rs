@@ -5,7 +5,9 @@
 //! escreve no SQLite; quem escreve é o worker (único escritor).
 
 mod analise;
+mod copias;
 mod navegacao;
+mod revisao;
 
 use std::path::Path;
 use std::time::Duration;
@@ -13,10 +15,17 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 
 pub use analise::{AlvoAnalise, Analise, ChaveNo, Elo as EloAnalise, NoAnalise, analisar};
+pub use copias::{
+    CopiaCatalogada, EstadoDaCopia, LocalNaBiblioteca, PapelNoGrupo, copias_do_arquivo,
+};
 pub use navegacao::{
     CursorArquivo, CursorPasta, InfoPasta, LIMITE_MAXIMO, LinhaArquivo, MarcaVista, NoPasta,
     PaginaArquivos, PaginaPastas, arquivos_da_pasta, info_da_pasta, raizes, subpastas,
     trilha_da_pasta,
+};
+pub use revisao::{
+    AlvoCorrecao, CadastroDoArquivo, CorrecaoAtiva, ResumoDeCopias, TETO_DE_COPIAS,
+    cadastro_do_arquivo, correcoes_ativas, resumo_de_copias,
 };
 
 use crate::Resultado;

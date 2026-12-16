@@ -98,6 +98,12 @@ fn lista_todas_as_ferramentas_com_schema_valido() {
         "verificar_integridade",
         "eventos",
         "saude_monitor",
+        "controle_obter",
+        "controle_definir",
+        "controle_autopausa",
+        "controle_autopausa_termica",
+        "controle_parametros_obter",
+        "controle_parametros_definir",
         "servico",
         "backup_catalogo",
         "mover_para_lixeira",
@@ -436,7 +442,7 @@ fn descricao_do_mover_avisa_das_confirmacoes_e_so_o_usuario_esvazia() {
 // Curadoria Bibliográfica
 // ---------------------------------------------------------------------------------------------
 
-const FERRAMENTAS_BIBLIOTECA: [&str; 20] = [
+const FERRAMENTAS_BIBLIOTECA: [&str; 21] = [
     "biblioteca_listar",
     "biblioteca_perfil",
     "biblioteca_duplicatas",
@@ -445,6 +451,7 @@ const FERRAMENTAS_BIBLIOTECA: [&str; 20] = [
     "biblioteca_revisao",
     "biblioteca_alertas",
     "biblioteca_resumo",
+    "biblioteca_sessao",
     "biblioteca_config_obter",
     "biblioteca_registrar",
     "biblioteca_sincronizar",
@@ -598,6 +605,8 @@ fn biblioteca_traduz_argumentos_para_comandos() {
             cursor: None
         }
     );
+    let (c, _) = comando_de("biblioteca_sessao", json!({"horas": 6}));
+    assert_eq!(c, Comando::BibliotecaSessao { horas: Some(6) });
     let (c, _) = comando_de("biblioteca_config_obter", json!({}));
     assert_eq!(c, Comando::BibliotecaConfigObter);
 }
@@ -695,4 +704,59 @@ fn config_definir_recusa_chaves_sensiveis() {
     );
     assert_eq!(a, Autor::Mcp);
     assert!(matches!(c, Comando::BibliotecaConfigDefinir { .. }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Guardados
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn guardados_tools_traduzem_e_nao_expoem_cookies_nem_remocao() {
+    use dag_core::AcaoGuardados;
+    let mut f = Falso::default();
+    let r = rodar(
+        &mut f,
+        &[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})],
+    );
+    let ts = r[0]["result"]["tools"].as_array().unwrap();
+    let nomes: Vec<&str> = ts
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .filter(|n| n.starts_with("guardados_"))
+        .collect();
+    assert!(nomes.contains(&"guardados_buscar") && nomes.contains(&"guardados_adicionar"));
+    for n in &nomes {
+        assert!(
+            !n.contains("cookie") && !n.contains("remover") && !n.contains("config_definir"),
+            "{n}"
+        );
+    }
+    let (c, a) = comando_de(
+        "guardados_buscar",
+        json!({"termo": "Gilles Villeneuve", "limite": 5}),
+    );
+    assert_eq!(
+        (c, a),
+        (
+            Comando::Guardados {
+                acao: AcaoGuardados::Buscar {
+                    termo: "Gilles Villeneuve".into(),
+                    limite: Some(5)
+                }
+            },
+            Autor::Mcp
+        )
+    );
+    let (c, _) = comando_de("guardados_tags_aceitar", json!({"id": 3}));
+    assert_eq!(
+        c,
+        Comando::Guardados {
+            acao: AcaoGuardados::TagsAceitar {
+                id: 3,
+                tags: vec![]
+            }
+        }
+    );
+    let t = recusa_de("guardados_buscar", json!({}));
+    assert!(t.contains("termo"), "{t}");
 }

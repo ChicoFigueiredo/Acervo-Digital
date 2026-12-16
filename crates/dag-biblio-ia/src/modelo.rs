@@ -93,6 +93,10 @@ pub struct PerfilModelo {
     /// Anotação livre (ex.: "a instalar pelo usuário").
     #[serde(default)]
     pub nota: Option<String>,
+    /// Pedido pelo IA Hub em vez de um servidor local (ADR 0018). Com ele, `nome` é a Capacidade
+    /// do Hub e `endpoint` a URL do miolo (`http://100.82.105.82:8010`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<crate::hub::ViaHub>,
 }
 
 impl PerfilModelo {
@@ -114,6 +118,7 @@ impl PerfilModelo {
             ngl: None,
             extras: serde_json::Map::new(),
             nota: None,
+            hub: None,
         }
     }
 

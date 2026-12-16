@@ -94,9 +94,9 @@ fn metadados_do_arquivo(
             .filter_map(|d| d.valor_novo.map(|v| (d.campo, v)))
             .collect();
     let melhor = |c: Campo| {
+        // `decisoes_do_alvo` devolve da mais nova para a mais antiga: vale a primeira.
         corrigidos
             .iter()
-            .rev()
             .find(|(k, _)| *k == c)
             .map(|(_, v)| (vec![v.clone()], 1.0_f32))
             .or_else(|| {
@@ -244,6 +244,9 @@ impl Agente {
         let mut resultados = Vec::new();
         let mut bloqueado = None;
         for &fid in itens {
+            // Roda na faixa Calibre (sem Chave): `seguir_biblioteca` olha só o controle desta
+            // faixa (cancelar/pausar o job do cadastro). Pausar a Chave Leitura de Livros NÃO
+            // bloqueia o cadastro de propósito: é ação pontual do usuário.
             if !self.seguir_biblioteca() {
                 break;
             }

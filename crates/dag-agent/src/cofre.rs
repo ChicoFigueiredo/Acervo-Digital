@@ -176,6 +176,13 @@ impl Cofre for CofreLazy {
     }
 }
 
+/// Cofre do Catálogo `catalogo` (o mesmo do agente: mesma guarda de segredos e mesma chave).
+/// Abre o keyring só na primeira vez que alguém o usa.
+#[must_use]
+pub fn cofre_do_catalogo(catalogo: &Path) -> CofreLazy {
+    CofreLazy::novo(crate::agente::dir_do_cofre(catalogo), None)
+}
+
 fn codificar_chave(c: &[u8; 32]) -> String {
     use std::fmt::Write as _;
     c.iter().fold(String::with_capacity(64), |mut s, b| {

@@ -863,6 +863,27 @@ pub fn liberar_reservas(conn: &Connection, run_id: i64) -> Resultado<usize> {
     )?)
 }
 
+/// Apaga até `limite` diretórios já visitados da fila de uma execução cujo inventário terminou;
+/// devolve quantos (0 = acabou). A fila só serve para continuar o inventário: sem esta limpeza,
+/// cada varredura deixava uma linha por pasta para sempre. Os que falharam ficam, porque são
+/// poucos e explicam o que não foi visitado.
+///
+/// Não faz nada se a execução ainda pode ser retomada (em andamento, pausada, cancelada,
+/// interrompida ou que falhou no inventário).
+///
+/// # Errors
+/// Falha do SQLite.
+pub fn limpar_fila_concluida(conn: &Connection, run_id: i64, limite: usize) -> Resultado<usize> {
+    Ok(conn
+        .prepare_cached(
+            "DELETE FROM scan_queue WHERE id IN (
+                 SELECT id FROM scan_queue WHERE run_id = ?1 AND lease_state = 'concluida' LIMIT ?2)
+               AND EXISTS (SELECT 1 FROM scan_runs WHERE id = ?1 AND phase = 'concluida'
+                   AND status IN ('concluida','concluida_com_avisos','concluida_com_erros'))",
+        )?
+        .execute(params![run_id, limite as i64])?)
+}
+
 /// Situação da fila de uma execução.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SituacaoFila {

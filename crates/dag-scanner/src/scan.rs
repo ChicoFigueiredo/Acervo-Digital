@@ -29,6 +29,9 @@ use crate::fast::{self, Contagem, ResumoFast};
 use crate::visita::{self, Contexto, Entrada, Fim, Job, Msg, Natureza};
 
 type PreparoExecucao = (i64, HashMap<u64, InfoVolume>, Vec<Escopo>);
+/// Linhas da fila apagadas por transação no fim da varredura.
+const LOTE_LIMPEZA_FILA: usize = 10_000;
+
 type CallbackProgresso = Arc<dyn Fn(&Progresso) + Send + Sync>;
 
 /// Como o scan terminou.
@@ -665,6 +668,7 @@ impl FullScan {
                 Ok((c, estado))
             },
         )?;
+        self.limpar_fila(catalogo, run_id);
         self.emitir(&mut ctx, FaseProgresso::Concluido, 0, true);
         Ok(ResultadoScan {
             execucao_id: run_id,
@@ -674,6 +678,30 @@ impl FullScan {
             duracao: inicio.elapsed(),
             reconciliacao,
         })
+    }
+
+    /// Esvazia a fila da execução concluída, em transações curtas. É só arrumação: uma falha ou
+    /// um cancelamento no meio não muda o resultado da varredura.
+    fn limpar_fila(&self, catalogo: &mut Catalogo, run_id: i64) {
+        while !self.controle.cancelado() {
+            let r = catalogo
+                .armazem_mut()
+                .transacao_imediata(|tx| -> Result<usize, ErroScan> {
+                    Ok(inventario::limpar_fila_concluida(
+                        tx,
+                        run_id,
+                        LOTE_LIMPEZA_FILA,
+                    )?)
+                });
+            match r {
+                Ok(0) => return,
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("varredura {run_id}: a fila de diretórios não foi limpa: {e}");
+                    return;
+                }
+            }
+        }
     }
 
     fn emitir(&self, ctx: &mut Ctx, fase: FaseProgresso, pendentes: u64, forcar: bool) {

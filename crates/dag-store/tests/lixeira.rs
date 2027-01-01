@@ -272,3 +272,74 @@ fn reconciliar_poe_tira_e_descarta() {
     assert_eq!(d[0].hash.as_deref(), Some("03".repeat(32).as_str()));
     assert_eq!(lixeira::totais(f.conn()).unwrap().descartados, 1);
 }
+
+/// Pasta grande: milhares de arquivos do mesmo tamanho, num Volume com milhares de pastas, sob
+/// uma regra. A regra vale para todos e só para eles, e a Única Cópia é apontada só onde não há outra.
+#[test]
+fn pasta_grande_resolve_marcas_e_unicas_copias() {
+    const N: i64 = 5_000;
+    let mut f = Fx::novo();
+    let (v1, p1) = f.volume("A", "d1", "/a");
+    let (v2, p2) = f.volume("B", "d2", "/b");
+    f.conn().execute_batch("BEGIN").unwrap();
+    let pasta = |nome: &str| -> i64 {
+        f.conn()
+            .query_row(
+                "INSERT INTO folders (volume_id, parent_folder_id, path_raw, path_display, name_raw, name_display)
+                 VALUES (?1, ?2, CAST(?3 AS BLOB), ?3, CAST(?3 AS BLOB), ?3) RETURNING id",
+                params![v1, p1, nome],
+                |l| l.get(0),
+            )
+            .unwrap()
+    };
+    let grande = pasta("/a/grande");
+    let sub = pasta("/a/grande/sub");
+    for i in 0..N {
+        pasta(&format!("/a/outra{i}"));
+    }
+    // Hash 7: há cópia em B. Hash 9: não há.
+    f.arq(v2, p2, "/b/x", 1, 7);
+    for i in 0..N {
+        let h = if i % 1000 == 0 { 9 } else { 7 };
+        f.arq(v1, grande, &format!("/a/grande/{i:05}"), 10 + i, h);
+    }
+    f.arq(v1, sub, "/a/grande/sub/x", 5, 7);
+    // Mesmo prefixo de nome, mas fora da pasta.
+    let fora = f.arq(v1, p1, "/a/grande2", 6, 7);
+    f.conn().execute_batch("COMMIT").unwrap();
+    duplicados::marcar(
+        &mut f.c,
+        TipoMarcacao::Delecao,
+        &Alvo::Pasta("/a/grande".into()),
+        Autor::Cli,
+        T,
+    )
+    .unwrap();
+
+    let r = lixeira::resolver_alvo(f.conn(), &Alvo::Pasta("/a/grande".into()), false).unwrap();
+    assert_eq!(r.arquivos.len() as i64, N + 1);
+    assert!(
+        r.arquivos
+            .iter()
+            .all(|c| c.marca == lixeira::SituacaoMarca::DelecaoPorRegra)
+    );
+    let solto = lixeira::resolver_alvo(f.conn(), &Alvo::Arquivo(ArquivoId(fora)), false).unwrap();
+    assert_eq!(solto.arquivos[0].marca, lixeira::SituacaoMarca::Nenhuma);
+    // As 5 cópias de hash 9 são cópias umas das outras; na Lixeira, deixam de contar.
+    assert!(r.arquivos.iter().all(|c| !c.unica_copia));
+    let nove: Vec<i64> = r
+        .arquivos
+        .iter()
+        .filter(|c| c.hash.as_deref() == Some(&[9; 32][..]))
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(nove.len(), 5);
+    assert_eq!(
+        duplicados::outras_copias(f.conn(), nove[0]).unwrap().len(),
+        4
+    );
+    for id in &nove[1..] {
+        f.na_lixeira(*id, true);
+    }
+    assert!(duplicados::eh_unica_copia(f.conn(), nove[0]).unwrap());
+}

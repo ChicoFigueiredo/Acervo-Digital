@@ -811,11 +811,9 @@ fn cancelar_e_retomar_da_o_mesmo_resultado_de_uma_varredura_sem_interrupcao() {
     assert_eq!(r2.contadores.bytes_logicos, ref_r.contadores.bytes_logicos);
     assert_eq!(foto(&cat), ref_foto, "mesmas pastas, arquivos e agregados");
     assert_eq!(
-        n(
-            &cat,
-            "SELECT COUNT(*) FROM scan_queue WHERE lease_state <> 'concluida'"
-        ),
-        0
+        n(&cat, "SELECT COUNT(*) FROM scan_queue"),
+        0,
+        "a fila da execução concluída é esvaziada"
     );
     let e = inventario::obter_execucao(cat.armazem().conexao(), r1.execucao_id)
         .unwrap()
@@ -1072,4 +1070,47 @@ fn varredura_nao_altera_tamanho_datas_nem_atime_de_nenhum_arquivo() {
         assert_eq!(a.2, d.2, "modo");
         assert_eq!(a.1, d.1, "atime (conteúdo nunca é lido)");
     }
+}
+
+/// A fila só existe para continuar um inventário: some quando a varredura termina (senão cresce
+/// uma linha por pasta a cada varredura), e a de outras execuções não é tocada.
+#[test]
+fn fila_e_esvaziada_no_fim_e_so_a_da_propria_execucao() {
+    let tmp = tempdir().unwrap();
+    let raiz = arvore_media(tmp.path());
+    let mut cat = Catalogo::em_memoria().unwrap();
+    let ctl = ControleScan::novo();
+    let cancelada = scan(&raiz)
+        .com_config(config_miuda())
+        .com_controle(ctl.clone())
+        .com_progresso(cancelar_apos(30, &ctl))
+        .executar(&mut cat)
+        .unwrap();
+    assert_eq!(cancelada.desfecho, DesfechoScan::Cancelada);
+    let da = |cat: &Catalogo, id: i64| {
+        n(
+            cat,
+            &format!("SELECT COUNT(*) FROM scan_queue WHERE run_id = {id}"),
+        )
+    };
+    let guardadas = da(&cat, cancelada.execucao_id);
+    assert!(guardadas > 0, "a cancelada pode ser retomada: fila intacta");
+    // Nem pedindo: a execução retomável não perde a fila.
+    assert_eq!(
+        inventario::limpar_fila_concluida(cat.armazem().conexao(), cancelada.execucao_id, 1_000)
+            .unwrap(),
+        0
+    );
+    for _ in 0..3 {
+        let r = scan(&raiz).executar(&mut cat).unwrap();
+        assert_eq!(r.desfecho, DesfechoScan::Concluida);
+        assert_eq!(da(&cat, r.execucao_id), 0);
+    }
+    assert_eq!(da(&cat, cancelada.execucao_id), guardadas);
+    let r = scan(&raiz)
+        .com_config(config_miuda())
+        .retomar(&mut cat, cancelada.execucao_id)
+        .unwrap();
+    assert_eq!(r.desfecho, DesfechoScan::Concluida);
+    assert_eq!(n(&cat, "SELECT COUNT(*) FROM scan_queue"), 0);
 }

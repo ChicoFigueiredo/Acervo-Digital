@@ -279,16 +279,8 @@ pub(crate) fn marca_efetiva(
     {
         return Ok(Some(m));
     }
-    let regra_pasta = format!(
-        "SELECT m.id, m.tipo, m.estado, m.escopo FROM marcacoes m
-         JOIN folders pf ON pf.id = m.folder_id
-         JOIN files f ON f.id = ?1
-         WHERE m.escopo = 'regra_pasta' AND pf.volume_id = f.volume_id AND {}
-         ORDER BY length(pf.path_raw) DESC LIMIT 1",
-        sob_sql("f.path_raw", "pf.path_raw")
-    );
     if let Some(m) = conn
-        .prepare_cached(&regra_pasta)?
+        .prepare_cached(&sql_regra_de_pasta())?
         .query_row([file_id], ler)
         .optional()?
     {
@@ -301,6 +293,22 @@ pub(crate) fn marca_efetiva(
     )?
     .query_row([file_id], ler)
     .optional()
+}
+
+/// A regra de pasta mais específica que cobre o arquivo `?1`.
+///
+/// `CROSS JOIN` e `INDEXED BY` fixam a ordem: parte das (poucas) regras e chega à pasta pelo id.
+/// Sem isso o SQLite lia todas as pastas do Volume a cada arquivo.
+fn sql_regra_de_pasta() -> String {
+    format!(
+        "SELECT m.id, m.tipo, m.estado, m.escopo
+         FROM marcacoes m INDEXED BY ux_marcacoes_regra_pasta
+         CROSS JOIN folders pf ON pf.id = m.folder_id
+         CROSS JOIN files f ON f.id = ?1
+         WHERE m.escopo = 'regra_pasta' AND pf.volume_id = f.volume_id AND {}
+         ORDER BY length(pf.path_raw) DESC LIMIT 1",
+        sob_sql("f.path_raw", "pf.path_raw")
+    )
 }
 
 fn copia_da_linha(
@@ -432,44 +440,39 @@ pub(crate) fn percorrer_grupos(
     Ok(())
 }
 
+/// Outras cópias físicas válidas de `?1` (`FROM` e `WHERE`; `f` é a outra cópia).
+///
+/// `CROSS JOIN` fixa a ordem: do hash do arquivo aos hashes iguais (`idx_hashes_dup`). Sem isso
+/// o SQLite partia de todos os arquivos do mesmo tamanho, que podem ser centenas de milhares.
+const DE_OUTRAS_COPIAS: &str = "FROM files f0
+     CROSS JOIN hashes h0 ON h0.file_id = f0.id
+     CROSS JOIN hashes h ON h.hash = h0.hash AND h.size_bytes = h0.size_bytes
+     CROSS JOIN files f ON f.id = h.file_id
+     WHERE f0.id = ?1
+       AND f.state = 'ativo' AND f.kind = 'arquivo' AND f.na_lixeira = 0
+       AND h.size_bytes = f.logical_bytes AND h.mtime_ns IS f.mtime_ns
+       AND h.ctime_ns IS f.ctime_ns AND h.native_file_id IS f.native_file_id
+       AND NOT (f.volume_id = f0.volume_id
+                AND (f.id = f0.id
+                     OR (f0.hardlink_group IS NOT NULL AND f.hardlink_group = f0.hardlink_group)))";
+
 /// Há outro Arquivo Físico com o mesmo conteúdo (tamanho + hash válidos) no Catálogo?
 pub(crate) fn tem_outra_copia(conn: &Connection, file_id: i64) -> rusqlite::Result<bool> {
-    conn.prepare_cached(
-        "SELECT EXISTS (
-            SELECT 1 FROM files f0 JOIN hashes h0 ON h0.file_id = f0.id
-            JOIN hashes h ON h.hash = h0.hash AND h.size_bytes = h0.size_bytes
-            JOIN files f ON f.id = h.file_id
-            WHERE f0.id = ?1
-              AND f.state = 'ativo' AND f.kind = 'arquivo' AND f.na_lixeira = 0
-              AND h.size_bytes = f.logical_bytes AND h.mtime_ns IS f.mtime_ns
-              AND h.ctime_ns IS f.ctime_ns AND h.native_file_id IS f.native_file_id
-              AND NOT (f.volume_id = f0.volume_id
-                       AND (f.id = f0.id
-                            OR (f0.hardlink_group IS NOT NULL AND f.hardlink_group = f0.hardlink_group))))
+    conn.prepare_cached(&format!(
+        "SELECT EXISTS (SELECT 1 {DE_OUTRAS_COPIAS})
          OR EXISTS (
             -- Um Membro de Contêiner com o mesmo conteúdo também é cópia (ADR 0006).
             SELECT 1 FROM hashes h0 JOIN membros m ON m.hash = h0.hash AND m.tamanho = h0.size_bytes
             JOIN files c ON c.id = m.conteiner_file_id AND c.state = 'ativo' AND c.na_lixeira = 0
-            WHERE h0.file_id = ?1 AND m.hash IS NOT NULL AND m.tipo = 'arquivo' AND m.estado = 'lido')",
-    )?
+            WHERE h0.file_id = ?1 AND m.hash IS NOT NULL AND m.tipo = 'arquivo' AND m.estado = 'lido')"
+    ))?
     .query_row([file_id], |l| l.get::<_, i64>(0))
     .map(|n| n != 0)
 }
 
 /// `files.id` das outras cópias físicas (hash e tamanho iguais, fora da Lixeira) de `file_id`.
 pub fn outras_copias(conn: &Connection, file_id: i64) -> rusqlite::Result<Vec<i64>> {
-    let mut st = conn.prepare_cached(
-        "SELECT f.id FROM files f0 JOIN hashes h0 ON h0.file_id = f0.id
-         JOIN hashes h ON h.hash = h0.hash AND h.size_bytes = h0.size_bytes
-         JOIN files f ON f.id = h.file_id
-         WHERE f0.id = ?1
-           AND f.state = 'ativo' AND f.kind = 'arquivo' AND f.na_lixeira = 0
-           AND h.size_bytes = f.logical_bytes AND h.mtime_ns IS f.mtime_ns
-           AND h.ctime_ns IS f.ctime_ns AND h.native_file_id IS f.native_file_id
-           AND NOT (f.volume_id = f0.volume_id
-                    AND (f.id = f0.id
-                         OR (f0.hardlink_group IS NOT NULL AND f.hardlink_group = f0.hardlink_group)))",
-    )?;
+    let mut st = conn.prepare_cached(&format!("SELECT f.id {DE_OUTRAS_COPIAS}"))?;
     st.query_map([file_id], |l| l.get(0))?.collect()
 }
 
@@ -498,4 +501,49 @@ pub(crate) fn hash_valido(
         .query_row([file_id], |l| l.get(0))
         .optional()?;
     Ok(v.and_then(|b| hash_de(&b)))
+}
+
+#[cfg(test)]
+mod testes_planos {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::Catalogo;
+
+    fn plano(conn: &Connection, sql: &str) -> Vec<String> {
+        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map([1_i64], |l| l.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// Consultas feitas uma vez por arquivo não podem percorrer as pastas do Volume nem os
+    /// arquivos do mesmo tamanho (158 mil arquivos levavam horas).
+    #[test]
+    fn consultas_por_arquivo_nao_varrem_pastas_nem_tamanhos() {
+        let c = Catalogo::em_memoria().unwrap();
+        let conn = c.armazem().conexao();
+        let regra = plano(conn, &sql_regra_de_pasta());
+        assert!(
+            regra
+                .iter()
+                .any(|l| l.contains("pf USING INTEGER PRIMARY KEY")),
+            "{regra:?}"
+        );
+        let copias = plano(conn, &format!("SELECT f.id {DE_OUTRAS_COPIAS}"));
+        assert!(
+            copias
+                .iter()
+                .any(|l| l.contains("h USING")
+                    && l.contains("idx_hashes_dup (size_bytes=? AND hash=?)")),
+            "{copias:?}"
+        );
+        assert!(
+            copias
+                .iter()
+                .any(|l| l.contains("SEARCH f USING INTEGER PRIMARY KEY")),
+            "{copias:?}"
+        );
+    }
 }
